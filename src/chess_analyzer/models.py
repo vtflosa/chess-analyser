@@ -9,6 +9,12 @@ from datetime import datetime
 from enum import StrEnum
 
 
+def _require_tz(value: datetime, name: str) -> None:
+    """Refuse une date sans fuseau horaire, pour comparer les dates sans ambiguïté."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError(f"{name} doit porter un fuseau horaire (ex. datetime.UTC)")
+
+
 class Site(StrEnum):
     """Site d'origine d'une partie."""
 
@@ -50,8 +56,7 @@ class GameMeta:
     def __post_init__(self) -> None:
         if not self.game_id:
             raise ValueError("game_id ne doit pas être vide")
-        if self.date.tzinfo is None or self.date.utcoffset() is None:
-            raise ValueError("date doit porter un fuseau horaire (ex. datetime.UTC)")
+        _require_tz(self.date, "date")
 
     @property
     def key(self) -> tuple[Site, str]:
@@ -81,3 +86,24 @@ class Game:
     def __post_init__(self) -> None:
         if not self.pgn.strip():
             raise ValueError("pgn ne doit pas être vide")
+
+
+@dataclass(frozen=True, slots=True)
+class SyncState:
+    """État de synchronisation d'un compte sur un site.
+
+    `last_game_date` est la date de début de la partie la plus récente stockée
+    (`None` si aucune) ; `synced_at` est la date de la dernière synchronisation réussie.
+    """
+
+    site: Site
+    username: str
+    last_game_date: datetime | None
+    synced_at: datetime
+
+    def __post_init__(self) -> None:
+        if not self.username:
+            raise ValueError("username ne doit pas être vide")
+        if self.last_game_date is not None:
+            _require_tz(self.last_game_date, "last_game_date")
+        _require_tz(self.synced_at, "synced_at")

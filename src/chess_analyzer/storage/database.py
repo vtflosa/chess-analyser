@@ -1,0 +1,390 @@
+"""Stockage local des parties dans SQLite.
+
+Tables :
+
+- `games` : une ligne par partie, clé unique (`site`, `game_id`), métadonnées + PGN ;
+- `sync_state` : dernière synchronisation par site et par compte.
+
+Les tables d'analyse (`analyses`, cache des évaluations par FEN + profondeur) seront
+ajoutées avec le module `analysis/` par une nouvelle migration (voir `MIGRATIONS`).
+
+Les dates sont stockées en texte ISO 8601, en UTC, à la milliseconde
+(`2026-11-01T20:30:00.000+00:00`) : lisibles et triables comme du texte.
+Les pseudos sont comparés sans tenir compte de la casse (`COLLATE NOCASE`).
+
+Une connexion SQLite ne doit être utilisée que par un seul thread : l'UI ouvrira
+une `GameDatabase` par worker.
+
+Test manuel :
+
+    python -m chess_analyzer.storage.database stats
+    python -m chess_analyzer.storage.database list --user <pseudo> --max 20
+    python -m chess_analyzer.storage.database export parties.pgn --user <pseudo>
+"""
+
+import argparse
+import os
+import sqlite3
+import sys
+from collections.abc import Iterable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Self
+
+from chess_analyzer.models import Game, GameMeta, Result, Site, SyncState
+
+# Chaque entrée fait passer le schéma de la version i à i + 1 (PRAGMA user_version).
+# Ne jamais modifier une migration publiée : en ajouter une nouvelle.
+MIGRATIONS: tuple[str, ...] = (
+    """
+    CREATE TABLE games (
+        site         TEXT NOT NULL,
+        game_id      TEXT NOT NULL,
+        date         TEXT NOT NULL,
+        white        TEXT NOT NULL COLLATE NOCASE,
+        black        TEXT NOT NULL COLLATE NOCASE,
+        white_elo    INTEGER,
+        black_elo    INTEGER,
+        time_control TEXT NOT NULL,
+        result       TEXT NOT NULL,
+        eco          TEXT,
+        opening      TEXT,
+        pgn          TEXT NOT NULL,
+        added_at     TEXT NOT NULL,
+        PRIMARY KEY (site, game_id)
+    );
+    CREATE INDEX games_date ON games (date);
+    CREATE INDEX games_white ON games (white, date);
+    CREATE INDEX games_black ON games (black, date);
+
+    CREATE TABLE sync_state (
+        site           TEXT NOT NULL,
+        username       TEXT NOT NULL COLLATE NOCASE,
+        last_game_date TEXT,
+        synced_at      TEXT NOT NULL,
+        PRIMARY KEY (site, username)
+    );
+    """,
+)
+
+SCHEMA_VERSION = len(MIGRATIONS)
+
+_META_COLUMNS = (
+    "site, game_id, date, white, black, white_elo, black_elo, time_control, result, eco, opening"
+)
+
+
+def default_db_path() -> Path:
+    """Emplacement par défaut : `$XDG_DATA_HOME/chess_analyzer/games.sqlite`.
+
+    Soit `~/.local/share/chess_analyzer/games.sqlite` sous Linux Mint.
+    """
+    data_home = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(data_home) / "chess_analyzer" / "games.sqlite"
+
+
+class DatabaseError(Exception):
+    """Base de données illisible ou créée par une version plus récente du programme."""
+
+
+class GameDatabase:
+    """Accès à la base SQLite des parties."""
+
+    def __init__(self, path: Path | str = ":memory:") -> None:
+        """Ouvre (ou crée) la base `path` et met son schéma à jour.
+
+        `":memory:"` donne une base en mémoire, pratique pour les tests.
+        """
+        if str(path) != ":memory:":
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(path)
+        try:
+            self._conn.execute("PRAGMA foreign_keys = ON")
+            if str(path) != ":memory:":
+                # WAL : un worker peut lire pendant qu'un autre écrit.
+                self._conn.execute("PRAGMA journal_mode = WAL")
+            self._migrate()
+        except sqlite3.DatabaseError as exc:
+            self._conn.close()
+            raise DatabaseError(f"Base de données illisible ({path}) : {exc}") from exc
+        except DatabaseError:
+            self._conn.close()
+            raise
+
+    # --- Cycle de vie ---------------------------------------------------------------
+
+    def close(self) -> None:
+        """Ferme la connexion."""
+        self._conn.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    @property
+    def schema_version(self) -> int:
+        """Version du schéma (`PRAGMA user_version`)."""
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def _migrate(self) -> None:
+        version = self.schema_version
+        if version > SCHEMA_VERSION:
+            raise DatabaseError(
+                f"Base en version {version}, ce programme ne connaît que la version "
+                f"{SCHEMA_VERSION} : mettre le programme à jour."
+            )
+        for target, script in enumerate(MIGRATIONS[version:], start=version + 1):
+            # executescript valide la transaction en cours ; la migration et le
+            # changement de version sont regroupés dans la même transaction.
+            self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {target};\nCOMMIT;")
+
+    # --- Parties ----------------------------------------------------------------------
+
+    def add_game(self, game: Game) -> bool:
+        """Ajoute ou met à jour une partie. Renvoie `True` si elle est nouvelle.
+
+        Une partie déjà présente est remplacée : Lichess peut par exemple ajouter
+        des évaluations au PGN si la partie a été analysée entre-temps.
+        """
+        with self._conn:
+            return self._upsert(game)
+
+    def add_games(self, games: Iterable[Game]) -> int:
+        """Ajoute ou met à jour des parties en une seule transaction.
+
+        Renvoie le nombre de parties nouvelles.
+        """
+        with self._conn:
+            return sum(self._upsert(game) for game in games)
+
+    def _upsert(self, game: Game) -> bool:
+        m = game.meta
+        values = {
+            "site": str(m.site),
+            "game_id": m.game_id,
+            "date": _to_text(m.date),
+            "white": m.white,
+            "black": m.black,
+            "white_elo": m.white_elo,
+            "black_elo": m.black_elo,
+            "time_control": m.time_control,
+            "result": str(m.result),
+            "eco": m.eco,
+            "opening": m.opening,
+            "pgn": game.pgn,
+            "added_at": _to_text(datetime.now(UTC)),
+        }
+        updated = self._conn.execute(
+            """
+            UPDATE games SET date = :date, white = :white, black = :black,
+                white_elo = :white_elo, black_elo = :black_elo,
+                time_control = :time_control, result = :result, eco = :eco,
+                opening = :opening, pgn = :pgn
+            WHERE site = :site AND game_id = :game_id
+            """,
+            values,
+        ).rowcount
+        if updated:
+            return False
+        self._conn.execute(
+            f"INSERT INTO games ({_META_COLUMNS}, pgn, added_at) VALUES "
+            "(:site, :game_id, :date, :white, :black, :white_elo, :black_elo, "
+            ":time_control, :result, :eco, :opening, :pgn, :added_at)",
+            values,
+        )
+        return True
+
+    def get_game(self, site: Site, game_id: str) -> Game | None:
+        """Renvoie la partie (`site`, `game_id`), ou `None` si elle est absente."""
+        row = self._conn.execute(
+            f"SELECT {_META_COLUMNS}, pgn FROM games WHERE site = ? AND game_id = ?",
+            (str(site), game_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return Game(meta=_meta_from_row(row[:-1]), pgn=row[-1])
+
+    def list_games(
+        self,
+        username: str | None = None,
+        site: Site | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[GameMeta]:
+        """Métadonnées des parties, de la plus récente à la plus ancienne.
+
+        `username` (sans tenir compte de la casse) et `site` filtrent les parties.
+        Le PGN n'est pas chargé : utiliser `get_game` pour la partie choisie.
+        """
+        where, params = _filters(username, site)
+        sql = f"SELECT {_META_COLUMNS} FROM games {where} ORDER BY date DESC, game_id"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params += [limit, offset]
+        return [_meta_from_row(row) for row in self._conn.execute(sql, params)]
+
+    def iter_pgns(self, username: str | None = None, site: Site | None = None) -> Iterable[str]:
+        """PGN des parties filtrées, de la plus ancienne à la plus récente."""
+        where, params = _filters(username, site)
+        sql = f"SELECT pgn FROM games {where} ORDER BY date, game_id"
+        for (pgn,) in self._conn.execute(sql, params):
+            yield pgn
+
+    def count_games(self, username: str | None = None, site: Site | None = None) -> int:
+        """Nombre de parties, avec les mêmes filtres que `list_games`."""
+        where, params = _filters(username, site)
+        return int(self._conn.execute(f"SELECT COUNT(*) FROM games {where}", params).fetchone()[0])
+
+    def latest_game_date(self, site: Site, username: str) -> datetime | None:
+        """Date de début de la partie la plus récente de `username` sur `site`."""
+        where, params = _filters(username, site)
+        row = self._conn.execute(f"SELECT MAX(date) FROM games {where}", params).fetchone()
+        return _from_text(row[0]) if row[0] else None
+
+    def export_pgn(
+        self, path: Path | str, username: str | None = None, site: Site | None = None
+    ) -> int:
+        """Écrit les parties filtrées dans un fichier PGN. Renvoie le nombre de parties."""
+        count = 0
+        with Path(path).open("w", encoding="utf-8") as f:
+            for pgn in self.iter_pgns(username, site):
+                f.write(pgn.strip() + "\n\n\n")
+                count += 1
+        return count
+
+    # --- État de synchronisation ------------------------------------------------------
+
+    def get_sync_state(self, site: Site, username: str) -> SyncState | None:
+        """État de synchronisation de `username` sur `site`, ou `None` s'il n'y en a pas."""
+        row = self._conn.execute(
+            "SELECT site, username, last_game_date, synced_at FROM sync_state "
+            "WHERE site = ? AND username = ?",
+            (str(site), username),
+        ).fetchone()
+        if row is None:
+            return None
+        return SyncState(
+            site=Site(row[0]),
+            username=row[1],
+            last_game_date=_from_text(row[2]) if row[2] else None,
+            synced_at=_from_text(row[3]),
+        )
+
+    def set_sync_state(self, state: SyncState) -> None:
+        """Enregistre (ou remplace) l'état de synchronisation."""
+        with self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO sync_state (site, username, last_game_date, synced_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (site, username) DO UPDATE SET
+                    username = excluded.username,
+                    last_game_date = excluded.last_game_date,
+                    synced_at = excluded.synced_at
+                """,
+                (
+                    str(state.site),
+                    state.username,
+                    _to_text(state.last_game_date) if state.last_game_date else None,
+                    _to_text(state.synced_at),
+                ),
+            )
+
+    def list_sync_states(self) -> list[SyncState]:
+        """Tous les comptes déjà synchronisés, par site puis par pseudo."""
+        rows = self._conn.execute(
+            "SELECT site, username FROM sync_state ORDER BY site, username"
+        ).fetchall()
+        states = (self.get_sync_state(Site(site), username) for site, username in rows)
+        return [s for s in states if s is not None]
+
+
+def _filters(username: str | None, site: Site | None) -> tuple[str, list[object]]:
+    clauses: list[str] = []
+    params: list[object] = []
+    if username is not None:
+        clauses.append("(white = ? OR black = ?)")
+        params += [username, username]
+    if site is not None:
+        clauses.append("site = ?")
+        params.append(str(site))
+    return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def _to_text(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat(timespec="milliseconds")
+
+
+def _from_text(value: str) -> datetime:
+    return datetime.fromisoformat(value)
+
+
+def _meta_from_row(row: tuple[object, ...]) -> GameMeta:
+    site, game_id, date, white, black, white_elo, black_elo, tc, result, eco, opening = row
+    return GameMeta(
+        game_id=str(game_id),
+        site=Site(site),
+        date=_from_text(str(date)),
+        white=str(white),
+        black=str(black),
+        white_elo=white_elo,  # type: ignore[arg-type]
+        black_elo=black_elo,  # type: ignore[arg-type]
+        time_control=str(tc),
+        result=Result(result),
+        eco=eco,  # type: ignore[arg-type]
+        opening=opening,  # type: ignore[arg-type]
+    )
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Point d'entrée CLI : statistiques, liste et export des parties stockées."""
+    parser = argparse.ArgumentParser(description="Consulte la base locale des parties.")
+    parser.add_argument("--db", type=Path, default=default_db_path(), help="fichier SQLite")
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    commands.add_parser("stats", help="nombre de parties par site et comptes synchronisés")
+
+    for name, help_text in (("list", "liste les parties"), ("export", "exporte en PGN")):
+        cmd = commands.add_parser(name, help=help_text)
+        if name == "export":
+            cmd.add_argument("file", type=Path, help="fichier PGN à écrire")
+        cmd.add_argument("--user", help="pseudo (sans tenir compte de la casse)")
+        cmd.add_argument("--site", type=Site, choices=list(Site), help="site")
+        if name == "list":
+            cmd.add_argument("--max", type=int, default=20, help="nombre de parties (20)")
+
+    args = parser.parse_args(argv)
+    try:
+        db = GameDatabase(args.db)
+    except DatabaseError as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 1
+
+    with db:
+        if args.command == "stats":
+            print(f"Base : {args.db}")
+            for site in Site:
+                print(f"{site} : {db.count_games(site=site)} parties")
+            for state in db.list_sync_states():
+                last = f"{state.last_game_date:%Y-%m-%d %H:%M}" if state.last_game_date else "—"
+                print(
+                    f"  {state.site}/{state.username} : dernière partie {last}, "
+                    f"synchronisé le {state.synced_at:%Y-%m-%d %H:%M}"
+                )
+        elif args.command == "list":
+            for m in db.list_games(args.user, args.site, limit=args.max):
+                print(
+                    f"{m.date:%Y-%m-%d %H:%M}  {m.site:<8}  {m.white} ({m.white_elo}) - "
+                    f"{m.black} ({m.black_elo})  {m.result}  {m.time_control}  "
+                    f"{m.opening or ''}"
+                )
+        else:
+            count = db.export_pgn(args.file, args.user, args.site)
+            print(f"{count} parties exportées dans {args.file}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

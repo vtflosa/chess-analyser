@@ -1,0 +1,276 @@
+"""Tests de la base SQLite des parties."""
+
+import sqlite3
+from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+from conftest import PGN, GameFactory
+
+from chess_analyzer.models import Game, Result, Site, SyncState
+from chess_analyzer.storage.database import (
+    SCHEMA_VERSION,
+    DatabaseError,
+    GameDatabase,
+    default_db_path,
+    main,
+)
+
+
+def day(n: int, hour: int = 12) -> datetime:
+    """Date du `n` novembre 2026 en UTC."""
+    return datetime(2026, 11, n, hour, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def db() -> Iterator[GameDatabase]:
+    """Base en mémoire, vide."""
+    with GameDatabase() as database:
+        yield database
+
+
+@pytest.fixture
+def games(make_game: GameFactory) -> list[Game]:
+    """Quatre parties sur deux sites, dont une sans vtflosa."""
+    return [
+        make_game(game_id="l1", date=day(1)),
+        make_game(game_id="l2", date=day(3), white="Opponent", black="VTFLOSA"),
+        make_game(game_id="c1", date=day(2), site=Site.CHESSCOM, result=Result.DRAW),
+        make_game(game_id="x1", date=day(4), white="alice", black="bob"),
+    ]
+
+
+# --- Création et schéma -----------------------------------------------------------------
+
+
+def test_new_database_has_current_schema(db: GameDatabase) -> None:
+    """Une base neuve est créée directement à la dernière version du schéma."""
+    assert db.schema_version == SCHEMA_VERSION
+    assert db.count_games() == 0
+
+
+def test_file_database_is_created_with_parents(tmp_path: Path, make_game: GameFactory) -> None:
+    """Le dossier parent est créé et la base se rouvre avec ses données."""
+    path = tmp_path / "sous" / "dossier" / "games.sqlite"
+    with GameDatabase(path) as db:
+        assert db.add_game(make_game())
+    with GameDatabase(path) as db:
+        assert db.count_games() == 1
+        assert db.schema_version == SCHEMA_VERSION
+
+
+def test_newer_schema_is_refused(tmp_path: Path) -> None:
+    """Une base créée par une version plus récente du programme est refusée."""
+    path = tmp_path / "games.sqlite"
+    conn = sqlite3.connect(path)
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    conn.close()
+    with pytest.raises(DatabaseError, match="mettre le programme à jour"):
+        GameDatabase(path)
+
+
+def test_corrupted_file_is_refused(tmp_path: Path) -> None:
+    """Un fichier qui n'est pas une base SQLite donne une `DatabaseError` lisible."""
+    path = tmp_path / "games.sqlite"
+    path.write_bytes(b"ceci n'est pas une base SQLite" * 100)
+    with pytest.raises(DatabaseError, match="illisible"):
+        GameDatabase(path)
+
+
+def test_default_path_follows_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """L'emplacement par défaut respecte `XDG_DATA_HOME`, sinon `~/.local/share`."""
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    assert default_db_path() == tmp_path / "chess_analyzer" / "games.sqlite"
+    monkeypatch.delenv("XDG_DATA_HOME")
+    assert default_db_path() == Path.home() / ".local/share/chess_analyzer/games.sqlite"
+
+
+# --- Ajout et lecture des parties -------------------------------------------------------
+
+
+def test_round_trip(db: GameDatabase, make_game: GameFactory) -> None:
+    """Une partie relue est identique à la partie écrite."""
+    game = make_game(white_elo=None, eco=None, opening=None)
+    assert db.add_game(game) is True
+    assert db.get_game(Site.LICHESS, "abcd1234") == game
+
+
+def test_date_round_trip_keeps_milliseconds_and_utc(
+    db: GameDatabase, make_game: GameFactory
+) -> None:
+    """Les millisecondes sont conservées et un autre fuseau est ramené à UTC."""
+    paris = timezone(timedelta(hours=1))
+    when = datetime(2026, 11, 17, 23, 5, 31, 49000, tzinfo=paris)
+    db.add_game(make_game(date=when))
+    stored = db.get_game(Site.LICHESS, "abcd1234")
+    assert stored is not None
+    assert stored.meta.date == when
+    assert stored.meta.date.utcoffset() == timedelta(0)
+
+
+def test_missing_game(db: GameDatabase) -> None:
+    """Une partie absente donne `None`."""
+    assert db.get_game(Site.LICHESS, "absente") is None
+
+
+def test_same_id_on_two_sites(db: GameDatabase, make_game: GameFactory) -> None:
+    """Le même identifiant sur deux sites donne deux parties distinctes."""
+    assert db.add_game(make_game())
+    assert db.add_game(make_game(site=Site.CHESSCOM))
+    assert db.count_games() == 2
+
+
+def test_existing_game_is_updated(db: GameDatabase, make_game: GameFactory) -> None:
+    """Réajouter une partie la met à jour (ex. évaluations ajoutées) sans doublon."""
+    db.add_game(make_game())
+    with_evals = PGN.replace("1. e4", "1. e4 { [%eval 0.3] }")
+    assert db.add_game(make_game(pgn=with_evals)) is False
+    assert db.count_games() == 1
+    stored = db.get_game(Site.LICHESS, "abcd1234")
+    assert stored is not None
+    assert "[%eval 0.3]" in stored.pgn
+
+
+def test_add_games_counts_new_ones(db: GameDatabase, games: list[Game]) -> None:
+    """`add_games` renvoie le nombre de parties nouvelles."""
+    assert db.add_games(games) == 4
+    assert db.add_games(games[:2]) == 0
+    assert db.count_games() == 4
+
+
+def test_add_games_is_atomic(db: GameDatabase, games: list[Game]) -> None:
+    """Si l'itérateur échoue en route, aucune partie du lot n'est gardée."""
+
+    def broken() -> Iterator[Game]:
+        yield games[0]
+        raise RuntimeError("coupure réseau")
+
+    with pytest.raises(RuntimeError):
+        db.add_games(broken())
+    assert db.count_games() == 0
+
+
+# --- Requêtes ---------------------------------------------------------------------------
+
+
+def test_list_games_newest_first(db: GameDatabase, games: list[Game]) -> None:
+    """Les parties sont listées de la plus récente à la plus ancienne."""
+    db.add_games(games)
+    assert [m.game_id for m in db.list_games()] == ["x1", "l2", "c1", "l1"]
+
+
+def test_list_games_filters(db: GameDatabase, games: list[Game]) -> None:
+    """Filtres par pseudo (sans casse, les deux couleurs) et par site."""
+    db.add_games(games)
+    assert [m.game_id for m in db.list_games("vtflosa")] == ["l2", "c1", "l1"]
+    assert [m.game_id for m in db.list_games("Vtflosa", Site.LICHESS)] == ["l2", "l1"]
+    assert [m.game_id for m in db.list_games(site=Site.CHESSCOM)] == ["c1"]
+    assert db.list_games("personne") == []
+
+
+def test_list_games_pagination(db: GameDatabase, games: list[Game]) -> None:
+    """`limit` et `offset` découpent la liste."""
+    db.add_games(games)
+    assert [m.game_id for m in db.list_games(limit=2)] == ["x1", "l2"]
+    assert [m.game_id for m in db.list_games(limit=2, offset=2)] == ["c1", "l1"]
+
+
+def test_count_games(db: GameDatabase, games: list[Game]) -> None:
+    """`count_games` applique les mêmes filtres que `list_games`."""
+    db.add_games(games)
+    assert db.count_games() == 4
+    assert db.count_games("vtflosa") == 3
+    assert db.count_games("vtflosa", Site.CHESSCOM) == 1
+
+
+def test_latest_game_date(db: GameDatabase, games: list[Game]) -> None:
+    """Date de la dernière partie d'un compte sur un site, `None` s'il n'y en a pas."""
+    db.add_games(games)
+    assert db.latest_game_date(Site.LICHESS, "vtflosa") == day(3)
+    assert db.latest_game_date(Site.CHESSCOM, "VTFLOSA") == day(2)
+    assert db.latest_game_date(Site.CHESSCOM, "alice") is None
+
+
+def test_export_pgn(db: GameDatabase, games: list[Game], tmp_path: Path) -> None:
+    """L'export écrit les PGN filtrés, du plus ancien au plus récent."""
+    db.add_games(
+        [
+            games[0],
+            Game(meta=games[1].meta, pgn=PGN.replace("Test", "Deuxième")),
+            games[3],
+        ]
+    )
+    out = tmp_path / "export.pgn"
+    assert db.export_pgn(out, username="vtflosa") == 2
+    text = out.read_text(encoding="utf-8")
+    assert text.count("[Event ") == 2
+    assert text.index('"Test"') < text.index('"Deuxième"')
+
+
+# --- État de synchronisation ------------------------------------------------------------
+
+
+def test_sync_state_round_trip(db: GameDatabase) -> None:
+    """L'état de synchronisation est relu à l'identique, pseudo sans casse."""
+    state = SyncState(Site.LICHESS, "Pionnier", last_game_date=day(1), synced_at=day(2))
+    db.set_sync_state(state)
+    assert db.get_sync_state(Site.LICHESS, "pionnier") == state
+    assert db.get_sync_state(Site.CHESSCOM, "pionnier") is None
+
+
+def test_sync_state_is_replaced(db: GameDatabase) -> None:
+    """Un nouvel état remplace l'ancien pour le même compte."""
+    db.set_sync_state(SyncState(Site.LICHESS, "pionnier", None, synced_at=day(1)))
+    db.set_sync_state(SyncState(Site.LICHESS, "Pionnier", day(3), synced_at=day(4)))
+    states = db.list_sync_states()
+    assert states == [SyncState(Site.LICHESS, "Pionnier", day(3), synced_at=day(4))]
+
+
+def test_list_sync_states(db: GameDatabase) -> None:
+    """Tous les comptes synchronisés, par site puis par pseudo."""
+    db.set_sync_state(SyncState(Site.LICHESS, "b", None, synced_at=day(1)))
+    db.set_sync_state(SyncState(Site.CHESSCOM, "a", None, synced_at=day(1)))
+    db.set_sync_state(SyncState(Site.LICHESS, "a", None, synced_at=day(1)))
+    assert [(s.site, s.username) for s in db.list_sync_states()] == [
+        (Site.CHESSCOM, "a"),
+        (Site.LICHESS, "a"),
+        (Site.LICHESS, "b"),
+    ]
+
+
+def test_sync_state_requires_timezone() -> None:
+    """`SyncState` refuse les dates sans fuseau, comme `GameMeta`."""
+    with pytest.raises(ValueError, match="synced_at"):
+        SyncState(Site.LICHESS, "a", None, synced_at=datetime(2026, 11, 1))
+
+
+# --- CLI --------------------------------------------------------------------------------
+
+
+def test_cli(tmp_path: Path, games: list[Game], capsys: pytest.CaptureFixture[str]) -> None:
+    """`stats`, `list` et `export` fonctionnent sur une base fichier."""
+    path = tmp_path / "games.sqlite"
+    with GameDatabase(path) as db:
+        db.add_games(games)
+        db.set_sync_state(SyncState(Site.LICHESS, "vtflosa", day(3), synced_at=day(5)))
+
+    assert main(["--db", str(path), "stats"]) == 0
+    out = capsys.readouterr().out
+    assert "lichess : 3 parties" in out
+    assert "lichess/vtflosa" in out
+
+    assert main(["--db", str(path), "list", "--user", "vtflosa", "--max", "2"]) == 0
+    assert len(capsys.readouterr().out.splitlines()) == 2
+
+    pgn = tmp_path / "out.pgn"
+    assert main(["--db", str(path), "export", str(pgn), "--site", "chesscom"]) == 0
+    assert "1 parties exportées" in capsys.readouterr().out
+
+
+def test_cli_unreadable_database(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Le CLI renvoie 1 avec un message si la base est illisible."""
+    path = tmp_path / "games.sqlite"
+    path.write_bytes(b"x" * 1000)
+    assert main(["--db", str(path), "stats"]) == 1
+    assert "illisible" in capsys.readouterr().err

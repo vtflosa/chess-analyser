@@ -25,6 +25,8 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Un avertissement (ex. DeprecationWarning) fait échouer le test.
+filterwarnings = ["error"]
 
 [tool.ruff]
 line-length = 100
