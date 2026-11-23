@@ -172,4 +172,4 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 
 ## État actuel
 
-Squelette en place : `pyproject.toml` (dépendances runtime encore vides, ajoutées module par module ; dev = pytest + ruff), `src/chess_analyzer/` (`__init__`, `__main__`, `app.main()` qui affiche la version), `tests/test_app.py`. Prochaine étape : `models.py` (`GameMeta`, `Game`) + tests, puis `sources/base.py`.
+Squelette en place : `pyproject.toml` (dépendances runtime encore vides, ajoutées module par module ; dev = pytest + ruff), `src/chess_analyzer/` (`__init__`, `__main__`, `app.main()` qui affiche la version), `tests/test_app.py`. `models.py` : enums `Site` et `Result`, dataclasses figées `GameMeta` (date obligatoirement avec fuseau, clé `key = (site, game_id)`, `color_of(username)`) et `Game` ; `MoveEval`, `GameReport`, `CoachRequest`/`CoachResponse` restent à écrire avec leurs modules. Prochaine étape : `sources/base.py` (interface `GameSource`), puis `sources/lichess.py`.
