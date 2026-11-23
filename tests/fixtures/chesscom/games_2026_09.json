@@ -1,0 +1,92 @@
+{
+ "games": [
+  {
+   "url": "https://www.chess.com/game/live/100000000002",
+   "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.09.13\"]\n[Round \"-\"]\n[White \"pionnier\"]\n[Black \"joueur_g\"]\n[Result \"1-0\"]\n[CurrentPosition \"3Qk2r/pp3ppp/2p5/4P3/4P3/P1P3Bq/5K2/3R4 b k - 0 33\"]\n[Timezone \"UTC\"]\n[ECO \"D20\"]\n[ECOUrl \"https://www.chess.com/openings/Queens-Gambit-Accepted-Central-Variation-Alekhine-System-4.Nc3\"]\n[UTCDate \"2026.09.13\"]\n[UTCTime \"12:12:16\"]\n[WhiteElo \"496\"]\n[BlackElo \"458\"]\n[TimeControl \"600\"]\n[Termination \"pionnier won by checkmate\"]\n[StartTime \"12:12:16\"]\n[EndDate \"2026.09.13\"]\n[EndTime \"12:25:13\"]\n[Link \"https://www.chess.com/game/live/100000000002\"]\n\n1. d4 {[%clk 0:09:54.8]} 1... d5 {[%clk 0:09:53.7]} 2. c4 {[%clk 0:09:53.2]} 2... dxc4 {[%clk 0:09:51.7]} 3. e4 {[%clk 0:09:50.1]} 3... Nf6 {[%clk 0:09:34.3]} 4. Nc3 {[%clk 0:09:43.4]} 4... Bg4 {[%clk 0:09:26.7]} 5. f3 {[%clk 0:09:31.5]} 5... Bh5 {[%clk 0:09:19.9]} 6. Bxc4 {[%clk 0:09:26.3]} 6... e6 {[%clk 0:09:04.8]} 7. e5 {[%clk 0:09:19.7]} 7... Nfd7 {[%clk 0:08:47]} 8. g4 {[%clk 0:09:13.2]} 8... Bg6 {[%clk 0:08:43.3]} 9. Nge2 {[%clk 0:09:04.9]} 9... Qh4+ {[%clk 0:08:33.7]} 10. Ng3 {[%clk 0:08:54.4]} 10... Qh3 {[%clk 0:08:26.6]} 11. Bf1 {[%clk 0:08:38.7]} 11... Qh4 {[%clk 0:08:17.1]} 12. Be3 {[%clk 0:08:05.3]} 12... Bb4 {[%clk 0:08:04.6]} 13. Bf2 {[%clk 0:07:56.1]} 13... Qg5 {[%clk 0:07:48.7]} 14. a3 {[%clk 0:07:44.3]} 14... Bxc3+ {[%clk 0:07:46.9]} 15. bxc3 {[%clk 0:07:41.3]} 15... Nb6 {[%clk 0:07:38.1]} 16. Ne4 {[%clk 0:07:34.3]} 16... Qe7 {[%clk 0:07:22.5]} 17. Bd3 {[%clk 0:06:58.9]} 17... Bxe4 {[%clk 0:07:04.4]} 18. fxe4 {[%clk 0:06:50.6]} 18... Nc6 {[%clk 0:06:32.8]} 19. d5 {[%clk 0:06:44.9]} 19... Nd8 {[%clk 0:06:29.4]} 20. dxe6 {[%clk 0:06:41.8]} 20... Qxe6 {[%clk 0:06:28]} 21. Bg3 {[%clk 0:06:26]} 21... Nc4 {[%clk 0:06:18.4]} 22. Qa4+ {[%clk 0:06:15.9]} 22... c6 {[%clk 0:06:15.2]} 23. Bxc4 {[%clk 0:06:14]} 23... Qxg4 {[%clk 0:06:09]} 24. Be2 {[%clk 0:05:53.4]} 24... Qh3 {[%clk 0:05:36.9]} 25. Bf1 {[%clk 0:04:43]} 25... Qg4 {[%clk 0:05:30.6]} 26. h3 {[%clk 0:04:33]} 26... Qf3 {[%clk 0:05:24.9]} 27. Qc2 {[%clk 0:03:54.3]} 27... Qxh1 {[%clk 0:05:17]} 28. Kf2 {[%clk 0:03:32.4]} 28... Ne6 {[%clk 0:04:55.3]} 29. Rd1 {[%clk 0:03:18.3]} 29... Ng5 {[%clk 0:04:45.9]} 30. Bg2 {[%clk 0:03:08.5]} 30... Nxh3+ {[%clk 0:04:38.7]} 31. Bxh3 {[%clk 0:02:59.7]} 31... Qxh3 {[%clk 0:04:37.2]} 32. Qd3 {[%clk 0:02:47.4]} 32... Rd8 {[%clk 0:04:33.8]} 33. Qxd8# {[%clk 0:02:35.7]} 1-0\n",
+   "time_control": "600",
+   "end_time": 1789302313,
+   "rated": true,
+   "accuracies": {
+    "white": 53.74,
+    "black": 43.81
+   },
+   "tcn": "lBZJkAJAmC!Tbs6EnvENfA0SCKTZoENUgm7FmwFxAfxFcu9zunFMiqzsjsZPwCM0ftUCvC5QBJQ7JS0SnwPAdyYQtASEAmExmfxEpxEvykvhen7SadSMfoMxoxhxkt47t7",
+   "uuid": "facade05-0000-4000-8000-000000000005",
+   "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "fen": "3Qk2r/pp3ppp/2p5/4P3/4P3/P1P3Bq/5K2/3R4 b k - 0 33",
+   "time_class": "rapid",
+   "rules": "chess",
+   "white": {
+    "rating": 496,
+    "result": "win",
+    "@id": "https://api.chess.com/pub/player/pionnier",
+    "username": "pionnier",
+    "uuid": "facade01-0000-4000-8000-000000000001"
+   },
+   "black": {
+    "rating": 458,
+    "result": "checkmated",
+    "@id": "https://api.chess.com/pub/player/joueur_g",
+    "username": "joueur_g",
+    "uuid": "facade08-0000-4000-8000-000000000008"
+   },
+   "eco": "https://www.chess.com/openings/Queens-Gambit-Accepted-Central-Variation-Alekhine-System-4.Nc3"
+  },
+  {
+   "url": "https://www.chess.com/game/daily/1000000001",
+   "pgn": "[Event \"Let's Play!\"]\n[Site \"Chess.com\"]\n[Date \"2026.09.15\"]\n[Round \"-\"]\n[White \"Joueur_c\"]\n[Black \"pionnier\"]\n[Result \"1-0\"]\n[CurrentPosition \"r1bqk1nr/pp4pp/3p1b2/2p2p2/2B1P3/Q4P2/PPP3PP/RNB2RK1 b kq - 2 11\"]\n[Timezone \"UTC\"]\n[ECO \"C45\"]\n[ECOUrl \"https://www.chess.com/openings/Scotch-Game-3...exd4-4.Nxd4-Nxd4-5.Qxd4\"]\n[UTCDate \"2026.09.15\"]\n[UTCTime \"16:01:00\"]\n[WhiteElo \"1212\"]\n[BlackElo \"387\"]\n[TimeControl \"1/259200\"]\n[Termination \"Joueur_c won on time\"]\n[StartTime \"16:01:00\"]\n[EndDate \"2026.09.23\"]\n[EndTime \"12:25:31\"]\n[Link \"https://www.chess.com/game/daily/1000000001\"]\n\n1. e4 {[%clk 0:00:00]} 1... e5 {[%clk 0:00:01]} 2. Nf3 {[%clk 0:01:40.2]} 2... Nc6 {[%clk 0:00:02.5]} 3. d4 {[%clk 0:00:02.3]} 3... exd4 {[%clk 0:00:16.6]} 4. Nxd4 {[%clk 0:02:07.2]} 4... Nxd4 {[%clk 0:00:16.5]} 5. Qxd4 {[%clk 0:05:52.5]} 5... c5 {[%clk 4:30:05.4]} 6. Qe5+ {[%clk 0:02:20.1]} 6... Be7 {[%clk 0:00:08.6]} 7. Bc4 {[%clk 0:00:08.2]} 7... f6 {[%clk 0:00:43]} 8. Qc3 {[%clk 0:00:28.6]} 8... d6 {[%clk 2:37:23.3]} 9. O-O {[%clk 0:00:03.2]} 9... f5 {[%clk 1:41:17.6]} 10. f3 {[%clk 0:22:34.1]} 10... Bf6 {[%clk 2:11:03.3]} 11. Qa3 {[%clk 0:01:45.8]} 1-0\n",
+   "time_control": "1/259200",
+   "end_time": 1790166331,
+   "rated": true,
+   "tcn": "mC0Kgv5QlBKBvBQBdBYIBK90fA1TKsZRehTLnv0Tsq",
+   "uuid": "facade0a-0000-4000-8000-000000000010",
+   "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "fen": "r1bqk1nr/pp4pp/3p1b2/2p2p2/2B1P3/Q4P2/PPP3PP/RNB2RK1 b kq - 2 11",
+   "start_time": 1789488060,
+   "time_class": "daily",
+   "rules": "chess",
+   "white": {
+    "rating": 1212,
+    "result": "win",
+    "@id": "https://api.chess.com/pub/player/joueur_c",
+    "username": "Joueur_c",
+    "uuid": "facade03-0000-4000-8000-000000000003"
+   },
+   "black": {
+    "rating": 387,
+    "result": "timeout",
+    "@id": "https://api.chess.com/pub/player/pionnier",
+    "username": "pionnier",
+    "uuid": "facade01-0000-4000-8000-000000000001"
+   },
+   "eco": "https://www.chess.com/openings/Scotch-Game-3...exd4-4.Nxd4-Nxd4-5.Qxd4"
+  },
+  {
+   "url": "https://www.chess.com/game/live/100000000003",
+   "time_control": "180",
+   "end_time": 1789405037,
+   "rated": true,
+   "tcn": "mC0KfA9IdN7ToETned+UNK=SgxnoKIohIghvAmvx+o=voxvmdm-Dmv+mvD&v",
+   "uuid": "facade0b-0000-4000-8000-000000000011",
+   "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "fen": "rnb1k1nr/pppp1ppp/4p1b1/8/4PKP1/5q1B/PPPPb2P/RNB3Q1 w kq - 1 16",
+   "time_class": "blitz",
+   "rules": "bughouse",
+   "white": {
+    "rating": 303,
+    "result": "timeout",
+    "@id": "https://api.chess.com/pub/player/pionnier",
+    "username": "pionnier",
+    "uuid": "facade01-0000-4000-8000-000000000001"
+   },
+   "black": {
+    "rating": 604,
+    "result": "win",
+    "@id": "https://api.chess.com/pub/player/joueur_e",
+    "username": "joueur_e",
+    "uuid": "facade09-0000-4000-8000-000000000009"
+   },
+   "eco": "https://www.chess.com/openings/Bishops-Opening-Boi-Variation"
+  }
+ ]
+}

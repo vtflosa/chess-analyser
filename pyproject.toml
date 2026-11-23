@@ -11,10 +11,11 @@ requires-python = ">=3.11"
 # Les dépendances seront ajoutées au fur et à mesure des modules.
 dependencies = [
     "berserk",
+    "httpx",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff", "responses"]
+dev = ["pytest", "ruff", "responses", "respx"]
 
 [project.scripts]
 chess-analyzer = "chess_analyzer.app:main"

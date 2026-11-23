@@ -1,0 +1,36 @@
+{
+ "games": [
+  {
+   "url": "https://www.chess.com/game/live/100000000004",
+   "pgn": "[Event \"Live Chess\"]\n[Site \"Chess.com\"]\n[Date \"2026.10.04\"]\n[Round \"-\"]\n[White \"pionnier\"]\n[Black \"Joueur_a\"]\n[Result \"1-0\"]\n[CurrentPosition \"5r2/1p2k2p/4p2p/2b1P3/p7/P4N2/1P4PP/3R1R1K w - - 4 28\"]\n[Timezone \"UTC\"]\n[ECO \"B22\"]\n[ECOUrl \"https://www.chess.com/openings/Alapin-Sicilian-Defense-2...e6-3.d4-cxd4-4.cxd4\"]\n[UTCDate \"2026.10.04\"]\n[UTCTime \"13:19:50\"]\n[WhiteElo \"416\"]\n[BlackElo \"410\"]\n[TimeControl \"600\"]\n[Termination \"pionnier won by resignation\"]\n[StartTime \"13:19:50\"]\n[EndDate \"2026.10.04\"]\n[EndTime \"13:26:34\"]\n[Link \"https://www.chess.com/game/live/100000000004\"]\n\n1. e4 {[%clk 0:09:57.9]} 1... e6 {[%clk 0:09:57.1]} 2. d4 {[%clk 0:09:54.9]} 2... c5 {[%clk 0:09:55.5]} 3. c3 {[%clk 0:09:44.9]} 3... cxd4 {[%clk 0:09:45]} 4. cxd4 {[%clk 0:09:41.7]} 4... Nf6 {[%clk 0:09:40]} 5. Nc3 {[%clk 0:09:37.4]} 5... Nc6 {[%clk 0:09:34.7]} 6. Nf3 {[%clk 0:09:33.7]} 6... d6 {[%clk 0:09:08.3]} 7. e5 {[%clk 0:09:18.8]} 7... dxe5 {[%clk 0:09:06.8]} 8. dxe5 {[%clk 0:09:17.2]} 8... Qxd1+ {[%clk 0:09:05.5]} 9. Nxd1 {[%clk 0:09:14]} 9... Nd4 {[%clk 0:09:00.2]} 10. Nxd4 {[%clk 0:09:08.1]} 10... Ng4 {[%clk 0:08:47.8]} 11. f4 {[%clk 0:08:53.6]} 11... f6 {[%clk 0:08:41.9]} 12. Be2 {[%clk 0:08:42.3]} 12... Nh6 {[%clk 0:08:25.9]} 13. Bb5+ {[%clk 0:08:39.1]} 13... Bd7 {[%clk 0:08:22.8]} 14. Bxd7+ {[%clk 0:08:37.4]} 14... Kxd7 {[%clk 0:08:21.4]} 15. Nc3 {[%clk 0:08:26.7]} 15... fxe5 {[%clk 0:08:17.7]} 16. fxe5 {[%clk 0:08:24.9]} 16... Bc5 {[%clk 0:08:14.3]} 17. Nb3 {[%clk 0:08:16.8]} 17... Bb4 {[%clk 0:08:08.4]} 18. Bxh6 {[%clk 0:08:11.7]} 18... gxh6 {[%clk 0:08:06.1]} 19. O-O {[%clk 0:08:08.7]} 19... a5 {[%clk 0:07:30.1]} 20. a3 {[%clk 0:08:05.8]} 20... Be7 {[%clk 0:07:26.5]} 21. Rad1+ {[%clk 0:07:50.7]} 21... Ke8 {[%clk 0:07:24.1]} 22. Nb5 {[%clk 0:07:33.3]} 22... a4 {[%clk 0:07:21.6]} 23. N3d4 {[%clk 0:07:22.5]} 23... Bc5 {[%clk 0:07:13.2]} 24. Nc7+ {[%clk 0:07:07.2]} 24... Ke7 {[%clk 0:07:09.6]} 25. Nxa8 {[%clk 0:07:03.1]} 25... Rxa8 {[%clk 0:07:08.4]} 26. Kh1 {[%clk 0:06:57.5]} 26... Rd8 {[%clk 0:07:03]} 27. Nf3 {[%clk 0:06:36.8]} 27... Rf8 {[%clk 0:06:52.9]} 1-0\n",
+   "time_control": "600",
+   "end_time": 1791120394,
+   "rated": true,
+   "accuracies": {
+    "white": 82.78,
+    "black": 77.04
+   },
+   "tcn": "mC0SlBYIksIBsB!Tbs5QgvZRCKRKBK7dsdQBvBTEnD1TfmEVmH6ZHZ8ZdsTKDK9IBrIzcV2VegWGiqz0adZ8sHGyrB0IHY80Y4?4gh47Bv79",
+   "uuid": "facade04-0000-4000-8000-000000000004",
+   "initial_setup": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1",
+   "fen": "5r2/1p2k2p/4p2p/2b1P3/p7/P4N2/1P4PP/3R1R1K w - - 4 28",
+   "time_class": "rapid",
+   "rules": "chess",
+   "white": {
+    "rating": 416,
+    "result": "win",
+    "@id": "https://api.chess.com/pub/player/pionnier",
+    "username": "pionnier",
+    "uuid": "facade01-0000-4000-8000-000000000001"
+   },
+   "black": {
+    "rating": 410,
+    "result": "resigned",
+    "@id": "https://api.chess.com/pub/player/joueur_a",
+    "username": "Joueur_a",
+    "uuid": "facade0c-0000-4000-8000-000000000012"
+   },
+   "eco": "https://www.chess.com/openings/Alapin-Sicilian-Defense-2...e6-3.d4-cxd4-4.cxd4"
+  }
+ ]
+}
