@@ -107,3 +107,20 @@ class SyncState:
         if self.last_game_date is not None:
             _require_tz(self.last_game_date, "last_game_date")
         _require_tz(self.synced_at, "synced_at")
+
+
+@dataclass(frozen=True, slots=True)
+class SyncReport:
+    """Bilan (ou progression) de la synchronisation d'un compte.
+
+    `fetched` : parties reçues du site ; `added` : parties nouvelles dans la base.
+    `completed` vaut `True` une fois la synchronisation terminée avec succès ;
+    `error` contient le message d'erreur si elle a échoué.
+    """
+
+    site: Site
+    username: str
+    fetched: int = 0
+    added: int = 0
+    completed: bool = False
+    error: str | None = None
