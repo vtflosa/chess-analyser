@@ -124,3 +124,71 @@ class SyncReport:
     added: int = 0
     completed: bool = False
     error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Score:
+    """Évaluation du moteur, toujours du **point de vue des blancs**.
+
+    Un seul champ est renseigné : `cp` (centipions, positif = avantage blanc) ou
+    `mate` (nombre de coups avant le mat, positif = les blancs matent). `mate` n'est
+    jamais nul : une position déjà matée n'a pas de score (voir `PositionAnalysis`).
+    """
+
+    cp: int | None = None
+    mate: int | None = None
+
+    def __post_init__(self) -> None:
+        if (self.cp is None) == (self.mate is None):
+            raise ValueError("Score : renseigner soit cp, soit mate")
+        if self.mate == 0:
+            raise ValueError("Score : mate ne peut pas valoir 0")
+
+    def to_text(self) -> str:
+        """Texte court : `+0.35`, `-1.20`, `#3` (les blancs matent), `#-2` (les noirs matent)."""
+        if self.mate is not None:
+            return f"#{self.mate}"
+        assert self.cp is not None
+        return f"{self.cp / 100:+.2f}"
+
+
+@dataclass(frozen=True, slots=True)
+class EngineLine:
+    """Une ligne proposée par le moteur (MultiPV).
+
+    `rank` vaut 1 pour la meilleure ligne ; `pv` est la variante en notation UCI.
+    """
+
+    rank: int
+    score: Score
+    pv: tuple[str, ...]
+    depth: int
+
+    def __post_init__(self) -> None:
+        if not self.pv:
+            raise ValueError("EngineLine : la variante pv ne doit pas être vide")
+
+
+@dataclass(frozen=True, slots=True)
+class PositionAnalysis:
+    """Analyse d'une position par le moteur.
+
+    `lines` va de la meilleure à la moins bonne ligne. Elle est vide si la partie
+    est terminée dans cette position (mat, pat…) : il n'y a alors rien à analyser.
+    `engine_name` (ex. « Stockfish 19 ») permet d'invalider un cache si le moteur change.
+    """
+
+    fen: str
+    depth: int
+    engine_name: str
+    lines: tuple[EngineLine, ...]
+
+    @property
+    def best_move(self) -> str | None:
+        """Meilleur coup en UCI, ou `None` si la partie est terminée."""
+        return self.lines[0].pv[0] if self.lines else None
+
+    @property
+    def score(self) -> Score | None:
+        """Score de la meilleure ligne, ou `None` si la partie est terminée."""
+        return self.lines[0].score if self.lines else None
