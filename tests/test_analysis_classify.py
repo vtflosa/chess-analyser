@@ -1,0 +1,409 @@
+"""Tests des chances de gain, de la précision et des catégories des coups.
+
+Les analyses du moteur sont construites à la main (`PositionAnalysis`) : ces tests
+n'ont pas besoin de Stockfish, sauf le dernier (marqué `engine`).
+"""
+
+import chess
+import pytest
+
+from chess_analyzer.analysis import classify as cl
+from chess_analyzer.analysis.classify import (
+    build_report,
+    evaluate_move,
+    game_accuracy,
+    material_sacrificed,
+    move_accuracy,
+    score_to_cp,
+    win_percent,
+    win_percent_from_cp,
+)
+from chess_analyzer.models import EngineLine, MoveCategory, PositionAnalysis, Score
+
+START = chess.STARTING_FEN
+GREEK_GIFT = "rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 7"
+MATE_IN_ONE = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4"
+ONE_LEGAL_MOVE = "7k/8/8/8/8/8/6R1/K7 b - - 0 1"
+LEGACY_INITIAL_CP = 15  # éval initiale utilisée par les tests de lila
+
+
+def analysis(fen: str, *lines: tuple[Score, str]) -> PositionAnalysis:
+    """Analyse factice : une ligne par (score, premier coup UCI)."""
+    return PositionAnalysis(
+        fen=fen,
+        depth=20,
+        engine_name="Stockfish test",
+        lines=tuple(
+            EngineLine(rank=i, score=score, pv=(uci,), depth=20)
+            for i, (score, uci) in enumerate(lines, 1)
+        ),
+    )
+
+
+def after_fen(fen: str, san: str) -> tuple[chess.Board, chess.Move, str]:
+    board = chess.Board(fen)
+    move = board.parse_san(san)
+    after = board.copy()
+    after.push(move)
+    return board, move, after.fen()
+
+
+def evaluate(
+    fen: str,
+    san: str,
+    before_lines: list[tuple[Score, str]],
+    after_score: Score | None,
+) -> MoveCategory:
+    """Catégorie du coup `san`, avec les scores donnés (point de vue des blancs)."""
+    board, move, fen_after = after_fen(fen, san)
+    after = analysis(fen_after, (after_score, "a1a1")) if after_score else analysis(fen_after)
+    return evaluate_move(board, move, analysis(fen, *before_lines), after).category
+
+
+# --- Chances de gain et précision d'un coup -----------------------------------------------
+
+
+def test_win_percent_from_cp() -> None:
+    """Formule de Lichess : 50 % à 0, symétrique, plafonnée à ±1000 cp."""
+    assert win_percent_from_cp(0) == 50
+    assert win_percent_from_cp(100) == pytest.approx(59.1026, abs=1e-3)
+    assert win_percent_from_cp(-300) == pytest.approx(24.8874, abs=1e-3)
+    assert win_percent_from_cp(100) + win_percent_from_cp(-100) == pytest.approx(100)
+    assert (
+        win_percent_from_cp(5000) == win_percent_from_cp(1000) == pytest.approx(97.5447, abs=1e-3)
+    )
+
+
+def test_score_to_cp_point_of_view() -> None:
+    """Le score (point de vue des blancs) est inversé pour les noirs ; mat = ±1000."""
+    assert score_to_cp(Score(cp=120)) == 120
+    assert score_to_cp(Score(cp=120), chess.BLACK) == -120
+    assert score_to_cp(Score(cp=4000)) == 1000
+    assert score_to_cp(Score(mate=3)) == 1000
+    assert score_to_cp(Score(mate=-2)) == -1000
+    assert score_to_cp(Score(mate=-2), chess.BLACK) == 1000
+    assert win_percent(Score(cp=100), chess.BLACK) == pytest.approx(100 - 59.1026, abs=1e-3)
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "expected"),
+    [
+        (60, 60, 100.0),
+        (60, 70, 100.0),  # le coup améliore la position
+        (60, 59.99, 100.0),  # bonus d'incertitude : plafonné à 100
+        (60, 50, 64.5798),
+        (60, 30, 25.7720),
+        (100, 0, 0.0),  # plancher à 0
+    ],
+)
+def test_move_accuracy(before: float, after: float, expected: float) -> None:
+    """Précision d'un coup selon la perte de win %, avec le +1 de Lichess."""
+    assert move_accuracy(before, after) == pytest.approx(expected, abs=1e-3)
+
+
+# --- Précision de la partie : tests de lila (AccuracyPercentTest.scala) ------------------
+
+
+def compute(cps: list[int], white_first: bool = True) -> tuple[float | None, float | None]:
+    wins = [win_percent_from_cp(cp) for cp in [LEGACY_INITIAL_CP, *cps]]
+    return game_accuracy(wins, white_first=white_first)
+
+
+def close(value: float | None, target: float, tolerance: float) -> bool:
+    return value is not None and abs(value - target) <= tolerance
+
+
+def test_game_accuracy_empty_and_single_move() -> None:
+    """Sans coup : rien. Un seul coup : seul le camp qui a joué a une précision."""
+    assert compute([]) == (None, None)
+    white, black = compute([15])
+    assert close(white, 100, 1)
+    assert black is None
+
+
+@pytest.mark.parametrize(
+    ("cps", "white", "black"),
+    [
+        ([15, 15], (100, 1), (100, 1)),
+        ([-900, -900], (10, 5), (100, 1)),
+        ([15, 900], (100, 1), (10, 5)),
+        ([-900, 0], (10, 5), (10, 5)),
+        ([15] * 20, (100, 1), (100, 1)),
+        ([15] * 20 + [-900], (50, 5), (100, 1)),
+        ([15] * 21 + [900], (100, 1), (50, 5)),
+        ([-50, 15] * 5, (76, 8), (76, 8)),
+        ([-50, 15] * 50, (76, 8), (76, 8)),
+        ([-135, 15] * 50, (54, 8), (54, 8)),
+        ([-435, 15] * 50, (20, 8), (20, 8)),
+    ],
+)
+def test_game_accuracy_lila(
+    cps: list[int], white: tuple[float, float], black: tuple[float, float]
+) -> None:
+    """Mêmes cas et mêmes tolérances que les tests de Lichess."""
+    w, b = compute(cps)
+    assert close(w, *white), w
+    assert close(b, *black), b
+
+
+@pytest.mark.parametrize(
+    ("cps", "black", "white"),
+    [
+        ([15, 15], (100, 1), (100, 1)),
+        ([900, 900], (10, 5), (100, 1)),
+        ([15, -900], (100, 1), (10, 5)),
+        ([900, 0], (10, 5), (10, 5)),
+    ],
+)
+def test_game_accuracy_black_first(
+    cps: list[int], black: tuple[float, float], white: tuple[float, float]
+) -> None:
+    """Partie commençant avec les noirs au trait (tests de lila)."""
+    w, b = compute(cps, white_first=False)
+    assert close(b, *black), b
+    assert close(w, *white), w
+
+
+# --- Matériel sacrifié ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("fen", "san", "expected"),
+    [
+        (GREEK_GIFT, "Bxh7+", 2),  # fou (3) pris par le roi, contre un pion (1)
+        (START, "e4", 0),
+        # Dame non défendue jouée sur une case attaquée par un pion : 9 points perdus.
+        ("rnbqkbnr/pppp1ppp/8/4p3/4P3/5Q2/PPPP1PPP/RNB1KBNR w KQkq - 0 3", "Qf6", 9),
+        # Cavalier défendu attaqué par un cavalier : échange égal, rien de sacrifié.
+        ("r1bqkbnr/pppp1ppp/2n5/4p3/4P3/2N5/PPPP1PPP/R1BQKBNR w KQkq - 0 3", "Nd5", 0),
+    ],
+)
+def test_material_sacrificed(fen: str, san: str, expected: int) -> None:
+    board = chess.Board(fen)
+    assert material_sacrificed(board, board.parse_san(san)) == expected
+
+
+def test_pinned_attacker_does_not_count() -> None:
+    """Une pièce clouée sur son roi ne peut pas prendre : pas de sacrifice."""
+    # Le fou c3 va en e5, attaqué seulement par le cavalier d7.
+    unpinned = chess.Board("4k3/3n4/8/8/8/2B5/8/4K3 w - - 0 1")
+    assert material_sacrificed(unpinned, unpinned.parse_san("Be5")) == 3
+    # Même chose, mais le cavalier d7 est cloué sur le roi e8 par le fou b5.
+    pinned = chess.Board("4k3/3n4/8/1B6/8/2B5/8/4K3 w - - 0 1")
+    assert material_sacrificed(pinned, pinned.parse_san("Be5")) == 0
+
+
+# --- Catégories -------------------------------------------------------------------------
+
+
+def test_forced_move() -> None:
+    """Un seul coup légal : « forcé », quelle que soit l'évaluation."""
+    category = evaluate(ONE_LEGAL_MOVE, "Kh7", [(Score(cp=900), "h8h7")], Score(cp=900))
+    assert category is MoveCategory.FORCED
+
+
+@pytest.mark.parametrize(
+    ("after_cp", "expected"),
+    [
+        (0, MoveCategory.BEST),  # perte < 1 point de win %
+        (-15, MoveCategory.EXCELLENT),  # ≈ 1,4 point
+        (-40, MoveCategory.GOOD),  # ≈ 3,7 points
+        (-60, MoveCategory.INACCURACY),  # ≈ 5,5 points
+        (-120, MoveCategory.MISTAKE),  # ≈ 11 points
+        (-200, MoveCategory.BLUNDER),  # ≈ 18 points
+    ],
+)
+def test_loss_thresholds(after_cp: int, expected: MoveCategory) -> None:
+    """Catégories selon la perte de win %, pour un coup qui n'est pas celui du moteur."""
+    category = evaluate(START, "a3", [(Score(cp=0), "e2e4")], Score(cp=after_cp))
+    assert category is expected
+
+
+def test_thresholds_are_adjustable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Les seuils sont des constantes modifiables."""
+    monkeypatch.setattr(cl, "BLUNDER_LOSS", 50.0)
+    category = evaluate(START, "a3", [(Score(cp=0), "e2e4")], Score(cp=-200))
+    assert category is MoveCategory.MISTAKE
+
+
+def test_engine_move_is_never_a_mistake() -> None:
+    """Le coup du moteur reste « meilleur » même si l'éval après baisse (bruit)."""
+    category = evaluate(START, "e4", [(Score(cp=30), "e2e4")], Score(cp=-200))
+    assert category is MoveCategory.BEST
+
+
+def test_mate_lost_rules() -> None:
+    """Mat forcé perdu (règles de Lichess) : gravité selon l'éval restante."""
+    before = [(Score(mate=1), "h5f7")]
+    assert evaluate(MATE_IN_ONE, "Qd1", before, Score(cp=1500)) is MoveCategory.INACCURACY
+    assert evaluate(MATE_IN_ONE, "Qd1", before, Score(cp=800)) is MoveCategory.MISTAKE
+    assert evaluate(MATE_IN_ONE, "Qd1", before, Score(cp=300)) is MoveCategory.BLUNDER
+    assert evaluate(MATE_IN_ONE, "Qd1", before, Score(mate=-3)) is MoveCategory.BLUNDER
+
+
+def test_mate_created_rules() -> None:
+    """Mat adverse rendu inévitable : gravité selon l'éval d'avant."""
+    before_lost = [(Score(cp=-1200), "e2e4")]
+    assert evaluate(START, "a3", before_lost, Score(mate=-5)) is MoveCategory.INACCURACY
+    before_bad = [(Score(cp=-800), "e2e4")]
+    assert evaluate(START, "a3", before_bad, Score(mate=-5)) is MoveCategory.MISTAKE
+    before_equal = [(Score(cp=0), "e2e4")]
+    assert evaluate(START, "a3", before_equal, Score(mate=-5)) is MoveCategory.BLUNDER
+
+
+def test_delivering_mate_is_best_not_great() -> None:
+    """Donner le mat : meilleur coup, même si les autres coups étaient bien pires."""
+    lines = [(Score(mate=1), "h5f7"), (Score(cp=-250), "h5d1")]
+    assert evaluate(MATE_IN_ONE, "Qxf7#", lines, None) is MoveCategory.BEST
+
+
+def test_great_move() -> None:
+    """Très bon coup : le meilleur, alors que le 2e coup perdait beaucoup."""
+    lines = [(Score(cp=20), "e2e4"), (Score(cp=-250), "d2d4")]
+    assert evaluate(START, "e4", lines, Score(cp=20)) is MoveCategory.GREAT
+    close_second = [(Score(cp=20), "e2e4"), (Score(cp=10), "d2d4")]
+    assert evaluate(START, "e4", close_second, Score(cp=20)) is MoveCategory.BEST
+
+
+def test_brilliant_sacrifice() -> None:
+    """Brillant : meilleur coup + sacrifice, position ni perdue après, ni déjà gagnée avant."""
+    lines = [(Score(cp=150), "d3h7")]
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=150)) is MoveCategory.BRILLIANT
+
+
+def test_winning_sacrifice_is_brilliant() -> None:
+    """Le sacrifice qui gagne est brillant si les autres coups ne gagnaient pas.
+
+    L'éval avant le coup (+7) inclut déjà le sacrifice : c'est le 2e coup qui compte.
+    """
+    lines = [(Score(cp=700), "d3h7"), (Score(cp=40), "c1d2")]
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=700)) is MoveCategory.BRILLIANT
+
+
+def test_sacrifice_when_already_winning_is_not_brilliant() -> None:
+    """Un sacrifice dans une position déjà gagnante (même sans lui) n'est pas brillant."""
+    lines = [(Score(cp=900), "d3h7"), (Score(cp=850), "c1d2")]
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=900)) is MoveCategory.BEST
+
+
+def test_losing_sacrifice_is_not_brilliant() -> None:
+    """Un sacrifice qui laisse une position perdante n'est pas brillant."""
+    lines = [(Score(cp=-200), "d3h7")]
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=-200)) is MoveCategory.BEST
+
+
+def test_stalemate_instead_of_mate_is_a_blunder() -> None:
+    """Pater au lieu de mater : la partie finit nulle, c'est une gaffe."""
+    # Blancs : Dg6 pat ; Dg7# mat. Roi noir h8, roi blanc f6, dame blanche g1.
+    fen = "7k/8/5K2/8/8/8/8/6Q1 w - - 0 1"
+    lines = [(Score(mate=1), "g1g7")]
+    assert evaluate(fen, "Qg6", lines, None) is MoveCategory.BLUNDER
+
+
+# --- MoveEval et rapport ----------------------------------------------------------------
+
+
+def test_evaluate_move_fields() -> None:
+    """Champs du `MoveEval` : numérotation, SAN, éval, chances de gain, précision."""
+    board, move, _ = after_fen(START, "e4")
+    board.push(move)
+    board2, move2, fen_after2 = after_fen(board.fen(), "e5")
+    m = evaluate_move(
+        board2,
+        move2,
+        analysis(board2.fen(), (Score(cp=30), "c7c5")),
+        analysis(fen_after2, (Score(cp=40), "g1f3")),
+    )
+    assert (m.ply, m.move_number, m.is_white) == (2, 1, False)
+    assert (m.san, m.uci, m.best_move) == ("e5", "e7e5", "c7c5")
+    assert m.win_before == pytest.approx(win_percent(Score(cp=30), chess.BLACK))
+    assert m.win_after == pytest.approx(win_percent(Score(cp=40), chess.BLACK))
+    assert m.win_loss == pytest.approx(m.win_before - m.win_after)
+    assert m.accuracy == move_accuracy(m.win_before, m.win_after)
+
+
+def test_checkmate_gives_full_win() -> None:
+    """Après un mat : pas d'éval, 100 % de chances de gain pour le joueur."""
+    board, move, fen_after = after_fen(MATE_IN_ONE, "Qxf7#")
+    m = evaluate_move(
+        board, move, analysis(MATE_IN_ONE, (Score(mate=1), "h5f7")), analysis(fen_after)
+    )
+    assert m.eval_after is None
+    assert m.win_after == 100
+    assert m.accuracy == 100
+
+
+def test_evaluate_move_requires_analysis_before() -> None:
+    """La position avant le coup doit avoir été analysée."""
+    board, move, fen_after = after_fen(START, "e4")
+    with pytest.raises(ValueError, match="analyse"):
+        evaluate_move(board, move, analysis(START), analysis(fen_after))
+
+
+def test_build_report() -> None:
+    """Rapport : précision, ACPL et compteurs pour chaque camp."""
+    board = chess.Board()
+    moves = []
+    plan = [
+        ("e4", Score(cp=20), "e2e4", Score(cp=20)),  # blancs : meilleur coup
+        ("f6", Score(cp=20), "e7e5", Score(cp=120)),  # noirs : perd 100 cp (imprécision)
+        ("d4", Score(cp=120), "d2d4", Score(cp=120)),  # blancs : meilleur coup
+        ("g5", Score(cp=120), "d7d5", Score(mate=1)),  # noirs : permettent le mat (gaffe)
+    ]
+    for san, before, best, after in plan:
+        move = board.parse_san(san)
+        fen_before = board.fen()
+        board.push(move)
+        moves.append(
+            evaluate_move(
+                chess.Board(fen_before),
+                move,
+                analysis(fen_before, (before, best)),
+                analysis(board.fen(), (after, "a1a1")),
+            )
+        )
+
+    report = build_report(moves, "Stockfish test", 20)
+    assert report.moves == tuple(moves)
+    assert (report.engine_name, report.depth) == ("Stockfish test", 20)
+    assert report.white.count(MoveCategory.BEST) == 2
+    assert report.white.acpl == 0
+    assert report.white.accuracy == pytest.approx(100, abs=1)
+    assert report.black.count(MoveCategory.INACCURACY) == 1
+    assert report.black.count(MoveCategory.BLUNDER) == 1
+    # Noirs : 100 cp perdus puis 880 (de -120 à -1000, plafond du mat).
+    assert report.black.acpl == round((100 + 880) / 2)
+    assert report.black.accuracy is not None and report.black.accuracy < 50
+    assert report.black.count(MoveCategory.BRILLIANT) == 0
+
+
+def test_empty_report() -> None:
+    """Rapport d'une partie sans coup."""
+    report = build_report([], "Stockfish test", 20)
+    assert report.white.accuracy is None
+    assert report.white.acpl is None
+    assert report.black.counts == {}
+
+
+def test_category_labels() -> None:
+    """Chaque catégorie a un libellé français ; symboles PGN pour les principales."""
+    assert {c.label for c in MoveCategory} >= {"Brillant", "Imprécision", "Erreur", "Gaffe"}
+    assert MoveCategory.BRILLIANT.symbol == "!!"
+    assert MoveCategory.BLUNDER.symbol == "??"
+    assert MoveCategory.BEST.symbol == ""
+
+
+# --- Vrai Stockfish ---------------------------------------------------------------------
+
+
+@pytest.mark.engine
+def test_cli_with_engine(capsys: pytest.CaptureFixture[str]) -> None:
+    """Le CLI classe un coup réel : rater un mat en 1 est une gaffe."""
+    from chess_analyzer.analysis.engine import find_stockfish
+
+    if find_stockfish() is None:
+        pytest.skip("Stockfish introuvable")
+    assert cl.main([MATE_IN_ONE, "Qd1", "--depth", "10"]) == 0
+    out = capsys.readouterr().out
+    assert "Gaffe" in out
+    assert "Qxf7#" in out

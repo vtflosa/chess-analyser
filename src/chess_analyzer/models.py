@@ -4,7 +4,8 @@ Les modules (sources, stockage, analyse, coach, voix, UI) n'échangent que ces o
 jamais de dict ad hoc. Ce fichier ne dépend d'aucune bibliothèque externe.
 """
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
 
@@ -192,3 +193,120 @@ class PositionAnalysis:
     def score(self) -> Score | None:
         """Score de la meilleure ligne, ou `None` si la partie est terminée."""
         return self.lines[0].score if self.lines else None
+
+
+class MoveCategory(StrEnum):
+    """Catégorie d'un coup, de la meilleure à la pire.
+
+    Les catégories négatives suivent Lichess ; `BRILLIANT`, `GREAT`, `BEST`,
+    `EXCELLENT`, `GOOD` et `FORCED` reprennent les notions de Chess.com
+    (heuristiques maison, voir `analysis/classify.py`).
+    """
+
+    BRILLIANT = "brilliant"
+    GREAT = "great"
+    BEST = "best"
+    EXCELLENT = "excellent"
+    GOOD = "good"
+    FORCED = "forced"
+    INACCURACY = "inaccuracy"
+    MISTAKE = "mistake"
+    BLUNDER = "blunder"
+
+    @property
+    def label(self) -> str:
+        """Libellé français pour l'interface."""
+        return _CATEGORY_LABELS[self]
+
+    @property
+    def symbol(self) -> str:
+        """Annotation courte façon PGN (`!!`, `!`, `?!`…), vide si aucune."""
+        return _CATEGORY_SYMBOLS.get(self, "")
+
+
+_CATEGORY_LABELS = {
+    MoveCategory.BRILLIANT: "Brillant",
+    MoveCategory.GREAT: "Très bon coup",
+    MoveCategory.BEST: "Meilleur coup",
+    MoveCategory.EXCELLENT: "Excellent",
+    MoveCategory.GOOD: "Bon",
+    MoveCategory.FORCED: "Forcé",
+    MoveCategory.INACCURACY: "Imprécision",
+    MoveCategory.MISTAKE: "Erreur",
+    MoveCategory.BLUNDER: "Gaffe",
+}
+
+_CATEGORY_SYMBOLS = {
+    MoveCategory.BRILLIANT: "!!",
+    MoveCategory.GREAT: "!",
+    MoveCategory.INACCURACY: "?!",
+    MoveCategory.MISTAKE: "?",
+    MoveCategory.BLUNDER: "??",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class MoveEval:
+    """Évaluation d'un demi-coup joué.
+
+    `ply` commence à 1 (premier coup des blancs). Les évaluations sont du point de vue
+    des blancs (`Score`) ; `eval_after` vaut `None` si la partie est finie après le coup.
+    `win_before` / `win_after` (0 à 100) et `accuracy` sont du point de vue du joueur
+    qui joue le coup. `best_move` et `pv` (UCI) viennent de l'analyse de la position
+    avant le coup.
+    """
+
+    ply: int
+    san: str
+    uci: str
+    fen_before: str
+    eval_before: Score
+    eval_after: Score | None
+    best_move: str
+    pv: tuple[str, ...]
+    win_before: float
+    win_after: float
+    accuracy: float
+    category: MoveCategory
+
+    @property
+    def is_white(self) -> bool:
+        """`True` si le coup est joué par les blancs."""
+        return self.fen_before.split()[1] == "w"
+
+    @property
+    def move_number(self) -> int:
+        """Numéro du coup tel qu'affiché (1. e4 e5 → 1 pour les deux demi-coups)."""
+        return (self.ply + 1) // 2
+
+    @property
+    def win_loss(self) -> float:
+        """Perte de chances de gain due au coup (0 si le coup ne perd rien)."""
+        return max(0.0, self.win_before - self.win_after)
+
+
+@dataclass(frozen=True, slots=True)
+class SideReport:
+    """Bilan d'un camp : précision de la partie, perte moyenne en centipions, compteurs.
+
+    `accuracy` et `acpl` valent `None` si le camp n'a joué aucun coup.
+    """
+
+    accuracy: float | None
+    acpl: int | None
+    counts: Mapping[MoveCategory, int] = field(default_factory=dict)
+
+    def count(self, category: MoveCategory) -> int:
+        """Nombre de coups de la catégorie (0 si aucun)."""
+        return self.counts.get(category, 0)
+
+
+@dataclass(frozen=True, slots=True)
+class GameReport:
+    """Rapport d'analyse d'une partie : tous les coups et le bilan de chaque camp."""
+
+    moves: tuple[MoveEval, ...]
+    white: SideReport
+    black: SideReport
+    engine_name: str
+    depth: int
