@@ -1,0 +1,175 @@
+# CLAUDE.md — Analyseur de parties d'échecs
+
+## Objectif du projet
+
+Application de bureau en Python avec interface Qt qui :
+
+1. **télécharge, met à jour et stocke** en local les parties d'un pseudo **Lichess** et **Chess.com** ;
+2. **affiche un échiquier** pour la partie choisie et permet de **rejouer les coups** ;
+3. **analyse avec Stockfish** et affiche les meilleurs coups par des **flèches** sur le plateau ;
+4. affiche le **graphique de précision et d'évaluation**, les **compteurs par catégorie** (brillant, bon, imprécision, erreur, gaffe…) et la **barre d'évaluation** blancs/noirs ;
+5. propose un bouton **« Commentaire »** : la position, le coup joué et la meilleure ligne sont envoyés à un **LLM** (via litellm), qui renvoie une explication **lue à voix haute** par synthèse vocale.
+
+Utilisateur : Florian (GitHub `vtflosa`), sous Linux Mint, développe dans **PyCharm**.
+
+## Principe d'architecture (à respecter)
+
+- **Le cœur ne dépend pas de Qt.** `sources/`, `storage/`, `analysis/`, `coach/`, `speech/` et `config/` sont du Python pur, testables seuls avec pytest et lançables en ligne de commande (`python -m chess_analyzer.<module>`).
+- **Seul `ui/` importe PyQt6.** La couche UI assemble les modules et exécute les appels longs (Stockfish, réseau, LLM, voix) dans des workers hors du thread graphique.
+- **Les modules échangent uniquement les dataclasses de `models.py`.** Ne pas faire circuler de dict ad hoc entre modules.
+- Chaque module externe (source de parties, LLM, moteur vocal) est derrière une **interface** (classe abstraite ou `Protocol`), avec des implémentations interchangeables.
+
+## Arborescence cible
+
+```
+chess_analyzer/
+├── CLAUDE.md
+├── pyproject.toml
+├── requirements.txt          # optionnel, miroir des dépendances
+├── README.md
+├── src/chess_analyzer/
+│   ├── __main__.py           # python -m chess_analyzer
+│   ├── app.py                # assemble les modules, crée la fenêtre
+│   ├── models.py             # dataclasses partagées
+│   ├── config/settings.py    # paramètres TOML + secrets keyring
+│   ├── sources/
+│   │   ├── base.py           # interface GameSource
+│   │   ├── lichess.py        # berserk
+│   │   └── chesscom.py       # httpx, PubAPI
+│   ├── storage/
+│   │   ├── database.py       # SQLite
+│   │   └── sync.py           # mise à jour incrémentale
+│   ├── analysis/
+│   │   ├── engine.py         # Stockfish via chess.engine
+│   │   ├── classify.py       # win %, précision, catégories
+│   │   └── game_analyzer.py  # Game -> GameReport
+│   ├── coach/
+│   │   ├── prompt.py         # contexte envoyé au LLM
+│   │   └── llm_client.py     # litellm + fallbacks
+│   ├── speech/tts.py         # interface + Piper / edge-tts
+│   └── ui/
+│       ├── main_window.py
+│       ├── game_browser.py
+│       ├── board_widget.py   # solution A (SVG), passage prévu à B
+│       ├── eval_bar.py
+│       ├── accuracy_chart.py # pyqtgraph
+│       ├── move_list.py
+│       ├── settings_dialog.py
+│       └── workers.py        # QThread / QThreadPool
+└── tests/
+    ├── fixtures/             # PGN et réponses JSON enregistrées
+    └── test_*.py
+```
+
+## Contrat de données (`models.py`)
+
+- `GameMeta` : id, site (`lichess` | `chesscom`), date, blancs, noirs, Elo, cadence, résultat, ouverture (ECO + nom)
+- `Game` : `GameMeta` + PGN brut
+- `MoveEval` : n° du demi-coup, coup joué (SAN + UCI), FEN avant, éval avant/après (cp ou mat), meilleur coup, PV (liste UCI), win % avant/après, précision du coup, classification
+- `GameReport` : liste de `MoveEval` + précision moyenne et compteurs par catégorie, pour chaque camp
+- `CoachRequest` / `CoachResponse` : contexte envoyé au LLM et texte renvoyé
+
+## Choix techniques validés
+
+| Sujet | Choix |
+|---|---|
+| Interface | **PyQt6** |
+| Échiquier | **Solution A** : `chess.svg` + `QSvgWidget` (flèches et surbrillances natives). Garder une interface `set_position(fen, arrows, highlights, orientation)` pour passer plus tard à la **solution B** (`QGraphicsView` maison : animations, glisser-déposer, flèches d'épaisseur variable) sans toucher au reste |
+| Graphique | **pyqtgraph** (clic sur un point = aller au coup) |
+| Barre d'évaluation | widget `QPainter` maison, affiche le win % |
+| Règles, PGN, moteur | **python-chess** (paquet PyPI `chess`), `chess.engine.SimpleEngine` |
+| Lichess | **berserk** (client officiel) |
+| Chess.com | **httpx** directement sur la PubAPI |
+| Stockage | **SQLite** (`sqlite3` de la stdlib) + export PGN |
+| Concurrence | **QThread / QThreadPool** + signaux (pas d'asyncio/qasync) |
+| LLM | **litellm**, avec une liste de modèles et un fallback automatique |
+| Synthèse vocale | **Piper** (`piper-tts`, local) par défaut, **edge-tts** en option, derrière la même interface |
+| Lecture audio | `QMediaPlayer` (PyQt6.QtMultimedia) sur un fichier WAV |
+| Paramètres | fichier **TOML** (`~/.config/chess_analyzer/config.toml`, lecture `tomllib`, écriture `tomli-w`) |
+| Secrets | **keyring** (trousseau de Linux Mint) — jamais en clair, jamais dans le dépôt |
+| Tests | **pytest**, **pytest-qt** pour l'UI, **respx** (mock httpx), **responses** (mock requests, utilisé par berserk) |
+| Environnement | **venv + pip à la main** (pas de uv, pas de poetry) |
+
+## Environnement de développement (sans uv)
+
+Python 3.11 minimum (pour `tomllib`).
+
+```bash
+sudo apt install python3-venv stockfish   # ou binaire officiel stockfishchess.org (plus récent)
+cd chess_analyzer
+python3 -m venv .venv
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -e ".[dev]"                  # installe le paquet en mode éditable + outils de dev
+python -m chess_analyzer                 # lancer l'application
+pytest                                   # lancer les tests
+```
+
+Dépendances à déclarer dans `pyproject.toml` (layout `src/`, build backend setuptools) :
+
+- **runtime** : `chess`, `berserk`, `httpx`, `PyQt6`, `pyqtgraph`, `litellm`, `keyring`, `tomli-w`, `piper-tts`
+- **optionnel `[tts-online]`** : `edge-tts`
+- **dev `[dev]`** : `pytest`, `pytest-qt`, `respx`, `responses`, `ruff`
+
+PyCharm :
+- Interpréteur : *Settings → Python Interpreter → Add → Existing* → `.venv/bin/python`
+- `src/` marqué *Sources Root* ; pytest comme lanceur de tests par défaut
+- Configuration *Run* de type *Module* : `chess_analyzer`
+
+Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix Piper téléchargées sont dans `.gitignore`.
+
+## Notes techniques par module
+
+### sources/
+- Interface : `fetch_games(username: str, since: datetime | None) -> Iterator[Game]`.
+- **Lichess** : export des parties d'un joueur avec `since` (timestamp ms) pour l'incrémental ; demander les évaluations quand elles existent (parties déjà analysées sur Lichess) pour économiser Stockfish. Token facultatif (débit plus élevé).
+- **Chess.com** : `GET /pub/player/{user}/games/archives` (liste des mois), puis `GET /pub/player/{user}/games/{YYYY}/{MM}`. Pas de clé. **User-Agent identifiable obligatoire** (nom de l'outil + contact). Gérer les 429 avec une pause.
+
+### storage/
+- Tables : `games` (clé unique site + id, métadonnées, PGN), `analyses` (une ligne par demi-coup, avec la profondeur), `sync_state` (dernière partie par compte et par site).
+- Sync Lichess : `since` = date de la dernière partie stockée. Sync Chess.com : retélécharger le mois en cours + les mois absents.
+- Cache des évaluations par FEN + profondeur.
+
+### analysis/
+- `MultiPV = 3` pour afficher les 3 meilleurs coups en flèches.
+- Analyse **progressive** : passe rapide sur toute la partie (graphique), puis approfondissement de la position affichée.
+- Formules Lichess (code source de lila) :
+  - win % = `50 + 50 * (2 / (1 + exp(-0.00368208 * cp)) - 1)` (du point de vue du joueur au trait)
+  - précision d'un coup = `103.1668 * exp(-0.04354 * (win%_avant - win%_après)) - 3.1669`, bornée à [0, 100]
+  - catégories selon la perte de win % (imprécision / erreur / gaffe) : seuils dans des constantes ajustables
+- « Brillant » et « Très bon coup » : notions propres à Chess.com, algorithme non public → **heuristique maison** (ex. meilleur coup + sacrifice de matériel + position pas déjà gagnante), isolée dans `classify.py` et testée.
+
+### coach/
+- Le prompt fournit **les faits du moteur** : FEN, coup joué, meilleur coup, PV en SAN (4 à 6 coups), évaluations avant/après, catégorie, phase de jeu, Elo. Le LLM **explique** ; il ne doit pas analyser lui-même ni inventer de variantes.
+- Réponse demandée : **français**, courte, **sans markdown**, puisqu'elle sera lue à voix haute.
+- Chaîne de modèles par défaut, dans la configuration : **Gemini Flash** (gratuit) → **Mistral** ou **Groq** (gratuits) en fallback sur erreur 429 → modèle payant optionnel (Claude) pour comparer.
+- Tests : faux client qui renvoie un texte fixe ; test du prompt sur un `MoveEval` donné.
+
+### speech/
+- Interface : `synthesize(text) -> Path` (WAV) + `stop()` ; lecture par l'UI.
+- Piper : voix française `fr_FR-siwis-medium` (fichiers `.onnx` + `.onnx.json`, téléchargés une fois, non versionnés).
+
+### ui/
+- Ne jamais appeler Stockfish, le réseau, le LLM ou la synthèse vocale dans le thread graphique.
+- Navigation dans les coups : flèches clavier ← →, début/fin, clic dans la liste des coups ou sur le graphique.
+
+## Conventions
+
+- Identifiants en anglais ; docstrings, commentaires et textes de l'interface en **français**.
+- Annotations de type partout ; `ruff` pour le style.
+- Chaque module du cœur est livré avec ses tests et un petit point d'entrée CLI pour le tester à la main.
+- Ne jamais écrire de clé API dans le code, les tests ou les fixtures.
+- Avant d'ajouter une dépendance non listée ici, demander à Florian.
+
+## Ordre de développement
+
+1. `models.py` + `sources/` + `storage/` (testables en CLI, sans interface)
+2. `analysis/` (script qui affiche le rapport d'une partie dans le terminal)
+3. UI minimale : liste des parties + échiquier SVG + navigation
+4. Flèches, barre d'évaluation, graphique, compteurs
+5. `coach/` puis `speech/`
+6. Fenêtre des paramètres, finitions, passage éventuel à l'échiquier `QGraphicsView`
+
+## État actuel
+
+Architecture et choix techniques validés, aucun code écrit. Prochaine étape : créer le squelette (pyproject, arborescence, `models.py`), puis `sources/`.
