@@ -1,0 +1,23 @@
+# Environnement virtuel
+.venv/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Outils
+.pytest_cache/
+.ruff_cache/
+
+# PyCharm
+.idea/
+
+# Données locales
+*.sqlite
+*.sqlite3
+*.db
+*.wav
+voices/

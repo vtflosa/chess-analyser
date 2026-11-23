@@ -172,4 +172,4 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 
 ## État actuel
 
-Architecture et choix techniques validés, aucun code écrit. Prochaine étape : créer le squelette (pyproject, arborescence, `models.py`), puis `sources/`.
+Squelette en place : `pyproject.toml` (dépendances runtime encore vides, ajoutées module par module ; dev = pytest + ruff), `src/chess_analyzer/` (`__init__`, `__main__`, `app.main()` qui affiche la version), `tests/test_app.py`. Prochaine étape : `models.py` (`GameMeta`, `Game`) + tests, puis `sources/base.py`.
