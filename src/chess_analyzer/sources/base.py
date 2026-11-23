@@ -17,7 +17,12 @@ from collections.abc import Iterator
 from datetime import datetime
 from typing import Protocol, runtime_checkable
 
+from chess_analyzer import __version__
 from chess_analyzer.models import Game, Site
+
+# User-Agent identifiable envoyé aux sites. Lichess renvoie 404 aux User-Agent génériques
+# (python-requests, curl) et Chess.com demande de pouvoir identifier l'outil.
+DEFAULT_USER_AGENT = f"chess-analyzer/{__version__}"
 
 
 class SourceError(Exception):

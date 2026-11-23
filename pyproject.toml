@@ -9,10 +9,12 @@ description = "Analyseur de parties d'échecs Lichess et Chess.com avec Stockfis
 readme = "README.md"
 requires-python = ">=3.11"
 # Les dépendances seront ajoutées au fur et à mesure des modules.
-dependencies = []
+dependencies = [
+    "berserk",
+]
 
 [project.optional-dependencies]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "responses"]
 
 [project.scripts]
 chess-analyzer = "chess_analyzer.app:main"
