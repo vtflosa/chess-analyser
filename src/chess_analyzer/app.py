@@ -1,13 +1,56 @@
-"""Point d'assemblage de l'application.
+"""Point d'assemblage de l'application : crée l'API et la fenêtre pywebview.
 
-Pour l'instant, affiche simplement le nom et la version. À terme, ce module
-assemblera les modules du cœur et créera la fenêtre Qt.
+`python -m chess_analyzer [--db FICHIER] [--debug]` ouvre l'application ;
+`--version` affiche la version sans ouvrir de fenêtre.
 """
 
+import argparse
+from pathlib import Path
+from typing import Any
+
 from chess_analyzer import __version__
+
+WEB_DIR = Path(__file__).parent / "ui" / "web"
+TITLE = "Analyseur d'échecs"
 
 
 def main(argv: list[str] | None = None) -> int:
     """Lance l'application et renvoie le code de sortie."""
-    print(f"Analyseur de parties d'échecs v{__version__}")
+    # Imports ici : `--version` et les tests n'ont pas besoin de GTK ni de la base.
+    from chess_analyzer.storage.database import default_db_path
+
+    parser = argparse.ArgumentParser(prog="chess-analyzer", description=TITLE)
+    parser.add_argument("--version", action="store_true", help="affiche la version et quitte")
+    parser.add_argument("--db", type=Path, default=default_db_path(), help="fichier SQLite")
+    parser.add_argument("--debug", action="store_true", help="active l'inspecteur web")
+    args = parser.parse_args(argv)
+
+    if args.version:
+        print(f"{TITLE} v{__version__}")
+        return 0
+
+    import webview
+
+    from chess_analyzer.ui.api import Api
+
+    windows: list[Any] = []
+
+    def publish(key: str, value: Any) -> None:
+        """Transmet une valeur au JavaScript via l'état partagé de la fenêtre."""
+        if windows:
+            setattr(windows[0].state, key, value)
+
+    api = Api(args.db, publish=publish)
+    windows.append(
+        webview.create_window(
+            TITLE,
+            url=str(WEB_DIR / "index.html"),
+            js_api=api,
+            width=1400,
+            height=900,
+            min_size=(1000, 650),
+            background_color="#161512",
+        )
+    )
+    webview.start(debug=args.debug, http_server=True)
     return 0

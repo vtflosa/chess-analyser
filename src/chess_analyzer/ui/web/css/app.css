@@ -1,0 +1,220 @@
+/* Thème sombre sobre, inspiré de Lichess. */
+:root {
+  --bg: #161512;
+  --panel: #262421;
+  --panel-2: #302e2c;
+  --text: #bababa;
+  --text-strong: #e8e6e3;
+  --muted: #8a8784;
+  --accent: #3692e7;
+  --win: #629924;
+  --loss: #cc3333;
+  --draw: #a0a0a0;
+  --border: #3d3a37;
+  --radius: 4px;
+  font-size: 14px;
+  /* Listes déroulantes et barres de défilement natives en sombre (GTK/WebKit). */
+  color-scheme: dark;
+}
+
+/* `hidden` doit l'emporter sur les `display` ci-dessous. */
+[hidden] { display: none !important; }
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Noto Sans", "Segoe UI", system-ui, sans-serif;
+  overflow: hidden;
+}
+
+button, select, input {
+  font: inherit;
+  color: var(--text-strong);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 5px 9px;
+}
+button { cursor: pointer; }
+select, input { background-color: var(--panel-2); color: var(--text-strong); }
+select option { background: var(--panel-2); color: var(--text-strong); }
+input::placeholder { color: var(--muted); }
+button:hover:not(:disabled) { border-color: var(--accent); }
+button:disabled { opacity: 0.5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.danger { background: var(--loss); border-color: var(--loss); color: #fff; }
+button.link { background: none; border: none; color: var(--accent); padding: 8px; width: 100%; }
+
+.muted { color: var(--muted); }
+.small { font-size: 0.86rem; }
+
+.mock-banner {
+  background: #6b4e16;
+  color: #fff;
+  text-align: center;
+  padding: 3px;
+  font-size: 0.86rem;
+}
+
+/* --- Mise en page : 3 colonnes ------------------------------------------------- */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(300px, 360px) 1fr minmax(220px, 280px);
+  gap: 12px;
+  height: calc(100vh - 28px);
+  padding: 12px;
+}
+
+.panel {
+  background: var(--panel);
+  border-radius: var(--radius);
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* --- Parties ------------------------------------------------------------------- */
+.accounts, .add-account {
+  display: flex;
+  gap: 6px;
+  padding: 10px 10px 0;
+}
+.accounts select { flex: 1; min-width: 0; }
+.add-account input { flex: 1; min-width: 0; }
+#games-count { padding: 6px 10px; }
+
+.games-scroll { overflow-y: auto; flex: 1; min-height: 0; }
+
+table.games { width: 100%; border-collapse: collapse; }
+table.games th {
+  position: sticky;
+  top: 0;
+  background: var(--panel);
+  text-align: left;
+  font-weight: normal;
+  color: var(--muted);
+  font-size: 0.86rem;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--border);
+}
+table.games td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 150px;
+}
+table.games tbody tr { cursor: pointer; }
+table.games tbody tr:hover { background: var(--panel-2); }
+table.games tbody tr.selected { background: #263a50; }
+
+.color-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  margin-right: 6px;
+  border: 1px solid #777;
+  vertical-align: middle;
+}
+.color-dot.white { background: #f0f0f0; }
+.color-dot.black { background: #111; }
+.site-tag {
+  color: var(--muted);
+  font-size: 0.72rem;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  padding: 0 3px;
+  margin-right: 5px;
+}
+
+.res-win { color: var(--win); font-weight: bold; }
+.res-loss { color: var(--loss); font-weight: bold; }
+.res-draw { color: var(--draw); font-weight: bold; }
+.empty { padding: 16px 10px; }
+
+/* --- Échiquier ----------------------------------------------------------------- */
+.board-area {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  min-height: 0;
+}
+.game-header {
+  width: 100%;
+  text-align: center;
+  color: var(--text-strong);
+  min-height: 1.5em;
+  margin-bottom: 4px;
+}
+/* Carré le plus grand possible dans l'espace disponible. */
+.board-wrap {
+  width: min(100%, calc(100vh - 190px));
+  aspect-ratio: 1 / 1;
+}
+.board { width: 100%; height: 100%; }
+
+.player {
+  width: min(100%, calc(100vh - 190px));
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 2px;
+  color: var(--text-strong);
+}
+.player .elo { color: var(--muted); margin-left: 6px; }
+
+.controls { display: flex; gap: 6px; margin-top: 6px; }
+.controls button { width: 52px; font-size: 1.1rem; }
+
+/* --- Coups --------------------------------------------------------------------- */
+.opening { padding: 10px; border-bottom: 1px solid var(--border); }
+ol.moves {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 3em 1fr 1fr;
+  align-content: start;
+}
+ol.moves .num {
+  color: var(--muted);
+  background: var(--panel-2);
+  text-align: center;
+  padding: 3px 0;
+}
+ol.moves .move {
+  padding: 3px 8px;
+  cursor: pointer;
+  color: var(--text-strong);
+}
+ol.moves .move:hover { background: var(--panel-2); }
+ol.moves .move.current { background: #263a50; }
+.result-line {
+  text-align: center;
+  padding: 8px;
+  border-top: 1px solid var(--border);
+  color: var(--text-strong);
+}
+
+/* --- Barre d'état -------------------------------------------------------------- */
+.status {
+  height: 28px;
+  line-height: 28px;
+  padding: 0 12px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 0.86rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.status.error { color: #ff8080; }

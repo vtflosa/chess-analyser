@@ -1,0 +1,51 @@
+// Accès à l'API Python (pywebview.api), ou aux données factices hors de l'application.
+// Toute la logique est côté Python : ces fonctions ne font que transmettre.
+
+import { mockApi } from "./mock.js";
+
+let backend = null;
+let isMock = false;
+
+function waitForPywebview(timeoutMs) {
+  return new Promise((resolve) => {
+    if (window.pywebview?.api) {
+      resolve(true);
+      return;
+    }
+    const timer = setTimeout(() => resolve(false), timeoutMs);
+    window.addEventListener(
+      "pywebviewready",
+      () => {
+        clearTimeout(timer);
+        resolve(true);
+      },
+      { once: true },
+    );
+  });
+}
+
+/** Se connecte à Python ; renvoie false si on tourne dans un simple navigateur. */
+export async function connect() {
+  const real = await waitForPywebview(1500);
+  backend = real ? window.pywebview.api : mockApi;
+  isMock = !real;
+  return real;
+}
+
+/** Appelle `callback(valeur)` à chaque changement de `pywebview.state[key]`. */
+export function onState(key, callback) {
+  if (isMock) {
+    mockApi.onState(key, callback);
+    return;
+  }
+  window.pywebview.state.addEventListener("change", (event) => {
+    if (event.detail.key === key) callback(event.detail.value);
+  });
+}
+
+export const getAccounts = () => backend.get_accounts();
+export const listGames = (username, site, limit, offset) =>
+  backend.list_games(username, site, limit, offset);
+export const openGame = (site, gameId, username) => backend.open_game(site, gameId, username);
+export const sync = (accounts) => backend.sync(accounts);
+export const cancelSync = () => backend.cancel_sync();

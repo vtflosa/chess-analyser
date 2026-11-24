@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Analyseur d'échecs</title>
+  <link rel="stylesheet" href="vendor/chessground/chessground.base.css">
+  <link rel="stylesheet" href="vendor/chessground/chessground.brown.css">
+  <link rel="stylesheet" href="vendor/chessground/chessground.cburnett.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="mock-banner" class="mock-banner" hidden>
+    Données factices (page ouverte hors de l'application)
+  </div>
+  <main class="layout">
+    <!-- Colonne gauche : comptes et parties -->
+    <aside class="panel games-panel">
+      <div class="accounts">
+        <select id="account-select" aria-label="Compte"></select>
+        <button id="sync-button" class="primary" type="button">Mettre à jour</button>
+      </div>
+      <form id="add-account" class="add-account" hidden>
+        <select id="add-site" aria-label="Site">
+          <option value="lichess">Lichess</option>
+          <option value="chesscom">Chess.com</option>
+        </select>
+        <input id="add-username" placeholder="Pseudo" autocomplete="off" required>
+        <button type="submit">Ajouter</button>
+      </form>
+      <div id="games-count" class="muted small"></div>
+      <div class="games-scroll">
+        <table class="games">
+          <thead>
+            <tr><th>Date</th><th>Adversaire</th><th>Rés.</th><th>Cadence</th></tr>
+          </thead>
+          <tbody id="games-body"></tbody>
+        </table>
+        <button id="load-more" class="link" type="button" hidden>Charger plus</button>
+        <p id="games-empty" class="muted empty" hidden>
+          Aucune partie. Ajoute un compte puis clique sur « Mettre à jour ».
+        </p>
+      </div>
+    </aside>
+
+    <!-- Centre : échiquier -->
+    <section class="board-area">
+      <header id="game-header" class="game-header">
+        <span class="muted">Choisis une partie dans la liste.</span>
+      </header>
+      <div class="player top" id="player-top"></div>
+      <div class="board-wrap"><div id="board" class="board"></div></div>
+      <div class="player bottom" id="player-bottom"></div>
+      <nav class="controls" aria-label="Navigation">
+        <button type="button" data-nav="first" title="Début (Début, ↑)">⏮</button>
+        <button type="button" data-nav="prev" title="Coup précédent (←)">◀</button>
+        <button type="button" data-nav="next" title="Coup suivant (→)">▶</button>
+        <button type="button" data-nav="last" title="Fin (Fin, ↓)">⏭</button>
+        <button type="button" data-nav="flip" title="Tourner l'échiquier (F)">⇅</button>
+      </nav>
+    </section>
+
+    <!-- Colonne droite : coups -->
+    <aside class="panel moves-panel">
+      <div id="opening" class="opening muted small"></div>
+      <ol id="moves" class="moves"></ol>
+      <div id="result-line" class="result-line"></div>
+    </aside>
+  </main>
+  <footer id="status" class="status" role="status"></footer>
+  <script type="module" src="js/main.js"></script>
+</body>
+</html>

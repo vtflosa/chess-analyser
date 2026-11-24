@@ -13,6 +13,7 @@ dependencies = [
     "berserk",
     "chess",
     "httpx",
+    "pywebview",
 ]
 
 [project.optional-dependencies]
@@ -23,6 +24,10 @@ chess-analyzer = "chess_analyzer.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+# Interface web (HTML, CSS, JS, bibliothèques copiées) livrée avec le paquet.
+chess_analyzer = ["ui/web/**/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
