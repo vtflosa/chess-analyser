@@ -245,6 +245,24 @@ _CATEGORY_SYMBOLS = {
 }
 
 
+class MissKind(StrEnum):
+    """Occasion manquée, marquée **en plus** de la catégorie du coup.
+
+    - `CAPTURE` : le meilleur coup prenait du matériel (au moins une pièce de plus que
+      ce qu'on perd) et le joueur ne l'a pas fait ;
+    - `OPPORTUNITY` : après une erreur ou une gaffe de l'adversaire, le joueur ne l'a pas
+      punie (façon « Miss » de Chess.com).
+    """
+
+    CAPTURE = "missed_capture"
+    OPPORTUNITY = "missed_opportunity"
+
+    @property
+    def label(self) -> str:
+        """Libellé français pour l'interface."""
+        return "Prise manquée" if self is MissKind.CAPTURE else "Occasion manquée"
+
+
 @dataclass(frozen=True, slots=True)
 class MoveEval:
     """Évaluation d'un demi-coup joué.
@@ -268,6 +286,7 @@ class MoveEval:
     win_after: float
     accuracy: float
     category: MoveCategory
+    missed: MissKind | None = None
 
     @property
     def is_white(self) -> bool:
@@ -295,10 +314,15 @@ class SideReport:
     accuracy: float | None
     acpl: int | None
     counts: Mapping[MoveCategory, int] = field(default_factory=dict)
+    missed: Mapping[MissKind, int] = field(default_factory=dict)
 
     def count(self, category: MoveCategory) -> int:
         """Nombre de coups de la catégorie (0 si aucun)."""
         return self.counts.get(category, 0)
+
+    def count_missed(self, kind: MissKind) -> int:
+        """Nombre d'occasions manquées de ce type (0 si aucune)."""
+        return self.missed.get(kind, 0)
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,6 +352,18 @@ class MoveArrow:
     def __post_init__(self) -> None:
         if not (0 < self.width <= 1 and 0 < self.opacity <= 1):
             raise ValueError("MoveArrow : width et opacity doivent être dans ]0, 1]")
+
+
+@dataclass(frozen=True, slots=True)
+class GameAnalysis:
+    """Analyse complète d'une partie : le rapport et l'analyse de chaque position.
+
+    `positions[i]` est la position avant le demi-coup i + 1 (`positions[0]` = départ,
+    `positions[-1]` = position finale) : de quoi dessiner les flèches à chaque coup.
+    """
+
+    report: GameReport
+    positions: tuple[PositionAnalysis, ...]
 
 
 @dataclass(frozen=True, slots=True)

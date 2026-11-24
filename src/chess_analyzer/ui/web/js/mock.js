@@ -1,14 +1,16 @@
 // Faux backend pour développer l'interface dans un navigateur (python -m http.server).
-// Les données viennent de mock-data.js, généré par Python à partir des fixtures de tests.
+// Les données viennent de mock-data.js (tools/make_mock_data.py : vraies analyses Stockfish).
 
-import { ACCOUNTS, GAMES, VIEWS } from "./mock-data.js";
+import { ACCOUNTS, ANALYSES, GAMES, VIEWS } from "./mock-data.js";
 
 const listeners = {};
+const background = { running: false, paused: false, done: GAMES.length, total: GAMES.length, error: null };
 
 function publish(key, value) {
   for (const callback of listeners[key] ?? []) callback(value);
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sameName = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
 
 export const mockApi = {
@@ -32,10 +34,27 @@ export const mockApi = {
     const orientation = sameName(view.meta.black, username) ? "black" : "white";
     return { ...view, orientation };
   },
+  async analyse_game(site, gameId) {
+    const analysis = ANALYSES[`${site}|${gameId}`];
+    const total = analysis.positions.length;
+    for (let done = 0; done <= total; done += 8) {
+      publish("analysis", { site, game_id: gameId, done: Math.min(done, total), total });
+      await sleep(60);
+    }
+    return analysis;
+  },
+  async set_background_paused(paused) {
+    background.paused = paused;
+    publish("background", { ...background });
+    return { ...background };
+  },
+  async background_status() {
+    return { ...background };
+  },
   async sync(accounts) {
     publish("sync", { running: true, report: null });
     for (const [i, account] of accounts.entries()) {
-      await new Promise((r) => setTimeout(r, 400));
+      await sleep(400);
       publish("sync", { running: true, report: { ...account, fetched: 50 * (i + 1), added: 0 } });
     }
     const reports = accounts.map((a) => ({ ...a, fetched: 1, added: 0, completed: true, error: null }));

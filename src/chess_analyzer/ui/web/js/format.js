@@ -50,3 +50,23 @@ export function escapeHtml(text) {
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
   );
 }
+
+/** Classe CSS d'une précision (couleur). */
+export function accuracyClass(value) {
+  if (value == null) return "pending";
+  if (value >= 90) return "great";
+  if (value >= 75) return "good";
+  if (value >= 60) return "fair";
+  return "poor";
+}
+
+/** « 87 % » ou « … » si pas encore analysée. */
+export const percent = (value) => (value == null ? "…" : `${Math.round(value)} %`);
+
+/** Nom du matériel gagné par une prise, d'après sa valeur en points. */
+export function materialName(points) {
+  if (points >= 9) return "la dame";
+  if (points >= 5) return "une tour";
+  if (points >= 3) return "une pièce";
+  return `${points} point${points > 1 ? "s" : ""} de matériel`;
+}

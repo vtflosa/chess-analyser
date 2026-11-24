@@ -33,6 +33,7 @@ import chess
 from chess_analyzer.models import (
     EngineLine,
     GameReport,
+    MissKind,
     MoveCategory,
     MoveEval,
     PositionAnalysis,
@@ -62,6 +63,15 @@ MATE_MISTAKE_CP = 700
 BRILLIANT_MIN_SACRIFICE = 2
 BRILLIANT_MAX_WIN_BEFORE = 90.0
 BRILLIANT_MIN_WIN_AFTER = 50.0
+
+# Occasions manquées (marques en plus de la catégorie), si le coup perd au moins
+# MISSED_MIN_LOSS points de win % :
+# - prise manquée : le meilleur coup gagnait au moins MISSED_CAPTURE_MIN_GAIN points
+#   de matériel (une pièce, pas un simple pion) ;
+# - occasion manquée : le coup adverse précédent était une erreur ou une gaffe.
+# Si les deux s'appliquent, on garde « prise manquée », la plus précise.
+MISSED_MIN_LOSS = INACCURACY_LOSS
+MISSED_CAPTURE_MIN_GAIN = 2
 
 # Très bon coup : meilleur coup, alors que le 2e meilleur perdait au moins N points
 # (sauf pour conclure un mat forcé, qui reste « meilleur coup »).
@@ -155,16 +165,16 @@ def game_accuracy(
 # --- Catégories ---------------------------------------------------------------------------
 
 
-def material_sacrificed(board: chess.Board, move: chess.Move) -> int:
-    """Matériel donné par `move` (en points), estimé par un échange simple sur la case.
+def _exchange(board: chess.Board, move: chess.Move) -> tuple[int, int]:
+    """(matériel capturé par `move`, matériel perdu ensuite sur la case), en points.
 
-    Après le coup, si l'adversaire peut prendre la pièce jouée et y gagne (pièce non
-    défendue, ou prise par une pièce de moindre valeur), on compte la perte, diminuée
-    de ce que le coup a capturé. Renvoie 0 si le coup ne donne rien.
+    Échange simple : après le coup, si l'adversaire peut prendre la pièce jouée et y
+    gagne (pièce non défendue, ou prise par une pièce de moindre valeur), on compte la
+    perte. Seules les captures légales comptent (pièces clouées exclues).
     """
     piece = board.piece_at(move.from_square)
     if piece is None:
-        return 0
+        return 0, 0
     captured = board.piece_at(move.to_square)
     gained = (
         PIECE_VALUES[captured.piece_type] if captured else (1 if board.is_en_passant(move) else 0)
@@ -175,7 +185,7 @@ def material_sacrificed(board: chess.Board, move: chess.Move) -> int:
     after.push(move)
     captures = [m for m in after.legal_moves if m.to_square == move.to_square]
     if not captures:
-        return 0
+        return gained, 0
     cheapest = min(PIECE_VALUES[after.piece_type_at(m.from_square) or chess.PAWN] for m in captures)
     defended = after.is_attacked_by(piece.color, move.to_square)
     if not defended:
@@ -184,7 +194,19 @@ def material_sacrificed(board: chess.Board, move: chess.Move) -> int:
         lost = moved_value - cheapest
     else:
         lost = 0
+    return gained, lost
+
+
+def material_sacrificed(board: chess.Board, move: chess.Move) -> int:
+    """Matériel donné par `move` (en points) ; 0 si le coup ne donne rien."""
+    gained, lost = _exchange(board, move)
     return max(0, lost - gained)
+
+
+def material_won(board: chess.Board, move: chess.Move) -> int:
+    """Matériel gagné par `move` (en points) une fois l'échange joué ; 0 sinon."""
+    gained, lost = _exchange(board, move)
+    return max(0, gained - lost)
 
 
 def _mate_judgement(before: Score, after: Score | None, color: chess.Color) -> MoveCategory | None:
@@ -279,15 +301,36 @@ def classify(
     return MoveCategory.BEST
 
 
+def missed_kind(
+    board: chess.Board,
+    move: chess.Move,
+    best_move: str,
+    loss: float,
+    previous: MoveEval | None,
+) -> MissKind | None:
+    """Occasion manquée par `move` (voir `MISSED_*`), ou `None`."""
+    if move.uci() == best_move or loss < MISSED_MIN_LOSS:
+        return None
+    best = chess.Move.from_uci(best_move)
+    took_same = board.is_capture(move) and move.to_square == best.to_square
+    if not took_same and material_won(board, best) >= MISSED_CAPTURE_MIN_GAIN:
+        return MissKind.CAPTURE
+    if previous is not None and previous.category in (MoveCategory.MISTAKE, MoveCategory.BLUNDER):
+        return MissKind.OPPORTUNITY
+    return None
+
+
 def evaluate_move(
     board: chess.Board,
     move: chess.Move,
     before: PositionAnalysis,
     after: PositionAnalysis,
+    previous: MoveEval | None = None,
 ) -> MoveEval:
     """Construit le `MoveEval` du coup `move` joué dans `board`.
 
-    `before` et `after` sont les analyses des positions avant et après le coup.
+    `before` et `after` sont les analyses des positions avant et après le coup ;
+    `previous` est le coup précédent (de l'adversaire), pour les occasions manquées.
     La position avant ne doit pas être une fin de partie.
     """
     if before.score is None or before.best_move is None:
@@ -317,6 +360,9 @@ def evaluate_move(
         win_after=win_after,
         accuracy=move_accuracy(win_before, win_after),
         category=classify(board, move, before, win_before, win_after, eval_after),
+        missed=missed_kind(
+            board, move, before.best_move, max(0.0, win_before - win_after), previous
+        ),
     )
 
 
@@ -352,7 +398,9 @@ def build_report(moves: Sequence[MoveEval], engine_name: str, depth: int) -> Gam
     def side(is_white: bool, accuracy: float | None) -> SideReport:
         own = [m for m in moves if m.is_white == is_white]
         acpl = round(statistics.fmean(_cp_loss(m) for m in own)) if own else None
-        return SideReport(accuracy, acpl, dict(Counter(m.category for m in own)))
+        counts = dict(Counter(m.category for m in own))
+        missed = dict(Counter(m.missed for m in own if m.missed is not None))
+        return SideReport(accuracy, acpl, counts, missed)
 
     return GameReport(
         moves=moves,

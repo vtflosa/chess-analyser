@@ -6,7 +6,15 @@ Conventions : clés en snake_case, dates en texte ISO 8601 (UTC), enums par leur
 from datetime import datetime
 from typing import Any
 
-from chess_analyzer.models import GameMeta, SyncReport, SyncState
+from chess_analyzer.models import (
+    GameMeta,
+    MissKind,
+    MoveCategory,
+    ReportSummary,
+    SideReport,
+    SyncReport,
+    SyncState,
+)
 
 
 def _date(value: datetime | None) -> str | None:
@@ -50,4 +58,28 @@ def sync_report_to_dict(report: SyncReport) -> dict[str, Any]:
         "added": report.added,
         "completed": report.completed,
         "error": report.error,
+    }
+
+
+def side_to_dict(side: SideReport) -> dict[str, Any]:
+    """Bilan d'un camp : précision, ACPL, compteurs par catégorie et occasions manquées.
+
+    Toutes les catégories et marques sont présentes (0 si aucune), dans l'ordre d'affichage.
+    """
+    return {
+        "accuracy": side.accuracy,
+        "acpl": side.acpl,
+        "counts": {str(c): side.count(c) for c in MoveCategory},
+        "missed": {str(k): side.count_missed(k) for k in MissKind},
+    }
+
+
+def summary_to_dict(summary: ReportSummary) -> dict[str, Any]:
+    """Résumé d'analyse gardé en base."""
+    return {
+        "engine": summary.engine_name,
+        "depth": summary.depth,
+        "white": side_to_dict(summary.white),
+        "black": side_to_dict(summary.black),
+        "analysed_at": _date(summary.analysed_at),
     }

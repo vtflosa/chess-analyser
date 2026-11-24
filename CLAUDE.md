@@ -52,13 +52,16 @@ chess-analyser/
 │   ├── speech/               # (à venir) tts.py
 │   └── ui/
 │       ├── api.py            # méthodes exposées au JS (pywebview.api.*)
-│       ├── game_view.py      # partie -> positions/coups prêts à afficher
+│       ├── analysis_service.py  # thread d'analyse : partie ouverte prioritaire + arrière-plan
+│       ├── game_view.py      # partie / analyse -> positions, coups, flèches prêts à afficher
 │       ├── serialize.py      # dataclasses -> dict JSON
 │       └── web/
-│           ├── index.html
+│           ├── index.html    # deux écrans : #home (liste) et #game (partie)
 │           ├── css/app.css   # thème sombre (variables CSS, color-scheme: dark)
-│           ├── js/           # modules ES : main, api, mock, mock-data, board, games, moves, navigation, format
-│           └── vendor/       # bibliothèques JS copiées, versions épinglées (voir vendor/README.md)
+│           ├── js/           # modules ES : main (écrans), home, game, board, chart, evalbar, explain,
+│           │                 # moves, navigation, format, api, mock, mock-data (généré)
+│           └── vendor/       # chessground, ECharts (versions épinglées, voir vendor/README.md)
+├── tools/make_mock_data.py   # régénère js/mock-data.js (vraies analyses Stockfish des fixtures)
 └── tests/
     ├── fixtures/             # réponses JSON / NDJSON enregistrées
     └── test_*.py
@@ -69,7 +72,7 @@ chess-analyser/
 - `GameMeta` : id, site (`lichess` | `chesscom`), date (avec fuseau), blancs, noirs, Elo, cadence (format PGN `TimeControl`), résultat, ouverture (ECO + nom) ; `Game` : `GameMeta` + PGN brut
 - `SyncState`, `SyncReport` : état et bilan de synchronisation d'un compte
 - `Score` (point de vue des blancs, `cp` ou `mate`), `EngineLine`, `PositionAnalysis` (lignes MultiPV, nom du moteur), `MoveArrow`
-- `MoveEval`, `MoveCategory`, `SideReport`, `GameReport`, `ReportSummary` (résumé gardé en base)
+- `MoveEval` (+ `missed: MissKind | None`), `MoveCategory`, `MissKind`, `SideReport` (compteurs + occasions manquées), `GameReport`, `GameAnalysis` (rapport + analyse de chaque position, pour les flèches), `ReportSummary` (résumé gardé en base)
 - `CoachRequest` / `CoachResponse` : (à venir) contexte envoyé au LLM et texte renvoyé
 
 ## Choix techniques validés
@@ -78,7 +81,7 @@ chess-analyser/
 |---|---|
 | Interface | **pywebview** (fenêtre de bureau, moteur WebKitGTK sous Linux) + HTML/CSS/**JavaScript** (modules ES natifs, sans build : Node n'est pas installé) |
 | Échiquier | **chessground** (l'échiquier de Lichess, v10.5.0, GPL-3) : animations, flèches avec épaisseur (`modifiers.lineWidth`) et opacité par flèche |
-| Graphique | **ECharts** (à copier dans `vendor/` à l'étape 4 ; clic sur un point = aller au coup) |
+| Graphique | **ECharts 6.1.0** (module ES dans `vendor/echarts/`, Apache-2.0) ; clic n'importe où = aller au coup le plus proche. **Piège** : `visualMap` plante (`d[0].coord`) avec un axe numérique → deux aires séparées au-dessus / en dessous de 50 % |
 | Barre d'évaluation | élément HTML/CSS maison, affiche le win % |
 | Règles, PGN, moteur | **python-chess** (paquet PyPI `chess`), `chess.engine.SimpleEngine` |
 | Lichess | **berserk** (client officiel) |
@@ -161,7 +164,11 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
   - **Brillant** : meilleur coup + sacrifice ≥ 2 points (échange simple sur la case d'arrivée, captures légales seulement, donc pièces clouées exclues) + le **2e meilleur coup** ne gagnait pas déjà (win % ≤ 90 ; l'éval avant le coup inclut le sacrifice gagnant, d'où le 2e coup) + position non perdante après (win % ≥ 50)
   - **Très bon coup** : meilleur coup alors que le 2e meilleur perdait ≥ 10 points de win %, sauf pour conclure un mat forcé
   - **Meilleur** : coup du moteur ou perte ≤ 1 point ; **Excellent** ≤ 2 ; **Bon** < 5 ; **Forcé** : seul coup légal. Le coup du moteur n'est jamais classé comme faute (écart = bruit entre profondeurs), mais sa précision suit la formule de Lichess
-  - Pas encore de catégorie « Livre » (ouvertures) ni « Occasion manquée »
+  - **Marques en plus de la catégorie** (`MissKind`, le coup reste compté comme erreur/gaffe), si le coup perd ≥ 5 points de win % et n'est pas celui du moteur :
+    - **Prise manquée** : le meilleur coup gagnait ≥ 2 points de matériel (`material_won`, même échange simple que le sacrifice ; prendre la même pièce autrement ne compte pas) ;
+    - **Occasion manquée** (« Miss » de Chess.com) : le coup adverse précédent était une erreur ou une gaffe ;
+    - si les deux s'appliquent, on garde « prise manquée ». Constantes `MISSED_MIN_LOSS`, `MISSED_CAPTURE_MIN_GAIN`.
+  - Pas encore de catégorie « Livre » (ouvertures)
 
 ### coach/
 - Le prompt fournit **les faits du moteur** : FEN, coup joué, meilleur coup, PV en SAN (4 à 6 coups), évaluations avant/après, catégorie, phase de jeu, Elo. Le LLM **explique** ; il ne doit pas analyser lui-même ni inventer de variantes.
@@ -174,11 +181,17 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 - Piper : voix française `fr_FR-siwis-medium` (fichiers `.onnx` + `.onnx.json`, téléchargés une fois, non versionnés).
 
 ### ui/
-- `api.py` : `get_accounts`, `list_games`, `open_game`, `sync` (une seule à la fois, progression publiée dans `state.sync`), `cancel_sync`. Les exceptions deviennent des promesses rejetées côté JS ; messages en français. Les méthodes/attributs privés (`_…`) ne sont pas exposés par pywebview.
+- **Deux écrans** (choix de Florian) :
+  - **accueil** (`#home`) : sélecteur de pseudo / ajout de compte, « Mettre à jour », état de l'analyse d'arrière-plan (« Analyse : n/N », ⏸/▶) ; tableau pleine largeur, une ligne par partie vue depuis le compte : date, site, adversaire (Elo), mon Elo, Victoire/Défaite/Nulle, ma précision / celle de l'adversaire, ?! ? ??, prises/occasions manquées (◆ ■), cadence, ouverture ; la ligne se met à jour en direct à la fin de son analyse ;
+  - **partie** (`#game`) : « ← Parties » (ou Échap) ; à gauche bilans des deux camps + graphique de l'avantage avec points cliquables ; au centre barre d'évaluation + échiquier avec les 2 flèches ; à droite coups avec symboles colorés + panneau d'explication (catégorie, chances de gain avant → après, précision, meilleur coup et sa ligne, prise/occasion manquée) + bouton « Commentaire » (désactivé jusqu'à l'étape 5).
+- **`AnalysisService`** (un thread, possède le pool de moteurs) : `analyse_now` (partie ouverte, prioritaire : interrompt l'arrière-plan à la position suivante, annule la demande prioritaire précédente) ; arrière-plan des parties sans résumé, plus récentes d'abord, pause, `wake()` après une synchro ; parties illisibles sautées pour la session ; sans Stockfish, message clair et l'arrière-plan s'arrête. Publie `background`, `summary`, `analysis` dans `window.state`. Démarré par `webview.start(service.start)`, arrêté à la fermeture.
+- `api.py` : `get_accounts`, `list_games` (avec `summary` de chaque partie), `open_game`, `analyse_game` (→ `analysis_view`, `None` si une autre partie a été ouverte), `set_background_paused`, `background_status`, `sync` (une seule à la fois, progression publiée dans `state.sync`), `cancel_sync`. Les exceptions deviennent des promesses rejetées côté JS ; messages en français. Les méthodes/attributs privés (`_…`) ne sont pas exposés par pywebview.
 - `game_view(game, username)` : position de départ (FEN, Chess960 respectés) + pour chaque demi-coup `ply`, `move_number`, `is_white`, `san`, `uci`, `fen`, `last_move`, `check`, `turn` ; orientation = couleur du compte ; `termination` (Lichess traduit, « Normal » masqué).
-- Navigation : ← → coup par coup, ↑/Début et ↓/Fin, **F** pour tourner l'échiquier, clic dans la liste des coups (et sur le graphique à l'étape 4).
+- `analysis_view(analysis)` : pour chaque position `win_white`, `eval`, `arrows` (`orig`, `dest`, `width`, `opacity`, `rank`), `best_line` ; pour chaque coup catégorie, symbole, précision, `missed`, meilleur coup en SAN, chances de gain, `best_gain`. Flèches chessground : brosses `best` (opaque) / `second` (60 %), `modifiers.lineWidth` = 15 × `width` (min 4).
+- Navigation (écran de partie seulement) : ← → coup par coup, ↑/Début et ↓/Fin, **F** pour tourner l'échiquier, **Échap** pour revenir à la liste, clic dans la liste des coups ou sur le graphique.
 - Ne jamais lancer Stockfish, le réseau, le LLM ou la synthèse vocale autrement que via un appel `Api` (thread séparé).
-- Pièges vus : `display: flex` en CSS écrase l'attribut `hidden` (règle `[hidden] { display: none !important }`) ; les listes déroulantes natives de WebKitGTK sont illisibles sans `color-scheme: dark`.
+- Pièges vus : `display: flex` en CSS écrase l'attribut `hidden` (règle `[hidden] { display: none !important }`) ; les listes déroulantes natives de WebKitGTK sont illisibles sans `color-scheme: dark` ; ECharts `visualMap` (voir tableau).
+- Vérification visuelle : pas de Chrome disponible pour l'instant (extension non connectée) → script qui pilote la vraie fenêtre pywebview (`evaluate_js`, événements clavier/souris simulés) et capture **sa** fenêtre avec `import -window <id>` (`xwininfo -name`).
 
 ## Conventions
 
@@ -194,16 +207,16 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 1. `models.py` + `sources/` + `storage/` (testables en CLI, sans interface) — **fait**
 2. `analysis/` (script qui affiche le rapport d'une partie dans le terminal) — **fait**
 3. UI minimale : liste des parties + échiquier + navigation + mise à jour depuis les sites — **fait**
-4. Analyse dans l'UI : pool de moteurs ouvert pour la session, progression, flèches, barre d'évaluation, graphique ECharts, compteurs, résumé en base
+4. Deux écrans (accueil / partie) + analyse dans l'UI : arrière-plan, flèches, barre d'évaluation, graphique ECharts, compteurs, prises/occasions manquées, explication — **fait**
 5. `coach/` puis `speech/`
 6. Paramètres (`config/settings.py` + écran), installation de Stockfish depuis l'UI, finitions
 
 ## État actuel
 
-- **Étapes 1, 2 et 3 terminées** (≈ 256 tests, `pytest -m "not engine"` sans Stockfish). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
+- **Étapes 1 à 4 terminées** (≈ 287 tests, `pytest -m "not engine"` sans Stockfish). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
 - `sources/` : Lichess (berserk, filtre `perfType`, `since - 1 ms`) et Chess.com (httpx) avec CLI ; `InMemorySource` pour les tests.
-- `storage/` : `GameDatabase` (schéma v2 : `games`, `sync_state`, `reports`) avec CLI `stats|list|export` ; `Synchronizer` avec CLI.
-- `analysis/` : installateur Stockfish 19, `StockfishEngine` + pool, `classify`, `arrows`, `GameAnalyzer` (profondeur 14, MultiPV 2, parallèle) avec CLI `game_analyzer --last <pseudo>`.
-- `ui/` : fenêtre pywebview (`python -m chess_analyzer`), liste des parties par compte avec résultat vu du compte, ajout de compte et « Mettre à jour » avec progression et annulation, échiquier chessground orienté du côté du compte, liste des coups, navigation clavier. Vérifié en pilotant la vraie fenêtre (captures).
-- Pas encore : analyse affichée dans l'UI (étape 4), paramètres, coach, voix.
-- Prochaine étape : **4. analyse dans l'UI** (plan à faire).
+- `storage/` : `GameDatabase` (schéma v2 : `games`, `sync_state`, `reports` ; `get_report_summaries`, `unanalysed_games`) avec CLI `stats|list|export` ; `Synchronizer` avec CLI.
+- `analysis/` : installateur Stockfish 19, `StockfishEngine` + pool, `classify` (catégories + prises/occasions manquées), `arrows`, `GameAnalyzer` (profondeur 14, MultiPV 2, parallèle, `analyse_*_detailed` → `GameAnalysis`) avec CLI.
+- `ui/` : écran d'accueil (liste avec précision et fautes, analyse d'arrière-plan avec pause) et écran de partie (graphique cliquable, barre, flèches, coups annotés, explication). Vérifié en pilotant la vraie fenêtre (captures).
+- Pas encore : paramètres, installation de Stockfish depuis l'UI, coach (LLM), voix.
+- Prochaine étape : **5. `coach/` puis `speech/`** (bouton « Commentaire » déjà en place, désactivé).

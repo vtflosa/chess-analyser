@@ -1,6 +1,10 @@
-// Échiquier chessground en lecture seule : affiche les positions calculées par Python.
+// Échiquier chessground en lecture seule : positions et flèches calculées par Python.
 
 import { Chessground } from "../vendor/chessground/chessground.min.js";
+
+// Épaisseur maximale d'une flèche (coup n°1) ; le n°2 est réduit selon son écart.
+const MAX_LINE_WIDTH = 15;
+const MIN_LINE_WIDTH = 4;
 
 export function createBoard(element) {
   const cg = Chessground(element, {
@@ -8,7 +12,14 @@ export function createBoard(element) {
     coordinates: true,
     animation: { enabled: true, duration: 180 },
     highlight: { lastMove: true, check: true },
-    drawable: { enabled: false, visible: true },
+    drawable: {
+      enabled: false,
+      visible: true,
+      brushes: {
+        best: { key: "best", color: "#15781B", opacity: 0.95, lineWidth: MAX_LINE_WIDTH },
+        second: { key: "second", color: "#15781B", opacity: 0.6, lineWidth: MAX_LINE_WIDTH },
+      },
+    },
   });
 
   let resizeTimer = null;
@@ -28,8 +39,21 @@ export function createBoard(element) {
         orientation,
       });
     },
-    clear() {
-      cg.set({ fen: "8/8/8/8/8/8/8/8", lastMove: undefined, check: false });
+    /** arrows : [{ orig, dest, width (0-1), opacity, rank }] calculées par Python. */
+    setArrows(arrows) {
+      cg.setAutoShapes(
+        (arrows ?? []).map((a) => ({
+          orig: a.orig,
+          dest: a.dest,
+          brush: a.rank === 1 ? "best" : "second",
+          modifiers: {
+            lineWidth: Math.max(MIN_LINE_WIDTH, Math.round(MAX_LINE_WIDTH * a.width)),
+          },
+        })),
+      );
+    },
+    redraw() {
+      cg.redrawAll();
     },
   };
 }

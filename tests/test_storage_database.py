@@ -354,3 +354,52 @@ def test_migration_from_version_1_keeps_games(
         assert db.count_games() == len(games)
         db.save_report_summary(Site.LICHESS, "l1", make_report())
         assert db.get_report_summary(Site.LICHESS, "l1") is not None
+
+
+# --- Résumés en lot, parties non analysées, occasions manquées --------------------------
+
+
+def test_missed_counts_round_trip(db: GameDatabase, make_game: GameFactory) -> None:
+    """Les occasions manquées survivent à l'aller-retour (même JSON que les compteurs)."""
+    from chess_analyzer.models import MissKind
+
+    db.add_game(make_game())
+    report = make_report()
+    white = SideReport(80.0, 40, {MoveCategory.BLUNDER: 1}, {MissKind.CAPTURE: 2})
+    report = GameReport((), white, report.black, "Stockfish 19", 14)
+    db.save_report_summary(Site.LICHESS, "abcd1234", report)
+    loaded = db.get_report_summary(Site.LICHESS, "abcd1234")
+    assert loaded is not None
+    assert loaded.white.count_missed(MissKind.CAPTURE) == 2
+    assert loaded.white.count(MoveCategory.BLUNDER) == 1
+    assert MissKind.CAPTURE not in loaded.white.counts
+
+
+def test_get_report_summaries(db: GameDatabase, games: list[Game]) -> None:
+    """Lecture en un lot : seules les parties analysées sont renvoyées."""
+    db.add_games(games)
+    db.save_report_summary(Site.LICHESS, "l1", make_report())
+    db.save_report_summary(Site.CHESSCOM, "c1", make_report())
+    keys = [(g.meta.site, g.meta.game_id) for g in games] + [(Site.LICHESS, "absente")]
+    found = db.get_report_summaries(keys)
+    assert set(found) == {(Site.LICHESS, "l1"), (Site.CHESSCOM, "c1")}
+    assert db.get_report_summaries([]) == {}
+
+
+def test_get_report_summaries_many_keys(db: GameDatabase, make_game: GameFactory) -> None:
+    """Plus de 200 clés : la requête est découpée (limite de paramètres SQLite)."""
+    db.add_games(make_game(game_id=f"g{i}", date=day(1 + i % 20)) for i in range(450))
+    for i in range(0, 450, 3):
+        db.save_report_summary(Site.LICHESS, f"g{i}", make_report())
+    found = db.get_report_summaries((Site.LICHESS, f"g{i}") for i in range(450))
+    assert len(found) == 150
+
+
+def test_unanalysed_games(db: GameDatabase, games: list[Game]) -> None:
+    """Parties sans résumé, les plus récentes d'abord ; le nombre suit les analyses."""
+    db.add_games(games)
+    assert db.count_unanalysed() == 4
+    assert [m.game_id for m in db.unanalysed_games()] == ["x1", "l2", "c1", "l1"]
+    db.save_report_summary(Site.LICHESS, "l2", make_report())
+    assert [m.game_id for m in db.unanalysed_games(limit=2)] == ["x1", "c1"]
+    assert db.count_unanalysed() == 3

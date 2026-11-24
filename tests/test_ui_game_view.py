@@ -69,3 +69,47 @@ def test_lichess_termination_is_translated(make_game: GameFactory) -> None:
     for tag, expected in (("Normal", None), ("Time forfeit", "Au temps"), ("Autre", "Autre")):
         pgn = f'[Termination "{tag}"]\n[Result "1-0"]\n\n1. e4 1-0\n'
         assert game_view(make_game(pgn=pgn))["termination"] == expected
+
+
+def test_analysis_view_arrows_and_markers() -> None:
+    """Flèches en cases, chances de gain, catégories et prise manquée."""
+    from chess_analyzer.analysis.game_analyzer import GameAnalyzer
+    from chess_analyzer.models import EngineLine, PositionAnalysis, Score
+    from chess_analyzer.ui.game_view import analysis_view
+
+    # Cavalier noir en prise en e5 ; les blancs jouent a3 au lieu de Nxe5.
+    fen = "rnbqkb1r/pppppppp/8/4n3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1"
+    after = "rnbqkb1r/pppppppp/8/4n3/3P4/P4N2/1PP1PPPP/RNBQKB1R b KQkq - 0 1"
+    pgn = f'[SetUp "1"]\n[FEN "{fen}"]\n[Result "*"]\n\n1. a3 *\n'
+
+    class Engine:
+        name = "test"
+
+        def analyse(
+            self, f: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        ) -> PositionAnalysis:
+            lines = {
+                fen: (
+                    EngineLine(1, Score(cp=300), ("f3e5",), 10),
+                    EngineLine(2, Score(cp=40), ("d4e5",), 10),
+                ),
+                after: (EngineLine(1, Score(cp=0), ("e5f3",), 10),),
+            }[f]
+            return PositionAnalysis(f, 10, "test", lines)
+
+    view = analysis_view(GameAnalyzer(Engine()).analyse_pgn_detailed(pgn))
+    first = view["positions"][0]
+    assert [(a["orig"], a["dest"], a["rank"]) for a in first["arrows"]] == [
+        ("f3", "e5", 1),
+        ("d4", "e5", 2),
+    ]
+    assert first["arrows"][0]["width"] == 1.0
+    assert first["arrows"][1]["width"] < 1.0 and first["arrows"][1]["opacity"] < 1.0
+    assert first["best_line"].startswith("1. Nxe5")
+    assert first["win_white"] > 70
+    move = view["moves"][0]
+    assert move["missed"] == "missed_capture" and move["missed_label"] == "Prise manquée"
+    assert move["best_move_san"] == "Nxe5" and move["best_gain"] == 3
+    assert move["symbol"] in ("?", "??")
+    assert view["white"]["missed"]["missed_capture"] == 1
+    json.dumps(view)

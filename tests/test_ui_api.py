@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import GameFactory
+from conftest import FakeEngine, GameFactory
 
 from chess_analyzer.models import Game, Site
 from chess_analyzer.sources import InMemorySource
 from chess_analyzer.storage.database import GameDatabase
+from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.api import Api
 
 SCHOLAR = '[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
@@ -203,4 +204,64 @@ def test_private_helpers_are_not_exposed() -> None:
     public = {
         name for name in dir(Api) if not name.startswith("_") and callable(getattr(Api, name))
     }
-    assert public == {"get_accounts", "list_games", "open_game", "sync", "cancel_sync"}
+    assert public == {
+        "get_accounts",
+        "list_games",
+        "open_game",
+        "sync",
+        "cancel_sync",
+        "analyse_game",
+        "set_background_paused",
+        "background_status",
+    }
+
+
+# --- Analyse ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def analysed_api(db_path: Path, remote_games: list[Game], publish: Recorder) -> Iterator[Api]:
+    """Api avec un service d'analyse à faux moteurs, arrière-plan en pause."""
+    service = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=6)
+    service.set_paused(True)
+
+    def sources() -> list[InMemorySource]:
+        return [InMemorySource(Site.LICHESS, remote_games, known_users=["Pionnier"])]
+
+    api = Api(db_path, sources_factory=sources, publish=publish, analysis=service)
+    api.sync([ACCOUNTS[0]])
+    yield api
+    service.shutdown()
+
+
+def test_analyse_game(analysed_api: Api) -> None:
+    """L'analyse renvoie positions et coups alignés, en JSON, et remplit le résumé."""
+    view = analysed_api.analyse_game("lichess", "l1")
+    assert view is not None
+    assert (view["site"], view["game_id"], view["engine"]) == ("lichess", "l1", "Faux moteur")
+    assert len(view["positions"]) == len(view["moves"]) + 1 == 8
+    first = view["positions"][0]
+    assert first["win_white"] == 50.0 and first["eval"] == "+0.00"
+    assert first["arrows"][0]["rank"] == 1 and len(first["arrows"][0]["orig"]) == 2
+    assert view["positions"][-1]["eval"] == "1-0"  # position matée
+    assert view["moves"][0]["category_label"]
+    json.dumps(view)
+    games = {g["game_id"]: g for g in analysed_api.list_games()["games"]}
+    assert games["l1"]["summary"]["engine"] == "Faux moteur"
+    assert games["l2"]["summary"] is None
+
+
+def test_background_controls(analysed_api: Api) -> None:
+    """Pause et état de l'arrière-plan."""
+    status = analysed_api.set_background_paused(True)
+    assert status["paused"] is True
+    assert status["total"] == 3
+    background = analysed_api.background_status()
+    assert background is not None and background["done"] == 0
+
+
+def test_analysis_unavailable(api: Api) -> None:
+    """Sans service d'analyse, `analyse_game` le dit clairement."""
+    assert api.background_status() is None
+    with pytest.raises(RuntimeError, match="indisponible"):
+        api.analyse_game("lichess", "l1")

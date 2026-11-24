@@ -39,7 +39,14 @@ import chess
 import chess.pgn
 
 from chess_analyzer.analysis.classify import build_report, evaluate_move
-from chess_analyzer.models import Game, GameReport, MoveCategory, PositionAnalysis
+from chess_analyzer.models import (
+    Game,
+    GameAnalysis,
+    GameReport,
+    MoveCategory,
+    MoveEval,
+    PositionAnalysis,
+)
 
 QUICK_DEPTH = 14
 QUICK_THREADS = 1
@@ -108,6 +115,19 @@ class GameAnalyzer:
         """Analyse une partie stockée (voir `analyse_pgn`)."""
         return self.analyse_pgn(game.pgn, depth, on_progress=on_progress, should_stop=should_stop)
 
+    def analyse_game_detailed(
+        self,
+        game: Game,
+        depth: int = QUICK_DEPTH,
+        *,
+        on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
+    ) -> GameAnalysis:
+        """Analyse une partie stockée (voir `analyse_pgn_detailed`)."""
+        return self.analyse_pgn_detailed(
+            game.pgn, depth, on_progress=on_progress, should_stop=should_stop
+        )
+
     def analyse_pgn(
         self,
         pgn: str,
@@ -116,6 +136,19 @@ class GameAnalyzer:
         on_progress: ProgressCallback | None = None,
         should_stop: StopCallback | None = None,
     ) -> GameReport:
+        """Rapport de la partie (voir `analyse_pgn_detailed`)."""
+        return self.analyse_pgn_detailed(
+            pgn, depth, on_progress=on_progress, should_stop=should_stop
+        ).report
+
+    def analyse_pgn_detailed(
+        self,
+        pgn: str,
+        depth: int = QUICK_DEPTH,
+        *,
+        on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
+    ) -> GameAnalysis:
         """Analyse tous les coups du PGN à la profondeur `depth`.
 
         `on_progress(fait, total)` est appelé après chaque position analysée. Si
@@ -138,11 +171,12 @@ class GameAnalyzer:
         else:
             analyses = self._analyse_parallel(fens, depth, on_progress, should_stop)
 
-        evals = [
-            evaluate_move(boards[i], move, analyses[i], analyses[i + 1])
-            for i, move in enumerate(moves)
-        ]
-        return build_report(evals, self._engines[0].name, depth)
+        evals: list[MoveEval] = []
+        for i, move in enumerate(moves):
+            previous = evals[-1] if evals else None
+            evals.append(evaluate_move(boards[i], move, analyses[i], analyses[i + 1], previous))
+        report = build_report(evals, self._engines[0].name, depth)
+        return GameAnalysis(report=report, positions=tuple(analyses))
 
     def _analyse_sequential(
         self,

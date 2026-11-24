@@ -20,7 +20,7 @@ from chess_analyzer.analysis.game_analyzer import (
     main,
     read_pgn,
 )
-from chess_analyzer.models import EngineLine, MoveCategory, PositionAnalysis, Score
+from chess_analyzer.models import EngineLine, MissKind, MoveCategory, PositionAnalysis, Score
 
 SCHOLAR = '[White "Blanc"]\n[Black "Noir"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
 FIXTURE = Path(__file__).parent / "fixtures" / "lichess" / "games.ndjson"
@@ -297,3 +297,29 @@ def test_engine_pool_with_stockfish() -> None:
         report = GameAnalyzer(engines).analyse_pgn(SCHOLAR, depth=8)
     assert report.moves[5].category is MoveCategory.BLUNDER
     assert all(e._engine.returncode.done() for e in engines)
+
+
+# --- Analyse détaillée (positions pour les flèches) ------------------------------------
+
+
+def test_detailed_analysis_keeps_positions() -> None:
+    """`analyse_pgn_detailed` garde l'analyse de chaque position, alignée sur les coups."""
+    analysis = GameAnalyzer(ScriptedEngine(scholar_script())).analyse_pgn_detailed(SCHOLAR)
+    assert len(analysis.positions) == len(analysis.report.moves) + 1
+    for i, move in enumerate(analysis.report.moves):
+        assert analysis.positions[i].fen == move.fen_before
+    assert analysis.positions[-1].lines == ()  # position matée
+
+
+def test_previous_move_is_used_for_missed_opportunity() -> None:
+    """Après la gaffe 3... Nf6, ne pas mater (4. Qd1) est une occasion manquée."""
+    pgn = SCHOLAR.replace("4. Qxf7# 1-0", "4. Qd1 *").replace('"1-0"', '"*"')
+    script = scholar_script()
+    before_qd1 = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4"
+    after_qd1 = "r1bqkb1r/pppp1ppp/2n2n2/4p3/2B1P3/8/PPPP1PPP/RNBQK1NR b KQkq - 5 4"
+    script[before_qd1] = (Score(mate=1), "h5f7")
+    script[after_qd1] = (Score(cp=-50), "f6e4")
+    report = GameAnalyzer(ScriptedEngine(script)).analyse_pgn(pgn)
+    assert report.moves[5].category is MoveCategory.BLUNDER  # 3... Nf6
+    # Qxf7 prend un pion (gain < 2) : ce n'est pas une prise manquée, mais une occasion manquée.
+    assert report.moves[6].missed is MissKind.OPPORTUNITY

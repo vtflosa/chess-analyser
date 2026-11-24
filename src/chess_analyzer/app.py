@@ -31,6 +31,7 @@ def main(argv: list[str] | None = None) -> int:
 
     import webview
 
+    from chess_analyzer.ui.analysis_service import AnalysisService
     from chess_analyzer.ui.api import Api
 
     windows: list[Any] = []
@@ -40,7 +41,9 @@ def main(argv: list[str] | None = None) -> int:
         if windows:
             setattr(windows[0].state, key, value)
 
-    api = Api(args.db, publish=publish)
+    # Le service d'analyse démarre une fois la fenêtre affichée et s'arrête à sa fermeture.
+    service = AnalysisService(args.db, publish=publish)
+    api = Api(args.db, publish=publish, analysis=service)
     windows.append(
         webview.create_window(
             TITLE,
@@ -52,5 +55,7 @@ def main(argv: list[str] | None = None) -> int:
             background_color="#161512",
         )
     )
-    webview.start(debug=args.debug, http_server=True)
+    windows[0].events.closed += service.shutdown
+    webview.start(service.start, debug=args.debug, http_server=True)
+    service.shutdown()
     return 0

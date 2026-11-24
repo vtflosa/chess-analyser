@@ -1,11 +1,21 @@
 """Fixtures partagées par les tests."""
 
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime
 
+import chess
 import pytest
 
-from chess_analyzer.models import Game, GameMeta, Result, Site
+from chess_analyzer.models import (
+    EngineLine,
+    Game,
+    GameMeta,
+    PositionAnalysis,
+    Result,
+    Score,
+    Site,
+)
 
 PGN = '[Event "Test"]\n[Result "1-0"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0\n'
 
@@ -45,3 +55,30 @@ def make_game() -> GameFactory:
         return Game(meta=_make_meta(**meta_overrides), pgn=pgn)
 
     return factory
+
+
+class FakeEngine:
+    """Faux moteur : éval nulle, premier coup légal, avec un délai par position."""
+
+    name = "Faux moteur"
+
+    def __init__(self, delay: float = 0.0) -> None:
+        self.delay = delay
+        self.calls = 0
+        self.closed = False
+
+    def analyse(
+        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+    ) -> PositionAnalysis:
+        time.sleep(self.delay)
+        self.calls += 1
+        board = chess.Board(fen)
+        if board.is_game_over():
+            return PositionAnalysis(fen, 0, self.name, ())
+        best = next(iter(board.legal_moves)).uci()
+        return PositionAnalysis(
+            fen, depth or 0, self.name, (EngineLine(1, Score(cp=0), (best,), 1),)
+        )
+
+    def close(self) -> None:
+        self.closed = True

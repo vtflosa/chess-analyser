@@ -49,3 +49,6 @@ export const listGames = (username, site, limit, offset) =>
 export const openGame = (site, gameId, username) => backend.open_game(site, gameId, username);
 export const sync = (accounts) => backend.sync(accounts);
 export const cancelSync = () => backend.cancel_sync();
+export const analyseGame = (site, gameId) => backend.analyse_game(site, gameId);
+export const setBackgroundPaused = (paused) => backend.set_background_paused(paused);
+export const backgroundStatus = () => backend.background_status();

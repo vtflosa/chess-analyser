@@ -1,0 +1,108 @@
+// Écran d'accueil : tableau des parties, une ligne par partie, vue depuis le compte.
+
+import {
+  OUTCOME_TEXT,
+  accuracyClass,
+  escapeHtml,
+  outcome,
+  percent,
+  sameName,
+  shortDate,
+  siteLabel,
+  timeControl,
+} from "./format.js";
+
+const SITE_TAGS = { lichess: "Li", chesscom: "Cc" };
+const OUTCOME_BADGES = { win: "Victoire", loss: "Défaite", draw: "Nulle", unknown: "—" };
+
+/** Couleur jouée par l'un des comptes : { color, username } ou null. */
+export function accountColor(meta, accounts) {
+  for (const a of accounts) {
+    if (a.site !== meta.site) continue;
+    if (sameName(meta.white, a.username)) return { color: "white", username: a.username };
+    if (sameName(meta.black, a.username)) return { color: "black", username: a.username };
+  }
+  return null;
+}
+
+const FAULTS = [
+  { key: "inaccuracy", symbol: "?!", label: "Imprécisions" },
+  { key: "mistake", symbol: "?", label: "Erreurs" },
+  { key: "blunder", symbol: "??", label: "Gaffes" },
+];
+const MISSES = [
+  { key: "missed_capture", symbol: "◆", label: "Prises manquées" },
+  { key: "missed_opportunity", symbol: "■", label: "Occasions manquées" },
+];
+
+/** Petits compteurs colorés (gris si zéro) ; `counts` : { clé: nombre }. */
+function chips(counts, kinds) {
+  return kinds
+    .map(({ key, symbol, label }) => {
+      const n = counts?.[key] ?? 0;
+      return `<span class="chip ${n ? key : "zero"}" title="${label}">${n}${symbol}</span>`;
+    })
+    .join("");
+}
+
+function cells(meta, accounts) {
+  const mine = accountColor(meta, accounts);
+  const me = mine?.color ?? "white";
+  const opp = me === "white" ? "black" : "white";
+  const s = meta.summary;
+  const mySide = s?.[me];
+  const oppSide = s?.[opp];
+  const o = outcome(meta.result, me);
+  const oppElo = meta[`${opp}_elo`] ? ` <span class="muted">(${meta[`${opp}_elo`]})</span>` : "";
+  const pending = `<span class="pending">…</span>`;
+  const faults = s ? chips(mySide.counts, FAULTS) : pending;
+  const missed = s ? chips(mySide.missed, MISSES) : pending;
+  return `
+    <td>${shortDate(meta.date)}</td>
+    <td><span class="site-tag" title="${siteLabel(meta.site)}">${SITE_TAGS[meta.site] ?? "?"}</span></td>
+    <td><span class="color-dot ${me}" title="Tu avais les ${me === "white" ? "blancs" : "noirs"}"></span>${escapeHtml(meta[opp])}${oppElo}</td>
+    <td>${meta[`${me}_elo`] ?? ""}</td>
+    <td><span class="badge ${o}" title="${OUTCOME_TEXT[o].label}">${OUTCOME_BADGES[o]}</span></td>
+    <td><span class="acc ${accuracyClass(mySide?.accuracy)}">${percent(mySide?.accuracy)}</span><span class="acc-opp">/ ${percent(oppSide?.accuracy)}</span></td>
+    <td>${faults}</td>
+    <td>${missed}</td>
+    <td>${timeControl(meta.time_control)}</td>
+    <td class="wide" title="${escapeHtml(meta.opening ?? "")}">${escapeHtml([meta.eco, meta.opening].filter(Boolean).join(" · "))}</td>`;
+}
+
+export function createHome(tbody, onOpen) {
+  const rows = new Map(); // clé → { tr, meta }
+  let accounts = [];
+
+  tbody.addEventListener("click", (event) => {
+    const tr = event.target.closest("tr");
+    if (tr) onOpen(rows.get(tr.dataset.key).meta);
+  });
+
+  return {
+    render(games, accountList, { append = false } = {}) {
+      accounts = accountList;
+      if (!append) {
+        tbody.replaceChildren();
+        rows.clear();
+      }
+      for (const meta of games) {
+        const tr = document.createElement("tr");
+        tr.dataset.key = `${meta.site}|${meta.game_id}`;
+        tr.innerHTML = cells(meta, accounts);
+        tbody.append(tr);
+        rows.set(tr.dataset.key, { tr, meta });
+      }
+    },
+    /** Met à jour une ligne quand son analyse vient de se terminer. */
+    updateSummary(site, gameId, summary) {
+      const row = rows.get(`${site}|${gameId}`);
+      if (!row) return;
+      row.meta = { ...row.meta, summary };
+      row.tr.innerHTML = cells(row.meta, accounts);
+      row.tr.classList.remove("updated");
+      void row.tr.offsetWidth; // relance l'animation
+      row.tr.classList.add("updated");
+    },
+  };
+}

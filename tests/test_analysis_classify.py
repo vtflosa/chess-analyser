@@ -4,6 +4,8 @@ Les analyses du moteur sont construites à la main (`PositionAnalysis`) : ces te
 n'ont pas besoin de Stockfish, sauf le dernier (marqué `engine`).
 """
 
+import dataclasses
+
 import chess
 import pytest
 
@@ -13,12 +15,20 @@ from chess_analyzer.analysis.classify import (
     evaluate_move,
     game_accuracy,
     material_sacrificed,
+    material_won,
     move_accuracy,
     score_to_cp,
     win_percent,
     win_percent_from_cp,
 )
-from chess_analyzer.models import EngineLine, MoveCategory, PositionAnalysis, Score
+from chess_analyzer.models import (
+    EngineLine,
+    MissKind,
+    MoveCategory,
+    MoveEval,
+    PositionAnalysis,
+    Score,
+)
 
 START = chess.STARTING_FEN
 GREEK_GIFT = "rnbq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB1N2/PPP2PPP/R1BQK2R w KQ - 0 7"
@@ -407,3 +417,99 @@ def test_cli_with_engine(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "Gaffe" in out
     assert "Qxf7#" in out
+
+
+# --- Occasions manquées -----------------------------------------------------------------
+
+# Cavalier noir en prise en e5 (non défendu), pris par le cavalier f3 ou le pion d4.
+HANGING_KNIGHT = "rnbqkb1r/pppppppp/8/4n3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1"
+# Pion noir en prise en e5 seulement.
+HANGING_PAWN = "rnbqkbnr/pppp1ppp/8/4p3/8/5N2/PPPPPPPP/RNBQKB1R w KQkq - 0 1"
+
+
+def move_eval(
+    fen: str,
+    san: str,
+    best_uci: str,
+    before_cp: int,
+    after_cp: int,
+    previous: MoveEval | None = None,
+) -> MoveEval:
+    board, move, fen_after = after_fen(fen, san)
+    return evaluate_move(
+        board,
+        move,
+        analysis(fen, (Score(cp=before_cp), best_uci)),
+        analysis(fen_after, (Score(cp=after_cp), "a1a1")),
+        previous,
+    )
+
+
+def test_material_won() -> None:
+    """Gain matériel d'une prise, échange compris."""
+    board = chess.Board(HANGING_KNIGHT)
+    assert material_won(board, board.parse_san("Nxe5")) == 3
+    assert material_won(board, board.parse_san("dxe5")) == 3
+    assert material_won(board, board.parse_san("a3")) == 0
+    pawn = chess.Board(HANGING_PAWN)
+    assert material_won(pawn, pawn.parse_san("Nxe5")) == 1
+
+
+def test_missed_capture() -> None:
+    """Pièce en prise non prise, et le coup joué perd ≥ 5 points : prise manquée."""
+    m = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=300, after_cp=0)
+    assert m.missed is MissKind.CAPTURE
+    assert m.category in (MoveCategory.MISTAKE, MoveCategory.BLUNDER)  # catégorie gardée
+
+
+def test_no_missed_capture_for_a_pawn() -> None:
+    """Oublier de prendre un simple pion n'est pas une « prise manquée »."""
+    m = move_eval(HANGING_PAWN, "a3", "f3e5", before_cp=120, after_cp=0)
+    assert m.missed is None
+
+
+def test_taking_with_another_piece_is_not_missed() -> None:
+    """Prendre la même pièce autrement que le moteur n'est pas une prise manquée."""
+    m = move_eval(HANGING_KNIGHT, "dxe5", "f3e5", before_cp=300, after_cp=200)
+    assert m.missed is None
+
+
+def test_small_loss_is_not_missed() -> None:
+    """Sans perte d'au moins 5 points, aucune marque."""
+    m = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=300, after_cp=290)
+    assert m.missed is None
+
+
+def test_missed_opportunity_after_opponent_blunder() -> None:
+    """Après une gaffe adverse, ne pas la punir est une occasion manquée."""
+    blunder = dataclasses.replace(
+        move_eval(START, "e4", "e2e4", 0, 0), category=MoveCategory.BLUNDER
+    )
+    m = move_eval(START, "a3", "e2e4", before_cp=300, after_cp=0, previous=blunder)
+    assert m.missed is MissKind.OPPORTUNITY
+    good = dataclasses.replace(blunder, category=MoveCategory.BEST)
+    assert move_eval(START, "a3", "e2e4", 300, 0, previous=good).missed is None
+
+
+def test_missed_capture_wins_over_opportunity() -> None:
+    """Si les deux s'appliquent, on garde la prise manquée, plus précise."""
+    blunder = dataclasses.replace(
+        move_eval(START, "e4", "e2e4", 0, 0), category=MoveCategory.BLUNDER
+    )
+    m = move_eval(HANGING_KNIGHT, "a3", "f3e5", 300, 0, previous=blunder)
+    assert m.missed is MissKind.CAPTURE
+
+
+def test_best_move_is_never_missed() -> None:
+    """Jouer le coup du moteur n'est jamais une occasion manquée."""
+    m = move_eval(HANGING_KNIGHT, "Nxe5", "f3e5", before_cp=300, after_cp=-100)
+    assert m.missed is None
+
+
+def test_report_counts_missed() -> None:
+    """Le rapport compte les occasions manquées par camp."""
+    m = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=300, after_cp=0)
+    report = build_report([m], "test", 14)
+    assert report.white.count_missed(MissKind.CAPTURE) == 1
+    assert report.white.count_missed(MissKind.OPPORTUNITY) == 0
+    assert report.black.missed == {}

@@ -1,29 +1,41 @@
-// Liste des coups (colonne de droite), en paires blanc / noir.
+// Liste des coups (colonne de droite), en paires blanc / noir, avec les symboles d'analyse.
 
 import { escapeHtml } from "./format.js";
 
+const MISS_ICONS = { missed_capture: "◆", missed_opportunity: "■" };
+
+function cell(ply, analysis) {
+  const a = analysis?.[ply.ply - 1];
+  const sym = a?.symbol ? `<span class="sym ${a.category}">${escapeHtml(a.symbol)}</span>` : "";
+  const miss = a?.missed
+    ? `<span class="miss ${a.missed}" title="${escapeHtml(a.missed_label)}">${MISS_ICONS[a.missed]}</span>`
+    : "";
+  return `<li class="move" data-ply="${ply.ply}">${escapeHtml(ply.san)}${sym}${miss}</li>`;
+}
+
 export function createMoveList(element, onSelect) {
   element.addEventListener("click", (event) => {
-    const cell = event.target.closest("[data-ply]");
-    if (cell) onSelect(Number(cell.dataset.ply));
+    const target = event.target.closest("[data-ply]");
+    if (target) onSelect(Number(target.dataset.ply));
   });
 
   return {
-    render(plies) {
+    /** `analysis` : liste des coups analysés (facultative, ajoutée à la fin de l'analyse). */
+    render(plies, analysis = null) {
       const parts = [];
       let i = 0;
       while (i < plies.length) {
         const first = plies[i];
         parts.push(`<li class="num">${first.move_number}</li>`);
         if (first.is_white) {
-          parts.push(`<li class="move" data-ply="${first.ply}">${escapeHtml(first.san)}</li>`);
+          parts.push(cell(first, analysis));
           i += 1;
         } else {
           parts.push(`<li class="move muted">…</li>`); // partie qui commence aux noirs
         }
         const second = plies[i];
         if (second && !second.is_white) {
-          parts.push(`<li class="move" data-ply="${second.ply}">${escapeHtml(second.san)}</li>`);
+          parts.push(cell(second, analysis));
           i += 1;
         } else {
           parts.push(`<li></li>`);
@@ -32,11 +44,11 @@ export function createMoveList(element, onSelect) {
       element.innerHTML = parts.join("");
     },
     highlight(ply) {
-      for (const cell of element.querySelectorAll(".move.current")) cell.classList.remove("current");
-      const cell = element.querySelector(`[data-ply="${ply}"]`);
-      if (cell) {
-        cell.classList.add("current");
-        cell.scrollIntoView({ block: "nearest" });
+      for (const c of element.querySelectorAll(".move.current")) c.classList.remove("current");
+      const target = element.querySelector(`[data-ply="${ply}"]`);
+      if (target) {
+        target.classList.add("current");
+        target.scrollIntoView({ block: "nearest" });
       } else if (ply === 0) {
         element.scrollTop = 0;
       }

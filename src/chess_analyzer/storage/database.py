@@ -32,12 +32,13 @@ import sys
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Self
+from typing import Any, Self
 
 from chess_analyzer.models import (
     Game,
     GameMeta,
     GameReport,
+    MissKind,
     MoveCategory,
     ReportSummary,
     Result,
@@ -331,22 +332,47 @@ class GameDatabase:
     def get_report_summary(self, site: Site, game_id: str) -> ReportSummary | None:
         """Résumé de la dernière analyse de la partie, ou `None` si elle n'a pas été analysée."""
         row = self._conn.execute(
-            """
-            SELECT engine, depth, white_accuracy, white_acpl, white_counts,
-                black_accuracy, black_acpl, black_counts, analysed_at
-            FROM reports WHERE site = ? AND game_id = ?
-            """,
+            f"SELECT {_SUMMARY_COLUMNS} FROM reports WHERE site = ? AND game_id = ?",
             (str(site), game_id),
         ).fetchone()
-        if row is None:
-            return None
-        engine, depth, w_acc, w_acpl, w_counts, b_acc, b_acpl, b_counts, analysed_at = row
-        return ReportSummary(
-            engine_name=engine,
-            depth=depth,
-            white=SideReport(w_acc, w_acpl, _counts_from_json(w_counts)),
-            black=SideReport(b_acc, b_acpl, _counts_from_json(b_counts)),
-            analysed_at=_from_text(analysed_at),
+        return _summary_from_row(row) if row else None
+
+    def get_report_summaries(
+        self, keys: Iterable[tuple[Site, str]]
+    ) -> dict[tuple[Site, str], ReportSummary]:
+        """Résumés des parties `keys` déjà analysées (les autres sont absentes du dict)."""
+        keys = list(keys)
+        found: dict[tuple[Site, str], ReportSummary] = {}
+        for start in range(0, len(keys), 200):  # limite de paramètres SQLite
+            chunk = keys[start : start + 200]
+            pairs = " OR ".join("(site = ? AND game_id = ?)" for _ in chunk)
+            params = [value for site, game_id in chunk for value in (str(site), game_id)]
+            for row in self._conn.execute(
+                f"SELECT site, game_id, {_SUMMARY_COLUMNS} FROM reports WHERE {pairs}", params
+            ):
+                found[(Site(row[0]), row[1])] = _summary_from_row(row[2:])
+        return found
+
+    def unanalysed_games(self, limit: int | None = None) -> list[GameMeta]:
+        """Parties sans résumé d'analyse, de la plus récente à la plus ancienne."""
+        sql = (
+            f"SELECT {', '.join('g.' + c.strip() for c in _META_COLUMNS.split(','))} "
+            "FROM games g LEFT JOIN reports r ON r.site = g.site AND r.game_id = g.game_id "
+            "WHERE r.game_id IS NULL ORDER BY g.date DESC, g.game_id"
+        )
+        params: list[object] = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [_meta_from_row(row) for row in self._conn.execute(sql, params)]
+
+    def count_unanalysed(self) -> int:
+        """Nombre de parties sans résumé d'analyse."""
+        return int(
+            self._conn.execute(
+                "SELECT COUNT(*) FROM games g LEFT JOIN reports r "
+                "ON r.site = g.site AND r.game_id = g.game_id WHERE r.game_id IS NULL"
+            ).fetchone()[0]
         )
 
     # --- État de synchronisation ------------------------------------------------------
@@ -409,11 +435,38 @@ def _filters(username: str | None, site: Site | None) -> tuple[str, list[object]
 
 
 def _counts_to_json(side: SideReport) -> str:
-    return json.dumps({str(category): n for category, n in side.counts.items()}, sort_keys=True)
+    """Compteurs par catégorie et occasions manquées, dans un même objet JSON."""
+    data = {str(category): n for category, n in side.counts.items()}
+    data.update({str(kind): n for kind, n in side.missed.items()})
+    return json.dumps(data, sort_keys=True)
 
 
-def _counts_from_json(text: str) -> dict[MoveCategory, int]:
-    return {MoveCategory(name): int(n) for name, n in json.loads(text).items()}
+def _side_from_json(accuracy: float | None, acpl: int | None, text: str) -> SideReport:
+    counts: dict[MoveCategory, int] = {}
+    missed: dict[MissKind, int] = {}
+    for name, n in json.loads(text).items():
+        if name in MissKind._value2member_map_:
+            missed[MissKind(name)] = int(n)
+        else:
+            counts[MoveCategory(name)] = int(n)
+    return SideReport(accuracy, acpl, counts, missed)
+
+
+_SUMMARY_COLUMNS = (
+    "engine, depth, white_accuracy, white_acpl, white_counts, "
+    "black_accuracy, black_acpl, black_counts, analysed_at"
+)
+
+
+def _summary_from_row(row: tuple[Any, ...]) -> ReportSummary:
+    engine, depth, w_acc, w_acpl, w_counts, b_acc, b_acpl, b_counts, analysed_at = row
+    return ReportSummary(
+        engine_name=engine,
+        depth=depth,
+        white=_side_from_json(w_acc, w_acpl, w_counts),
+        black=_side_from_json(b_acc, b_acpl, b_counts),
+        analysed_at=_from_text(analysed_at),
+    )
 
 
 def _to_text(value: datetime) -> str:
