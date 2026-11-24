@@ -145,11 +145,16 @@ def test_request_parameters(api: responses.RequestsMock, ndjson: str) -> None:
 
     request = api.calls[0].request
     params = {k: v[0].lower() for k, v in parse_qs(urlparse(request.url).query).items()}
-    assert params["since"] == str(int(since.timestamp() * 1000))
+    # since - 1 ms : Lichess exclut la borne quand perfType est donné.
+    assert params["since"] == str(int(since.timestamp() * 1000) - 1)
     # berserk envoie les booléens sous la forme « True », que Lichess accepte.
     assert params["pgnInJson"] == "true"
     assert params["opening"] == "true"
     assert params["evals"] == "true"
+    # Les variantes ne sont pas demandées à Lichess ; le Chess960 l'est.
+    perfs = params["perfType"].split(",")  # valeurs mises en minuscules
+    assert "chess960" in perfs and "blitz" in perfs
+    assert not {"antichess", "atomic", "crazyhouse"} & set(perfs)
     assert "ndjson" in request.headers["Accept"]
 
 

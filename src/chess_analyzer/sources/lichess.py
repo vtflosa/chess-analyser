@@ -35,6 +35,14 @@ from chess_analyzer.sources.base import (
 # Variantes conservées : celles que python-chess et Stockfish savent analyser.
 SUPPORTED_VARIANTS = frozenset({"standard", "chess960", "fromPosition"})
 
+# Filtre `perfType` envoyé à Lichess : seules les cadences classiques et le Chess960.
+# Sans lui, Lichess renvoie aussi les variantes (antichess, atomic…), que l'on jette ;
+# comme elles ne font pas avancer la date de reprise, elles seraient retéléchargées à
+# chaque synchronisation (Lichess anonyme : 20 parties/s). Les parties « depuis une
+# position » sont rangées sous leur cadence par Lichess (lila `PerfKey.byVariant`) :
+# elles passent le filtre. `SUPPORTED_VARIANTS` reste vérifié par sécurité.
+PERF_TYPES = "ultraBullet,bullet,blitz,rapid,classical,correspondence,chess960"
+
 # Statuts sans intérêt pour l'analyse (aucun coup joué) ou parties non terminées.
 SKIPPED_STATUSES = frozenset({"created", "started", "aborted", "noStart"})
 
@@ -82,11 +90,14 @@ class LichessSource:
         stream = self._client.games.export_by_player(
             username,
             as_pgn=False,
-            since=berserk.utils.to_millis(since) if since else None,
+            # - 1 ms : avec `perfType`, Lichess exclut la partie commencée pile à `since`
+            # (inclusive sans filtre) ; notre contrat veut `since` inclus.
+            since=berserk.utils.to_millis(since) - 1 if since else None,
             pgn_in_json=True,
             opening=True,
             evals=True,
             clocks=True,
+            perf_type=PERF_TYPES,  # type: ignore[arg-type]
         )
         raw = _translate_errors(stream, username)
         # On lit le premier élément tout de suite pour déclencher la requête HTTP.
