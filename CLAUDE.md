@@ -33,7 +33,9 @@ chess-analyser/
 │   ├── __main__.py           # python -m chess_analyzer
 │   ├── app.py                # crée l'Api et la fenêtre pywebview (seul import de webview)
 │   ├── models.py             # dataclasses partagées
-│   ├── config/settings.py    # (à venir) paramètres TOML + secrets keyring
+│   ├── config/
+│   │   ├── settings.py       # paramètres TOML (style du coach, chaîne de modèles)
+│   │   └── secrets.py        # clés API dans le trousseau (keyring), fournisseurs
 │   ├── sources/
 │   │   ├── base.py           # interface GameSource, exceptions, DEFAULT_USER_AGENT
 │   │   ├── memory.py         # InMemorySource (référence, tests)
@@ -48,7 +50,9 @@ chess-analyser/
 │   │   ├── classify.py       # win %, précision, catégories, rapport
 │   │   ├── arrows.py         # flèches des 2 meilleurs coups
 │   │   └── game_analyzer.py  # Game -> GameReport (parallèle)
-│   ├── coach/                # (à venir) prompt.py, llm_client.py
+│   ├── coach/
+│   │   ├── prompt.py         # faits du moteur -> messages (consignes selon le style)
+│   │   └── llm_client.py     # Coach : chaîne de modèles + repli (litellm)
 │   ├── speech/               # (à venir) tts.py
 │   └── ui/
 │       ├── api.py            # méthodes exposées au JS (pywebview.api.*)
@@ -73,7 +77,7 @@ chess-analyser/
 - `SyncState`, `SyncReport` : état et bilan de synchronisation d'un compte
 - `Score` (point de vue des blancs, `cp` ou `mate`), `EngineLine`, `PositionAnalysis` (lignes MultiPV, nom du moteur), `MoveArrow`
 - `MoveEval` (+ `missed: MissKind | None`), `MoveCategory`, `MissKind`, `SideReport` (compteurs + occasions manquées), `GameReport`, `GameAnalysis` (rapport + analyse de chaque position, pour les flèches), `ReportSummary` (résumé gardé en base)
-- `CoachRequest` / `CoachResponse` : (à venir) contexte envoyé au LLM et texte renvoyé
+- `CoachStyle`, `CoachModel`, `CoachRequest` (faits du moteur, **sans pseudo**), `CoachResponse`
 
 ## Choix techniques validés
 
@@ -117,8 +121,8 @@ pytest                                   # lancer les tests (pytest -m "not engi
 
 Dépendances (`pyproject.toml`, layout `src/`, setuptools, fichiers `ui/web/**` en `package-data`) :
 
-- **runtime actuel** : `berserk`, `chess`, `httpx`, `pywebview`
-- **à venir** : `litellm`, `keyring`, `tomli-w`, `piper-tts` ; optionnel `[tts-online]` : `edge-tts`
+- **runtime actuel** : `berserk`, `chess`, `httpx`, `keyring`, `litellm`, `pywebview`, `tomli-w`
+- **à venir** : `piper-tts` ; optionnel `[tts-online]` : `edge-tts`
 - **dev `[dev]`** : `pytest`, `ruff`, `responses`, `respx`
 
 Développer l'interface dans un navigateur, sans Python : `python -m http.server 8765 -d src/chess_analyzer/ui/web`. Hors pywebview, `js/api.js` bascule sur `js/mock.js` (bandeau « Données factices »). `js/mock-data.js` est **généré** par `game_view()` à partir des fixtures de tests (ne pas l'éditer à la main).
@@ -171,10 +175,13 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
   - Pas encore de catégorie « Livre » (ouvertures)
 
 ### coach/
-- Le prompt fournit **les faits du moteur** : FEN, coup joué, meilleur coup, PV en SAN (4 à 6 coups), évaluations avant/après, catégorie, phase de jeu, Elo. Le LLM **explique** ; il ne doit pas analyser lui-même ni inventer de variantes.
-- Réponse demandée : **français**, courte, **sans markdown**, puisqu'elle sera lue à voix haute.
-- Chaîne de modèles par défaut, dans la configuration : **Gemini Flash** (gratuit) → **Mistral** ou **Groq** (gratuits) en fallback sur erreur 429 → modèle payant optionnel (Claude) pour comparer.
-- Tests : faux client qui renvoie un texte fixe ; test du prompt sur un `MoveEval` donné.
+- Le prompt fournit **les faits du moteur** : coup joué, catégorie et marque manquée, meilleur coup, meilleure suite (6 demi-coups en SAN), **meilleure réponse de l'adversaire après le coup joué** (c'est elle qui montre pourquoi un coup est mauvais, ex. `5...Bb4` qui cloue la dame), évaluations avant/après, chances de gain, phase de jeu (finale si matériel hors pions ≤ 13 ; ouverture jusqu'au coup 12), Elo des deux joueurs, FEN. **Aucun pseudo** n'est envoyé. Le LLM **explique** ; il ne doit pas analyser lui-même ni inventer de variantes.
+- Réponse demandée : **français**, **sans markdown** (nettoyage en plus côté Python : `clean_text`), coups dits « comme à l'oral », vocabulaire adapté à l'Elo.
+- **Styles** (choix de Florian) : `coach` par défaut (tutoie, 3 à 5 phrases), `short` (neutre et impersonnel, 1 à 2 phrases), `detailed` (tutoie, 6 à 8 phrases pédagogiques). Paramètre `[coach] style` du TOML, modifiable dans ⚙ Paramètres.
+- **Chaîne par défaut** (choix de Florian, gratuite) : `gemini/gemini-flash-latest` → `mistral/mistral-small-latest` → `groq/openai/gpt-oss-120b` ; un fournisseur sans clé est sauté, une erreur (429, clé refusée, délai, panne, réponse vide) fait passer au suivant (`num_retries=0`). Claude (`claude-haiku-5-5`) possible en ajoutant un maillon dans `[coach] models`. `max_tokens` large (2048) : Gemini récents et gpt-oss « réfléchissent » sur ce budget.
+- litellm s'importe en **≈ 5 s** : import différé au premier commentaire (`LiteLLMClient`). `Coach` ne dépend pas de litellm (protocole `LLMClient`, `ProviderError(kind)`), testé avec un faux client ; la traduction des exceptions litellm est testée avec `monkeypatch` sur `litellm.completion`.
+- **Clés API** : trousseau GNOME via `keyring` (service `chess-analyzer`, nom = fournisseur), repli sur `GEMINI_API_KEY` / `MISTRAL_API_KEY` / `GROQ_API_KEY` / `ANTHROPIC_API_KEY` pour le développement. Saisies dans ⚙ Paramètres ; l'API ne renvoie **jamais** la clé, seulement `configured`. Les tests utilisent un backend keyring en mémoire, jamais le vrai trousseau.
+- CLI : `python -m chess_analyzer.coach.llm_client --last <pseudo> --ply N [--style …] [--dry-run]`.
 
 ### speech/
 - Interface : `synthesize(text) -> Path` (WAV) + `stop()` ; lecture par l'UI (`<audio>`).
@@ -183,9 +190,10 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 ### ui/
 - **Deux écrans** (choix de Florian) :
   - **accueil** (`#home`) : sélecteur de pseudo / ajout de compte, « Mettre à jour », état de l'analyse d'arrière-plan (« Analyse : n/N », ⏸/▶) ; tableau pleine largeur, une ligne par partie vue depuis le compte : date, site, adversaire (Elo), mon Elo, Victoire/Défaite/Nulle, ma précision / celle de l'adversaire, ?! ? ??, prises/occasions manquées (◆ ■), cadence, ouverture ; la ligne se met à jour en direct à la fin de son analyse ;
-  - **partie** (`#game`) : « ← Parties » (ou Échap) ; à gauche bilans des deux camps + graphique de l'avantage avec points cliquables ; au centre barre d'évaluation + échiquier avec les 2 flèches ; à droite coups avec symboles colorés + panneau d'explication (catégorie, chances de gain avant → après, précision, meilleur coup et sa ligne, prise/occasion manquée) + bouton « Commentaire » (désactivé jusqu'à l'étape 5).
+  - **partie** (`#game`) : « ← Parties » (ou Échap) ; à gauche bilans des deux camps + graphique de l'avantage avec points cliquables ; au centre barre d'évaluation + échiquier avec les 2 flèches ; à droite coups avec symboles colorés + panneau d'explication (catégorie, chances de gain avant → après, précision, meilleur coup et sa ligne, prise/occasion manquée) + bouton **« 💬 Commentaire »** (coach LLM, « Le coach réfléchit… », texte + fournisseur et durée, gardé par coup) ;
+  - **⚙ Paramètres** (`<dialog>` sur l'accueil) : style du commentaire, une ligne par fournisseur (état, champ masqué, Enregistrer/Effacer, adresse pour obtenir la clé).
 - **`AnalysisService`** (un thread, possède le pool de moteurs) : `analyse_now` (partie ouverte, prioritaire : interrompt l'arrière-plan à la position suivante, annule la demande prioritaire précédente) ; arrière-plan des parties sans résumé, plus récentes d'abord, pause, `wake()` après une synchro ; parties illisibles sautées pour la session ; sans Stockfish, message clair et l'arrière-plan s'arrête. Publie `background`, `summary`, `analysis` dans `window.state`. Démarré par `webview.start(service.start)`, arrêté à la fermeture.
-- `api.py` : `get_accounts`, `list_games` (avec `summary` de chaque partie), `open_game`, `analyse_game` (→ `analysis_view`, `None` si une autre partie a été ouverte), `set_background_paused`, `background_status`, `sync` (une seule à la fois, progression publiée dans `state.sync`), `cancel_sync`. Les exceptions deviennent des promesses rejetées côté JS ; messages en français. Les méthodes/attributs privés (`_…`) ne sont pas exposés par pywebview.
+- `api.py` : `get_accounts`, `list_games` (avec `summary` de chaque partie), `open_game`, `analyse_game` (→ `analysis_view`, `None` si une autre partie a été ouverte ; garde les 5 dernières `GameAnalysis` pour le coach), `comment(site, id, ply)` (cache par partie, demi-coup et style), `get_settings` / `set_coach_style` / `set_api_key`, `set_background_paused`, `background_status`, `sync` (une seule à la fois, progression publiée dans `state.sync`), `cancel_sync`. Les exceptions deviennent des promesses rejetées côté JS ; messages en français. Les méthodes/attributs privés (`_…`) ne sont pas exposés par pywebview.
 - `game_view(game, username)` : position de départ (FEN, Chess960 respectés) + pour chaque demi-coup `ply`, `move_number`, `is_white`, `san`, `uci`, `fen`, `last_move`, `check`, `turn` ; orientation = couleur du compte ; `termination` (Lichess traduit, « Normal » masqué).
 - `analysis_view(analysis)` : pour chaque position `win_white`, `eval`, `arrows` (`orig`, `dest`, `width`, `opacity`, `rank`), `best_line` ; pour chaque coup catégorie, symbole, précision, `missed`, meilleur coup en SAN, chances de gain, `best_gain`. Flèches chessground : brosses `best` (opaque) / `second` (60 %), `modifiers.lineWidth` = 15 × `width` (min 4).
 - Navigation (écran de partie seulement) : ← → coup par coup, ↑/Début et ↓/Fin, **F** pour tourner l'échiquier, **Échap** pour revenir à la liste, clic dans la liste des coups ou sur le graphique.
@@ -208,15 +216,17 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 2. `analysis/` (script qui affiche le rapport d'une partie dans le terminal) — **fait**
 3. UI minimale : liste des parties + échiquier + navigation + mise à jour depuis les sites — **fait**
 4. Deux écrans (accueil / partie) + analyse dans l'UI : arrière-plan, flèches, barre d'évaluation, graphique ECharts, compteurs, prises/occasions manquées, explication — **fait**
-5. `coach/` puis `speech/`
-6. Paramètres (`config/settings.py` + écran), installation de Stockfish depuis l'UI, finitions
+5. `coach/` — **fait** ; puis `speech/` (lecture à voix haute du commentaire)
+6. Paramètres restants (chaîne de modèles, pool, compte Chess.com en User-Agent), installation de Stockfish depuis l'UI, finitions
 
 ## État actuel
 
-- **Étapes 1 à 4 terminées** (≈ 287 tests, `pytest -m "not engine"` sans Stockfish). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
+- **Étapes 1 à 4 terminées, 5a (coach LLM) terminée** (≈ 323 tests, `pytest -m "not engine"` sans Stockfish). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
 - `sources/` : Lichess (berserk, filtre `perfType`, `since - 1 ms`) et Chess.com (httpx) avec CLI ; `InMemorySource` pour les tests.
 - `storage/` : `GameDatabase` (schéma v2 : `games`, `sync_state`, `reports` ; `get_report_summaries`, `unanalysed_games`) avec CLI `stats|list|export` ; `Synchronizer` avec CLI.
 - `analysis/` : installateur Stockfish 19, `StockfishEngine` + pool, `classify` (catégories + prises/occasions manquées), `arrows`, `GameAnalyzer` (profondeur 14, MultiPV 2, parallèle, `analyse_*_detailed` → `GameAnalysis`) avec CLI.
-- `ui/` : écran d'accueil (liste avec précision et fautes, analyse d'arrière-plan avec pause) et écran de partie (graphique cliquable, barre, flèches, coups annotés, explication). Vérifié en pilotant la vraie fenêtre (captures).
-- Pas encore : paramètres, installation de Stockfish depuis l'UI, coach (LLM), voix.
-- Prochaine étape : **5. `coach/` puis `speech/`** (bouton « Commentaire » déjà en place, désactivé).
+- `config/` : `settings.py` (TOML) et `secrets.py` (keyring). `coach/` : prompt + `Coach` (Gemini → Mistral → Groq) avec CLI.
+- `ui/` : accueil (liste avec précision et fautes, analyse d'arrière-plan avec pause, ⚙ Paramètres) et écran de partie (graphique cliquable, barre, flèches, coups annotés, explication, 💬 Commentaire). Vérifié en pilotant la vraie fenêtre (captures), avec un faux coach.
+- **À faire avec Florian** : il saisit lui-même ses clés (Gemini, Mistral, Groq) dans ⚙ Paramètres, puis test réel du commentaire et du repli.
+- Pas encore : voix (`speech/`), installation de Stockfish depuis l'UI, paramètres restants.
+- Prochaine étape : **5b. `speech/`** (Piper local par défaut, edge-tts en option, lecture `<audio>`).

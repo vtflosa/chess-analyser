@@ -2,7 +2,20 @@
 
 import { escapeHtml, materialName } from "./format.js";
 
-export function renderExplanation(element, { ply, plies, analysis, analysing }) {
+/** `comment` : { status: "loading" | "done" | "error", text, provider_label, duration_s } ou null. */
+function coachBlock(comment) {
+  const button = `<button type="button" data-action="comment" title="Explication du coup par le coach (LLM)">💬 Commentaire</button>`;
+  if (!comment) return button;
+  if (comment.status === "loading") return `<div class="coach loading">Le coach réfléchit…</div>`;
+  if (comment.status === "error") {
+    return `<div class="coach error">${escapeHtml(comment.text)}</div>${button}`;
+  }
+  const seconds = comment.duration_s.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+  return `<div class="coach">${escapeHtml(comment.text)}
+    <div class="source">${escapeHtml(comment.provider_label)} · ${seconds} s</div></div>`;
+}
+
+export function renderExplanation(element, { ply, plies, analysis, analysing, comment = null }) {
   if (!analysis) {
     element.innerHTML = `<div class="line">${analysing ? "Analyse en cours…" : "Analyse indisponible."}</div>`;
     return;
@@ -41,6 +54,6 @@ export function renderExplanation(element, { ply, plies, analysis, analysing }) 
       `<div class="note missed_opportunity">■ Occasion manquée : l'adversaire venait de faire ${fault}, ce coup ne l'a pas punie.</div>`,
     );
   }
-  parts.push(`<button type="button" disabled title="Explication par un LLM, lue à voix haute (étape 5)">💬 Commentaire (bientôt)</button>`);
+  parts.push(coachBlock(comment));
   element.innerHTML = parts.join("");
 }

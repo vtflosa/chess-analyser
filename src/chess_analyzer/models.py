@@ -381,3 +381,64 @@ class ReportSummary:
 
     def __post_init__(self) -> None:
         _require_tz(self.analysed_at, "analysed_at")
+
+
+class CoachStyle(StrEnum):
+    """Style du commentaire du coach (paramètre de configuration)."""
+
+    COACH = "coach"
+    SHORT = "short"
+    DETAILED = "detailed"
+
+    @property
+    def label(self) -> str:
+        """Libellé français pour l'interface."""
+        return {
+            CoachStyle.COACH: "Coach qui tutoie, 3 à 5 phrases",
+            CoachStyle.SHORT: "Neutre et très court, 1 à 2 phrases",
+            CoachStyle.DETAILED: "Détaillé et pédagogique, 6 à 8 phrases",
+        }[self]
+
+
+@dataclass(frozen=True, slots=True)
+class CoachModel:
+    """Un maillon de la chaîne de modèles : fournisseur (clé API) et nom litellm."""
+
+    provider: str
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
+class CoachRequest:
+    """Faits du moteur envoyés au LLM pour commenter un coup.
+
+    Aucun pseudo n'y figure : seuls les Elo sont transmis au fournisseur.
+    """
+
+    move_number: int
+    is_white: bool
+    san: str
+    category: str
+    missed: str | None
+    best_move: str
+    best_line: str
+    reply_line: str
+    eval_before: str
+    eval_after: str
+    win_before: float
+    win_after: float
+    player_elo: int | None
+    opponent_elo: int | None
+    phase: str
+    fen: str
+    style: CoachStyle = CoachStyle.COACH
+
+
+@dataclass(frozen=True, slots=True)
+class CoachResponse:
+    """Commentaire renvoyé par le LLM, avec le modèle qui l'a produit."""
+
+    text: str
+    provider: str
+    model: str
+    duration_s: float

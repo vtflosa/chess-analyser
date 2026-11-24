@@ -1,0 +1,243 @@
+"""Tests du coach : prompt (faits du moteur), chaîne de modèles et repli, sans réseau."""
+
+from collections.abc import Callable
+from typing import Any
+
+import chess
+import pytest
+from conftest import GameFactory
+
+from chess_analyzer.analysis.game_analyzer import GameAnalyzer
+from chess_analyzer.coach.llm_client import (
+    Coach,
+    CoachError,
+    LiteLLMClient,
+    ProviderError,
+    clean_text,
+)
+from chess_analyzer.coach.prompt import build_messages, build_request, game_phase
+from chess_analyzer.config.secrets import MemoryKeyStore
+from chess_analyzer.models import (
+    CoachModel,
+    CoachRequest,
+    CoachStyle,
+    EngineLine,
+    PositionAnalysis,
+    Score,
+)
+
+# Cavalier noir en prise en e5 ; les blancs jouent a3 au lieu de Nxe5.
+FEN = "rnbqkb1r/pppppppp/8/4n3/3P4/5N2/PPP1PPPP/RNBQKB1R w KQkq - 0 1"
+AFTER = "rnbqkb1r/pppppppp/8/4n3/3P4/P4N2/1PP1PPPP/RNBQKB1R b KQkq - 0 1"
+PGN = f'[SetUp "1"]\n[FEN "{FEN}"]\n[White "SecretWhite"]\n[Black "SecretBlack"]\n[Result "*"]\n\n1. a3 *\n'
+
+
+class Engine:
+    name = "test"
+
+    def analyse(
+        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+    ) -> PositionAnalysis:
+        lines = {
+            FEN: (EngineLine(1, Score(cp=300), ("f3e5",), 10),),
+            AFTER: (EngineLine(1, Score(cp=10), ("e5f3", "e2f3"), 10),),
+        }[fen]
+        return PositionAnalysis(fen, 10, "test", lines)
+
+
+@pytest.fixture
+def request_for(make_game: GameFactory) -> Callable[..., CoachRequest]:
+    game = make_game(
+        pgn=PGN, white="SecretWhite", black="SecretBlack", white_elo=1200, black_elo=1150
+    )
+    analysis = GameAnalyzer(Engine()).analyse_game_detailed(game)
+
+    def build(style: CoachStyle = CoachStyle.COACH) -> CoachRequest:
+        return build_request(analysis, 1, game.meta, style)
+
+    return build
+
+
+# --- Prompt -------------------------------------------------------------------------------
+
+
+def test_request_contains_engine_facts(request_for: Callable[..., CoachRequest]) -> None:
+    """Coup joué, meilleur coup, suites, évals, catégorie, prise manquée, Elo, phase."""
+    r = request_for()
+    assert (r.san, r.best_move, r.move_number, r.is_white) == ("a3", "Nxe5", 1, True)
+    assert r.best_line.startswith("1. Nxe5")
+    assert r.reply_line.startswith("1...Nxf3")
+    assert (r.eval_before, r.eval_after) == ("+3.00", "+0.10")
+    assert r.missed == "Prise manquée"
+    assert (r.player_elo, r.opponent_elo) == (1200, 1150)
+    assert r.phase == "ouverture"
+    text = "\n".join(m["content"] for m in build_messages(r))
+    for fact in ("1. a3", "Nxe5", "1...Nxf3", "+3.00", "Elo 1200", "Prise manquée", "ouverture"):
+        assert fact in text, fact
+
+
+def test_no_username_sent(request_for: Callable[..., CoachRequest]) -> None:
+    """Aucun pseudo n'est envoyé au fournisseur de LLM."""
+    text = "\n".join(m["content"] for m in build_messages(request_for()))
+    assert "SecretWhite" not in text and "SecretBlack" not in text
+
+
+def test_styles_change_instructions(request_for: Callable[..., CoachRequest]) -> None:
+    """Les trois styles donnent des consignes différentes (longueur, tutoiement)."""
+    systems = {s: build_messages(request_for(s))[0]["content"] for s in CoachStyle}
+    assert len(set(systems.values())) == 3
+    assert "3 à 5 phrases" in systems[CoachStyle.COACH]
+    assert "impersonnel" in systems[CoachStyle.SHORT]
+    assert "6 à 8 phrases" in systems[CoachStyle.DETAILED]
+    assert all("markdown" in s for s in systems.values())
+
+
+def test_ply_out_of_range(request_for: Callable[..., CoachRequest], make_game: GameFactory) -> None:
+    analysis = GameAnalyzer(Engine()).analyse_game_detailed(make_game(pgn=PGN))
+    with pytest.raises(ValueError, match="hors"):
+        build_request(analysis, 2, make_game().meta)
+
+
+@pytest.mark.parametrize(
+    ("fen", "phase"),
+    [
+        (chess.STARTING_FEN, "ouverture"),
+        ("r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R2QKB1R w KQ - 2 15", "milieu de partie"),
+        ("8/5pk1/6p1/8/8/2R3P1/5PK1/3r4 w - - 0 40", "finale"),
+    ],
+)
+def test_game_phase(fen: str, phase: str) -> None:
+    assert game_phase(chess.Board(fen)) == phase
+
+
+# --- Chaîne de modèles --------------------------------------------------------------------
+
+
+class FakeClient:
+    """Faux client : réponses ou erreurs scriptées par modèle ; garde la trace des appels."""
+
+    def __init__(self, behaviour: dict[str, Any]) -> None:
+        self.behaviour = behaviour
+        self.calls: list[tuple[str, str]] = []
+
+    def complete(
+        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+    ) -> str:
+        self.calls.append((model, api_key))
+        result = self.behaviour[model]
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+
+MODELS = [CoachModel("gemini", "g"), CoachModel("mistral", "m"), CoachModel("groq", "q")]
+
+
+def test_first_model_answers(request_for: Callable[..., CoachRequest]) -> None:
+    client = FakeClient({"g": "Bien joué.", "m": "x", "q": "x"})
+    keys = MemoryKeyStore({"gemini": "kg", "mistral": "km", "groq": "kq"})
+    response = Coach(MODELS, keys, client).comment(request_for())
+    assert (response.text, response.provider, response.model) == ("Bien joué.", "gemini", "g")
+    assert client.calls == [("g", "kg")]
+
+
+def test_fallback_on_rate_limit_and_missing_key(request_for: Callable[..., CoachRequest]) -> None:
+    """Gemini en 429 → Mistral sans clé (sauté) → Groq répond."""
+    client = FakeClient({"g": ProviderError("rate_limit", "429"), "q": "Réponse de Groq."})
+    keys = MemoryKeyStore({"gemini": "kg", "groq": "kq"})
+    response = Coach(MODELS, keys, client).comment(request_for())
+    assert response.provider == "groq"
+    assert [model for model, _ in client.calls] == ["g", "q"]
+
+
+def test_all_failing(request_for: Callable[..., CoachRequest]) -> None:
+    """Tous en échec : un seul message en français, fournisseur par fournisseur."""
+    client = FakeClient(
+        {"g": ProviderError("rate_limit", "429"), "m": ProviderError("auth", "401"), "q": "   "}
+    )
+    keys = MemoryKeyStore({"gemini": "a", "mistral": "b", "groq": "c"})
+    with pytest.raises(CoachError) as excinfo:
+        Coach(MODELS, keys, client).comment(request_for())
+    message = str(excinfo.value)
+    assert "Gemini (Google) : quota dépassé" in message
+    assert "Mistral : clé refusée" in message
+    assert "Groq : réponse vide" in message
+
+
+def test_no_key_at_all(request_for: Callable[..., CoachRequest]) -> None:
+    with pytest.raises(CoachError, match="Paramètres"):
+        Coach(MODELS, MemoryKeyStore(), FakeClient({})).comment(request_for())
+
+
+def test_markdown_is_cleaned(request_for: Callable[..., CoachRequest]) -> None:
+    client = FakeClient({"g": "## Analyse\n**Gaffe** :\n- ta dame est perdue\n- `Bb4` cloue"})
+    response = Coach(MODELS, MemoryKeyStore({"gemini": "k"}), client).comment(request_for())
+    assert response.text == "Analyse Gaffe : ta dame est perdue Bb4 cloue"
+
+
+def test_clean_text() -> None:
+    assert clean_text("1. Premier point\n2. Second  point") == "Premier point Second point"
+    assert clean_text("  Texte   simple.  ") == "Texte simple."
+
+
+# --- Traduction des erreurs de litellm ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("make_error", "kind"),
+    [
+        (lambda l: l.RateLimitError("429", llm_provider="gemini", model="g"), "rate_limit"),
+        (lambda l: l.AuthenticationError("401", llm_provider="gemini", model="g"), "auth"),
+        (lambda l: l.Timeout("lent", model="g", llm_provider="gemini"), "timeout"),
+        (
+            lambda l: l.ServiceUnavailableError("503", llm_provider="gemini", model="g"),
+            "unavailable",
+        ),
+        (lambda l: l.APIConnectionError("réseau", llm_provider="gemini", model="g"), "connection"),
+        (lambda l: l.BadRequestError("400", model="g", llm_provider="gemini"), "bad_request"),
+    ],
+)
+def test_litellm_errors_are_translated(
+    monkeypatch: pytest.MonkeyPatch, make_error: Callable[[Any], Exception], kind: str
+) -> None:
+    import litellm
+
+    def fail(**kwargs: Any) -> None:
+        raise make_error(litellm)
+
+    monkeypatch.setattr(litellm, "completion", fail)
+    with pytest.raises(ProviderError) as excinfo:
+        LiteLLMClient().complete([], "g", "k", 1.0)
+    assert excinfo.value.kind == kind
+
+
+def test_litellm_success_and_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    """La clé, le délai et l'absence de nouvel essai sont transmis ; le texte est renvoyé."""
+    import litellm
+
+    seen: dict[str, Any] = {}
+
+    class Message:
+        content = "Très bon coup."
+
+    class Choice:
+        message = Message()
+
+    class Response:
+        choices = (Choice(),)
+
+    def complete(**kwargs: Any) -> Response:
+        seen.update(kwargs)
+        return Response()
+
+    monkeypatch.setattr(litellm, "completion", complete)
+    assert (
+        LiteLLMClient().complete([{"role": "user", "content": "x"}], "g", "cle", 12.0)
+        == "Très bon coup."
+    )
+    assert (seen["model"], seen["api_key"], seen["timeout"], seen["num_retries"]) == (
+        "g",
+        "cle",
+        12.0,
+        0,
+    )

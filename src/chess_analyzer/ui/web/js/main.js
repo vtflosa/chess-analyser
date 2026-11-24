@@ -5,6 +5,7 @@ import { escapeHtml, sameName, siteLabel } from "./format.js";
 import { createGameScreen } from "./game.js";
 import { createHome } from "./home.js";
 import { setupNavigation } from "./navigation.js";
+import { createSettings } from "./settings.js";
 
 const PAGE_SIZE = 100;
 const ADD_ACCOUNT = "__add__";
@@ -35,7 +36,9 @@ const errorText = (error) => error?.message ?? String(error);
 const home = createHome($("games-body"), (meta) => openGame(meta));
 const game = createGameScreen({ status });
 
-const isGameShown = () => !$("game").hidden;
+const isGameShown = () => !$("game").hidden && !$("settings-dialog").open;
+
+createSettings({ status, onChange: () => game.settingsChanged() });
 
 async function openGame(meta) {
   $("home").hidden = true;

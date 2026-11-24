@@ -34,7 +34,40 @@ export function createGameScreen({ status }) {
     ply: 0,
     orientation: "white",
     token: 0, // ignore les résultats d'une partie fermée entre-temps
+    comments: new Map(), // demi-coup → { status, text, provider_label, duration_s }
   };
+
+  // Bouton « Commentaire » du panneau d'explication (délégation : le panneau est redessiné).
+  $("explain").addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="comment"]')) requestComment(state.ply);
+  });
+
+  async function requestComment(ply) {
+    const meta = state.view?.meta;
+    if (!meta || !state.analysis || ply === 0) return;
+    const token = state.token;
+    state.comments.set(ply, { status: "loading" });
+    renderExplain();
+    try {
+      const result = await api.comment(meta.site, meta.game_id, ply);
+      if (token !== state.token) return;
+      state.comments.set(ply, { status: "done", ...result });
+    } catch (error) {
+      if (token !== state.token) return;
+      state.comments.set(ply, { status: "error", text: error?.message ?? String(error) });
+    }
+    if (state.ply === ply) renderExplain();
+  }
+
+  function renderExplain() {
+    renderExplanation($("explain"), {
+      ply: state.ply,
+      plies: state.view.plies,
+      analysis: state.analysis,
+      analysing: state.analysing,
+      comment: state.comments.get(state.ply) ?? null,
+    });
+  }
 
   function positionAt(ply) {
     const v = state.view;
@@ -52,12 +85,7 @@ export function createGameScreen({ status }) {
     if (position) evalBar.update(position.win_white, position.eval, state.orientation);
     chart.setCurrent(state.ply);
     moveList.highlight(state.ply);
-    renderExplanation($("explain"), {
-      ply: state.ply,
-      plies: state.view.plies,
-      analysis: state.analysis,
-      analysing: state.analysing,
-    });
+    renderExplain();
   }
 
   function playerLine(color) {
@@ -133,6 +161,7 @@ export function createGameScreen({ status }) {
     async open(meta, accounts) {
       const token = ++state.token;
       state.analysis = null;
+      state.comments.clear();
       const view = await api.openGame(meta.site, meta.game_id, null);
       if (token !== state.token) return;
       state.view = view;
@@ -161,6 +190,11 @@ export function createGameScreen({ status }) {
     },
     close() {
       state.token += 1; // ignore l'analyse en cours
+    },
+    /** Paramètres modifiés (style, clés) : les commentaires affichés ne sont plus à jour. */
+    settingsChanged() {
+      state.comments.clear();
+      if (state.view) renderExplain();
     },
     actions: {
       first: () => goTo(0),

@@ -343,3 +343,42 @@ ol.moves .move.current { background: #263a50; }
 }
 .status.error { color: #ff8080; }
 #bg-text.error { color: #ff8080; }
+
+/* --- Fenêtre Paramètres ------------------------------------------------------------ */
+.settings-dialog {
+  width: min(640px, 92vw);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 0 20px 16px;
+}
+.settings-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+.settings-head { display: flex; justify-content: space-between; align-items: center; }
+.settings-head h2 { font-size: 1.1rem; color: var(--text-strong); }
+.settings-dialog h3 { font-size: 0.95rem; color: var(--text-strong); margin: 16px 0 8px; }
+.settings-dialog select { width: 100%; }
+.provider-row {
+  display: grid;
+  grid-template-columns: 150px 1fr auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--border);
+}
+.provider-row .state { grid-column: 1 / 2; font-size: 0.8rem; }
+.provider-row .state.ok { color: #8ccf45; }
+.provider-row .url { grid-column: 2 / 5; font-size: 0.8rem; color: var(--muted); user-select: all; }
+
+/* --- Commentaire du coach ---------------------------------------------------------- */
+.coach {
+  margin-top: 10px;
+  padding: 10px;
+  background: var(--panel-2);
+  border-radius: var(--radius);
+  color: var(--text-strong);
+  line-height: 1.5;
+}
+.coach .source { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+.coach.error { color: #ff8080; }
+.coach.loading { color: var(--muted); font-style: italic; }

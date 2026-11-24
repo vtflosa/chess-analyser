@@ -52,3 +52,7 @@ export const cancelSync = () => backend.cancel_sync();
 export const analyseGame = (site, gameId) => backend.analyse_game(site, gameId);
 export const setBackgroundPaused = (paused) => backend.set_background_paused(paused);
 export const backgroundStatus = () => backend.background_status();
+export const comment = (site, gameId, ply) => backend.comment(site, gameId, ply);
+export const getSettings = () => backend.get_settings();
+export const setCoachStyle = (style) => backend.set_coach_style(style);
+export const setApiKey = (provider, key) => backend.set_api_key(provider, key);

@@ -1,0 +1,145 @@
+"""Tests des paramètres (TOML) et des clés API (trousseau), sans toucher au vrai trousseau."""
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import keyring
+import pytest
+from keyring.backend import KeyringBackend
+from keyring.errors import PasswordDeleteError
+
+from chess_analyzer.config.secrets import (
+    PROVIDERS,
+    KeyringStore,
+    MemoryKeyStore,
+    provider,
+)
+from chess_analyzer.config.settings import (
+    DEFAULT_COACH_MODELS,
+    Settings,
+    default_settings_path,
+    load_settings,
+    save_settings,
+)
+from chess_analyzer.models import CoachModel, CoachStyle
+
+# --- Paramètres ---------------------------------------------------------------------------
+
+
+def test_defaults_when_file_missing(tmp_path: Path) -> None:
+    """Sans fichier : style coach et chaîne Gemini → Mistral → Groq."""
+    settings = load_settings(tmp_path / "absent.toml")
+    assert settings == Settings()
+    assert settings.coach_style is CoachStyle.COACH
+    assert [m.provider for m in settings.coach_models] == ["gemini", "mistral", "groq"]
+
+
+def test_round_trip(tmp_path: Path) -> None:
+    """Écrire puis relire donne les mêmes paramètres ; le dossier est créé."""
+    path = tmp_path / "sous" / "config.toml"
+    settings = Settings(CoachStyle.DETAILED, (CoachModel("anthropic", "claude-haiku-5-5"),))
+    assert save_settings(settings, path) == path
+    assert load_settings(path) == settings
+    assert 'style = "detailed"' in path.read_text(encoding="utf-8")
+
+
+def test_invalid_values_fall_back_to_defaults(tmp_path: Path) -> None:
+    """Style inconnu, modèles mal formés ou TOML cassé : valeurs par défaut, sans planter."""
+    path = tmp_path / "config.toml"
+    path.write_text('[coach]\nstyle = "bavard"\nmodels = [{ provider = "x" }]\n', encoding="utf-8")
+    settings = load_settings(path)
+    assert settings.coach_style is CoachStyle.COACH
+    assert settings.coach_models == DEFAULT_COACH_MODELS
+    path.write_text("ceci n'est pas du TOML = = =", encoding="utf-8")
+    assert load_settings(path) == Settings()
+
+
+def test_with_style() -> None:
+    assert Settings().with_style(CoachStyle.SHORT).coach_style is CoachStyle.SHORT
+
+
+def test_default_path_follows_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert default_settings_path() == tmp_path / "chess_analyzer" / "config.toml"
+    monkeypatch.delenv("XDG_CONFIG_HOME")
+    assert default_settings_path() == Path.home() / ".config/chess_analyzer/config.toml"
+
+
+def test_style_labels() -> None:
+    assert all(style.label for style in CoachStyle)
+
+
+# --- Clés API ------------------------------------------------------------------------------
+
+
+class MemoryBackend(KeyringBackend):
+    """Trousseau en mémoire, pour ne jamais toucher au vrai trousseau dans les tests."""
+
+    priority = 1  # type: ignore[assignment]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store: dict[tuple[str, str], str] = {}
+
+    def get_password(self, service: str, username: str) -> str | None:
+        return self.store.get((service, username))
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        self.store[(service, username)] = password
+
+    def delete_password(self, service: str, username: str) -> None:
+        if (service, username) not in self.store:
+            raise PasswordDeleteError("absente")
+        del self.store[(service, username)]
+
+
+@pytest.fixture
+def backend(monkeypatch: pytest.MonkeyPatch) -> Iterator[MemoryBackend]:
+    previous = keyring.get_keyring()
+    memory = MemoryBackend()
+    keyring.set_keyring(memory)
+    for p in PROVIDERS:
+        monkeypatch.delenv(p.env_var, raising=False)
+    yield memory
+    keyring.set_keyring(previous)
+
+
+def test_keyring_store(backend: MemoryBackend) -> None:
+    """Enregistrer, lire, effacer une clé ; espaces retirés ; clé vide = effacement."""
+    store = KeyringStore()
+    assert store.get("gemini") is None
+    store.set("gemini", "  cle-de-test  ")
+    assert backend.store[("chess-analyzer", "gemini")] == "cle-de-test"
+    assert store.has("gemini")
+    store.set("gemini", "")
+    assert not store.has("gemini")
+    store.delete("gemini")  # déjà absente : pas d'erreur
+
+
+def test_keyring_store_env_fallback(
+    backend: MemoryBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sans clé dans le trousseau, la variable d'environnement sert (développement)."""
+    monkeypatch.setenv("MISTRAL_API_KEY", "cle-env")
+    assert KeyringStore().get("mistral") == "cle-env"
+    KeyringStore().set("mistral", "cle-trousseau")
+    assert KeyringStore().get("mistral") == "cle-trousseau"
+
+
+def test_unknown_provider(backend: MemoryBackend) -> None:
+    with pytest.raises(ValueError, match="inconnu"):
+        KeyringStore().set("openrouter", "x")
+    with pytest.raises(ValueError, match="inconnu"):
+        provider("openrouter")
+
+
+def test_memory_store() -> None:
+    store = MemoryKeyStore({"groq": "k"})
+    assert store.has("groq") and not store.has("gemini")
+    store.delete("groq")
+    assert store.get("groq") is None
+
+
+def test_providers_have_key_urls() -> None:
+    assert [p.id for p in PROVIDERS] == ["gemini", "mistral", "groq", "anthropic"]
+    assert all(p.key_url.startswith("https://") for p in PROVIDERS)

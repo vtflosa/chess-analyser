@@ -10,7 +10,8 @@ from typing import Any
 import pytest
 from conftest import FakeEngine, GameFactory
 
-from chess_analyzer.models import Game, Site
+from chess_analyzer.config.secrets import MemoryKeyStore
+from chess_analyzer.models import CoachStyle, Game, Site
 from chess_analyzer.sources import InMemorySource
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.ui.analysis_service import AnalysisService
@@ -213,6 +214,10 @@ def test_private_helpers_are_not_exposed() -> None:
         "analyse_game",
         "set_background_paused",
         "background_status",
+        "comment",
+        "get_settings",
+        "set_coach_style",
+        "set_api_key",
     }
 
 
@@ -265,3 +270,104 @@ def test_analysis_unavailable(api: Api) -> None:
     assert api.background_status() is None
     with pytest.raises(RuntimeError, match="indisponible"):
         api.analyse_game("lichess", "l1")
+
+
+# --- Coach et paramètres ------------------------------------------------------------------
+
+
+class FakeCoach:
+    """Faux coach : répond en citant le coup ; compte les appels."""
+
+    def __init__(self) -> None:
+        self.requests: list[Any] = []
+
+    def comment(self, request: Any) -> Any:
+        from chess_analyzer.models import CoachResponse
+
+        self.requests.append(request)
+        return CoachResponse(f"Commentaire de {request.san}.", "gemini", "gemini/test", 0.5)
+
+
+@pytest.fixture
+def coach_api(
+    db_path: Path, remote_games: list[Game], publish: Recorder, tmp_path: Path
+) -> Iterator[tuple[Api, FakeCoach, MemoryKeyStore]]:
+    service = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=6)
+    service.set_paused(True)
+    coach, keys = FakeCoach(), MemoryKeyStore({"gemini": "cle-secrete-de-test"})
+
+    def sources() -> list[InMemorySource]:
+        return [InMemorySource(Site.LICHESS, remote_games, known_users=["Pionnier"])]
+
+    api = Api(
+        db_path,
+        sources_factory=sources,
+        publish=publish,
+        analysis=service,
+        coach=coach,  # type: ignore[arg-type]
+        keys=keys,
+        settings_path=tmp_path / "config.toml",
+    )
+    api.sync([ACCOUNTS[0]])
+    yield api, coach, keys
+    service.shutdown()
+
+
+def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Le commentaire porte sur le bon coup, avec le style courant, et est mis en cache."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    result = api.comment("lichess", "l1", 3)
+    assert result == {
+        "text": "Commentaire de Bc4.",
+        "provider": "gemini",
+        "provider_label": "Gemini (Google)",
+        "model": "gemini/test",
+        "duration_s": 0.5,
+    }
+    assert coach.requests[0].san == "Bc4"
+    assert coach.requests[0].style is CoachStyle.COACH
+    api.comment("lichess", "l1", 3)
+    assert len(coach.requests) == 1  # cache
+    api.set_coach_style("short")
+    api.comment("lichess", "l1", 3)
+    assert coach.requests[-1].style is CoachStyle.SHORT  # autre style : nouvel appel
+
+
+def test_comment_requires_analysis(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    api, _, _ = coach_api
+    with pytest.raises(LookupError, match="rouvre"):
+        api.comment("lichess", "l2", 1)
+
+
+def test_settings_never_expose_keys(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Les paramètres disent si une clé est configurée, jamais sa valeur."""
+    api, _, _ = coach_api
+    settings = api.get_settings()
+    assert "cle-secrete-de-test" not in json.dumps(settings)
+    providers = {p["id"]: p for p in settings["providers"]}
+    assert providers["gemini"]["configured"] is True
+    assert providers["mistral"]["configured"] is False
+    assert providers["anthropic"]["in_chain"] is False
+    assert settings["coach_style"] == "coach"
+    assert [s["value"] for s in settings["styles"]] == ["coach", "short", "detailed"]
+
+
+def test_set_api_key(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Enregistrer puis effacer une clé ; la réponse ne contient que l'état."""
+    api, _, keys = coach_api
+    assert api.set_api_key("mistral", "cle-mistral") == {"provider": "mistral", "configured": True}
+    assert keys.get("mistral") == "cle-mistral"
+    assert api.set_api_key("mistral", "") == {"provider": "mistral", "configured": False}
+    with pytest.raises(ValueError, match="inconnu"):
+        api.set_api_key("openrouter", "x")
+
+
+def test_set_coach_style_is_saved(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path
+) -> None:
+    api, _, _ = coach_api
+    assert api.set_coach_style("detailed")["coach_style"] == "detailed"
+    assert 'style = "detailed"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="Style inconnu"):
+        api.set_coach_style("bavard")

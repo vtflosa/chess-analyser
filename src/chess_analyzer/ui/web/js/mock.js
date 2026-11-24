@@ -62,4 +62,46 @@ export const mockApi = {
     return { cancelled: false, reports };
   },
   async cancel_sync() {},
+  async comment(site, gameId, ply) {
+    await sleep(700);
+    return {
+      text: `Commentaire factice du coup ${ply} : dans l'application, le coach explique ici le coup à partir des faits de Stockfish.`,
+      provider: "gemini",
+      provider_label: "Gemini (Google)",
+      model: "gemini/gemini-flash-latest",
+      duration_s: 0.7,
+    };
+  },
+  async get_settings() {
+    return mockSettings;
+  },
+  async set_coach_style(style) {
+    mockSettings.coach_style = style;
+    return mockSettings;
+  },
+  async set_api_key(provider, key) {
+    const p = mockSettings.providers.find((x) => x.id === provider);
+    p.configured = Boolean(key);
+    return { provider, configured: p.configured };
+  },
+};
+
+const mockSettings = {
+  coach_style: "coach",
+  styles: [
+    { value: "coach", label: "Coach qui tutoie, 3 à 5 phrases" },
+    { value: "short", label: "Neutre et très court, 1 à 2 phrases" },
+    { value: "detailed", label: "Détaillé et pédagogique, 6 à 8 phrases" },
+  ],
+  models: [
+    { provider: "gemini", model: "gemini/gemini-flash-latest" },
+    { provider: "mistral", model: "mistral/mistral-small-latest" },
+    { provider: "groq", model: "groq/openai/gpt-oss-120b" },
+  ],
+  providers: [
+    { id: "gemini", label: "Gemini (Google)", key_url: "https://aistudio.google.com/apikey", configured: true, in_chain: true },
+    { id: "mistral", label: "Mistral", key_url: "https://console.mistral.ai/api-keys", configured: false, in_chain: true },
+    { id: "groq", label: "Groq", key_url: "https://console.groq.com/keys", configured: false, in_chain: true },
+    { id: "anthropic", label: "Claude (Anthropic)", key_url: "https://console.anthropic.com/settings/keys", configured: false, in_chain: false },
+  ],
 };

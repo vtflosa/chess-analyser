@@ -34,6 +34,7 @@
         <span id="bg-text" class="muted"></span>
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
       </div>
+      <button id="settings-button" type="button" title="Style du commentaire, clés API">⚙ Paramètres</button>
     </header>
 
     <div class="home-body">
@@ -108,6 +109,27 @@
       </aside>
     </div>
   </section>
+
+  <!-- ============ Fenêtre Paramètres ============ -->
+  <dialog id="settings-dialog" class="settings-dialog">
+    <form method="dialog" class="settings-head">
+      <h2>Paramètres</h2>
+      <button type="submit" title="Fermer (Échap)">✕</button>
+    </form>
+    <section>
+      <h3>Style du commentaire</h3>
+      <select id="style-select" aria-label="Style du commentaire"></select>
+    </section>
+    <section>
+      <h3>Clés API du coach</h3>
+      <p class="muted small" id="chain-text"></p>
+      <div id="providers"></div>
+      <p class="muted small">
+        Les clés sont enregistrées dans le trousseau du système (GNOME Keyring). Elles ne sont
+        jamais réaffichées ni écrites dans un fichier.
+      </p>
+    </section>
+  </dialog>
 
   <footer id="status" class="status" role="status"></footer>
   <script type="module" src="js/main.js"></script>

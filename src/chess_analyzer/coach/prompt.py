@@ -1,0 +1,161 @@
+"""Construction du prompt : les faits du moteur, et des consignes pour un texte lu à voix haute.
+
+Le LLM **explique** ; il n'analyse pas lui-même et ne doit pas inventer de variantes. On
+lui fournit donc tout ce que Stockfish sait : coup joué, catégorie, évaluations, chances de
+gain, meilleur coup et sa suite, phase de jeu, niveau (Elo). Aucun pseudo n'est envoyé.
+"""
+
+import chess
+
+from chess_analyzer.analysis.classify import PIECE_VALUES
+from chess_analyzer.models import CoachRequest, CoachStyle, GameAnalysis, GameMeta, MissKind
+
+# Matériel (hors pions et rois, deux camps) en dessous duquel on parle de finale.
+ENDGAME_MAX_MATERIAL = 13
+# Numéro de coup jusqu'auquel on parle d'ouverture.
+OPENING_LAST_MOVE = 12
+BEST_LINE_PLIES = 6
+
+STYLE_RULES = {
+    CoachStyle.COACH: (
+        "Tutoie le joueur. Fais 3 à 5 phrases : dis si le coup est bon ou mauvais et "
+        "pourquoi, puis ce que le meilleur coup apportait."
+    ),
+    CoachStyle.SHORT: (
+        "Reste neutre et impersonnel, sans tutoyer ni vouvoyer. Une ou deux phrases "
+        "seulement : l'essentiel sur le coup joué et sur le meilleur coup."
+    ),
+    CoachStyle.DETAILED: (
+        "Tutoie le joueur. Fais 6 à 8 phrases pédagogiques : l'idée du coup joué, sa "
+        "qualité ou son défaut, l'idée du meilleur coup et de sa suite, puis un principe "
+        "à retenir pour les prochaines parties."
+    ),
+}
+
+SYSTEM_PROMPT = """Tu es un entraîneur d'échecs. Tu commentes un coup pour un joueur, et ton texte sera lu à voix haute par une synthèse vocale.
+
+Règles :
+- Réponds en français, en phrases simples et naturelles. Pas de markdown, pas de liste, pas de titre, pas d'emoji.
+- Appuie-toi uniquement sur les faits fournis par le moteur Stockfish. N'invente aucun coup, aucune variante, aucune évaluation, et ne contredis pas le moteur. Si tu cites un coup, prends-le dans les faits fournis.
+- Dis les coups comme à l'oral (« la dame va en c3 », « le cavalier prend en e5 ») plutôt qu'en notation brute.
+- Adapte le vocabulaire au niveau du joueur indiqué par son Elo : simple et concret pour un débutant.
+- {style}"""
+
+
+def game_phase(board: chess.Board) -> str:
+    """« ouverture », « milieu de partie » ou « finale » (heuristique simple)."""
+    material = sum(
+        PIECE_VALUES[piece.piece_type]
+        for piece in board.piece_map().values()
+        if piece.piece_type not in (chess.PAWN, chess.KING)
+    )
+    if material <= ENDGAME_MAX_MATERIAL:
+        return "finale"
+    if board.fullmove_number <= OPENING_LAST_MOVE:
+        return "ouverture"
+    return "milieu de partie"
+
+
+def _eval_text(analysis: GameAnalysis, index: int, chess960: bool) -> str:
+    position = analysis.positions[index]
+    if position.score is not None:
+        return position.score.to_text()
+    return chess.Board(position.fen, chess960=chess960).result(claim_draw=False)
+
+
+def build_request(
+    analysis: GameAnalysis,
+    ply: int,
+    meta: GameMeta,
+    style: CoachStyle = CoachStyle.COACH,
+    chess960: bool = False,
+) -> CoachRequest:
+    """Faits du moteur pour le demi-coup `ply` (1 = premier coup de la partie)."""
+    if not 1 <= ply <= len(analysis.report.moves):
+        raise ValueError(f"Demi-coup hors de la partie : {ply}")
+    move = analysis.report.moves[ply - 1]
+    before = analysis.positions[ply - 1]
+    board = chess.Board(before.fen, chess960=chess960)
+    best = chess.Move.from_uci(move.best_move)
+    pv = [chess.Move.from_uci(u) for u in before.lines[0].pv[:BEST_LINE_PLIES]]
+    # Meilleure réponse de l'adversaire après le coup joué : c'est elle qui montre
+    # pourquoi un coup est mauvais (le LLM ne doit pas l'inventer).
+    after = analysis.positions[ply]
+    after_board = chess.Board(after.fen, chess960=chess960)
+    reply = (
+        [chess.Move.from_uci(u) for u in after.lines[0].pv[:BEST_LINE_PLIES]] if after.lines else []
+    )
+    player, opponent = ("white", "black") if move.is_white else ("black", "white")
+    return CoachRequest(
+        move_number=move.move_number,
+        is_white=move.is_white,
+        san=move.san,
+        category=move.category.label,
+        missed=move.missed.label if move.missed else None,
+        best_move=board.san(best),
+        best_line=board.variation_san(pv),
+        reply_line=after_board.variation_san(reply) if reply else "",
+        eval_before=_eval_text(analysis, ply - 1, chess960),
+        eval_after=_eval_text(analysis, ply, chess960),
+        win_before=move.win_before,
+        win_after=move.win_after,
+        player_elo=getattr(meta, f"{player}_elo"),
+        opponent_elo=getattr(meta, f"{opponent}_elo"),
+        phase=game_phase(board),
+        fen=before.fen,
+        style=style,
+    )
+
+
+_MISSED_NOTES = {
+    MissKind.CAPTURE.label: "le meilleur coup gagnait du matériel et le joueur ne l'a pas pris",
+    MissKind.OPPORTUNITY.label: "l'adversaire venait de faire une faute que ce coup n'a pas punie",
+}
+
+
+def _elo(value: int | None) -> str:
+    return f"Elo {value}" if value else "Elo inconnu"
+
+
+def build_messages(request: CoachRequest) -> list[dict[str, str]]:
+    """Messages pour le LLM : consignes (système) puis faits du moteur (utilisateur)."""
+    side = "blancs" if request.is_white else "noirs"
+    number = f"{request.move_number}{'.' if request.is_white else '...'}"
+    facts = [
+        f"Coup commenté : {number} {request.san} (joué par les {side}).",
+        f"Phase de jeu : {request.phase}.",
+        (
+            f"Niveau du joueur : {_elo(request.player_elo)} ; "
+            f"adversaire : {_elo(request.opponent_elo)}."
+        ),
+        f"Catégorie selon le moteur : {request.category}.",
+    ]
+    if request.missed:
+        facts.append(f"Remarque : {request.missed}, {_MISSED_NOTES.get(request.missed, '')}.")
+    facts.append(
+        f"Évaluation avant le coup : {request.eval_before} ; après le coup : "
+        f"{request.eval_after} (en pions, du point de vue des blancs ; #N = mat en N coups)."
+    )
+    facts.append(
+        f"Chances de gain du joueur : {round(request.win_before)} % avant le coup, "
+        f"{round(request.win_after)} % après."
+    )
+    if request.best_move == request.san:
+        facts.append("Le coup joué est aussi le meilleur coup selon le moteur.")
+    else:
+        facts.append(f"Meilleur coup selon le moteur : {request.best_move}.")
+    if request.reply_line:
+        facts.append(
+            f"Meilleure réponse de l'adversaire après le coup joué : {request.reply_line}."
+        )
+    else:
+        facts.append(f"La partie est terminée après ce coup ({request.eval_after}).")
+    facts += [
+        f"Meilleure suite depuis la position avant le coup : {request.best_line}.",
+        f"Position avant le coup (FEN) : {request.fen}.",
+        "Commente ce coup.",
+    ]
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT.format(style=STYLE_RULES[request.style])},
+        {"role": "user", "content": "\n".join(facts)},
+    ]

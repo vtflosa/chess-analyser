@@ -13,7 +13,10 @@ dependencies = [
     "berserk",
     "chess",
     "httpx",
+    "keyring",
+    "litellm",
     "pywebview",
+    "tomli-w",
 ]
 
 [project.optional-dependencies]

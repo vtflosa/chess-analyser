@@ -1,0 +1,112 @@
+"""Paramètres de l'application, dans un fichier TOML.
+
+Emplacement : `$XDG_CONFIG_HOME/chess_analyzer/config.toml` (soit
+`~/.config/chess_analyzer/config.toml`). Lecture avec `tomllib`, écriture avec `tomli-w`.
+Fichier absent ou valeur invalide → valeurs par défaut, sans planter.
+
+Exemple :
+
+    [coach]
+    style = "coach"   # coach | short | detailed
+    models = [
+      { provider = "gemini", model = "gemini/gemini-flash-latest" },
+      { provider = "mistral", model = "mistral/mistral-small-latest" },
+    ]
+
+Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
+
+Test manuel :
+
+    python -m chess_analyzer.config.settings
+"""
+
+import os
+import tomllib
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import tomli_w
+
+from chess_analyzer.models import CoachModel, CoachStyle
+
+# Chaîne par défaut (gratuite) : on passe au suivant sur 429, clé absente ou panne.
+DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
+    CoachModel("gemini", "gemini/gemini-flash-latest"),
+    CoachModel("mistral", "mistral/mistral-small-latest"),
+    CoachModel("groq", "groq/openai/gpt-oss-120b"),
+)
+
+
+@dataclass(frozen=True, slots=True)
+class Settings:
+    """Paramètres modifiables par l'utilisateur."""
+
+    coach_style: CoachStyle = CoachStyle.COACH
+    coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
+
+    def with_style(self, style: CoachStyle) -> "Settings":
+        """Copie avec un autre style de commentaire."""
+        return replace(self, coach_style=style)
+
+
+def default_settings_path() -> Path:
+    """`$XDG_CONFIG_HOME/chess_analyzer/config.toml` (ou `~/.config/...`)."""
+    config_home = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
+    return Path(config_home) / "chess_analyzer" / "config.toml"
+
+
+def _parse_models(value: Any) -> tuple[CoachModel, ...]:
+    if not isinstance(value, list):
+        return DEFAULT_COACH_MODELS
+    models = tuple(
+        CoachModel(str(item["provider"]), str(item["model"]))
+        for item in value
+        if isinstance(item, dict) and item.get("provider") and item.get("model")
+    )
+    return models or DEFAULT_COACH_MODELS
+
+
+def load_settings(path: Path | None = None) -> Settings:
+    """Lit les paramètres ; valeurs par défaut pour tout ce qui manque ou est invalide."""
+    path = path or default_settings_path()
+    try:
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return Settings()
+    coach = data.get("coach") if isinstance(data.get("coach"), dict) else {}
+    try:
+        style = CoachStyle(coach.get("style", CoachStyle.COACH))
+    except ValueError:
+        style = CoachStyle.COACH
+    return Settings(coach_style=style, coach_models=_parse_models(coach.get("models")))
+
+
+def save_settings(settings: Settings, path: Path | None = None) -> Path:
+    """Écrit les paramètres (crée le dossier si besoin) ; renvoie le chemin du fichier."""
+    path = path or default_settings_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    data = {
+        "coach": {
+            "style": str(settings.coach_style),
+            "models": [{"provider": m.provider, "model": m.model} for m in settings.coach_models],
+        }
+    }
+    path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    return path
+
+
+def main() -> int:
+    """Point d'entrée CLI : affiche le fichier de paramètres et les valeurs effectives."""
+    path = default_settings_path()
+    settings = load_settings(path)
+    print(f"Fichier : {path} ({'présent' if path.exists() else 'absent, valeurs par défaut'})")
+    print(f"Style du commentaire : {settings.coach_style} ({settings.coach_style.label})")
+    print("Chaîne de modèles :")
+    for m in settings.coach_models:
+        print(f"  {m.provider:<8} {m.model}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
