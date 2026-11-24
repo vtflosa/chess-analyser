@@ -31,7 +31,7 @@ from chess_analyzer.models import EngineLine, PositionAnalysis, Score
 
 DEBIAN_STOCKFISH = Path("/usr/games/stockfish")
 
-DEFAULT_MULTIPV = 3
+DEFAULT_MULTIPV = 2  # deux flèches : meilleur coup et suivant
 DEFAULT_DEPTH = 18
 DEFAULT_HASH_MB = 256
 
@@ -181,12 +181,75 @@ def open_engine(configured: Path | str | None = None, **options: Any) -> Stockfi
     return StockfishEngine(path, **options)
 
 
+# Taille de la table de hachage de chaque moteur d'un pool (Mo). Mesuré : 16 Mo est
+# plus rapide que 64 Mo à profondeur 14, et chaque processus occupe ≈ 170 Mo (NNUE compris).
+POOL_HASH_MB = 16
+# Nombre maximal de moteurs d'un pool par défaut (voir `default_pool_size`).
+MAX_POOL_SIZE = 6
+
+
+def default_pool_size() -> int:
+    """Nombre de moteurs à 1 thread pour analyser une partie : un par cœur, moins un.
+
+    Plafonné à `MAX_POOL_SIZE` pour limiter la mémoire (chaque processus charge son
+    propre réseau NNUE, ≈ 170 Mo). Mesuré sur i7-6700 (4 cœurs, 8 threads), partie de
+    72 demi-coups à profondeur 14 : 1 moteur 11,4 s, 4 moteurs 3,9 s, 6 moteurs 3,2 s
+    (≈ 1 Go). Démarrer le pool prend ≈ 0,35 s par moteur : l'UI le garde ouvert.
+    """
+    return max(1, min(MAX_POOL_SIZE, (os.cpu_count() or 2) - 1))
+
+
+class EnginePool:
+    """Plusieurs moteurs Stockfish à 1 thread, pour analyser des positions en parallèle.
+
+    S'utilise avec `with` : le bloc reçoit la liste des moteurs, tous arrêtés à la sortie.
+    """
+
+    def __init__(self, engines: list[StockfishEngine]) -> None:
+        self.engines = engines
+
+    def close(self) -> None:
+        """Arrête tous les moteurs."""
+        for engine in self.engines:
+            engine.close()
+
+    def __enter__(self) -> list[StockfishEngine]:
+        return self.engines
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+
+def open_engines(
+    count: int | None = None,
+    configured: Path | str | None = None,
+    threads: int = 1,
+    hash_mb: int = POOL_HASH_MB,
+) -> EnginePool:
+    """Démarre `count` moteurs (par défaut `default_pool_size()`).
+
+    Si l'un ne démarre pas, ceux déjà lancés sont arrêtés et l'erreur est propagée.
+    """
+    path = find_stockfish(configured)
+    if path is None:
+        raise EngineNotFoundError
+    engines: list[StockfishEngine] = []
+    try:
+        for _ in range(count or default_pool_size()):
+            engines.append(StockfishEngine(path, threads=threads, hash_mb=hash_mb))
+    except BaseException:
+        for engine in engines:
+            engine.close()
+        raise
+    return EnginePool(engines)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Point d'entrée CLI : affiche les meilleures lignes d'une position."""
     parser = argparse.ArgumentParser(description="Analyse une position avec Stockfish.")
     parser.add_argument("fen", nargs="?", default=chess.STARTING_FEN, help="position (FEN)")
     parser.add_argument("--depth", type=int, default=DEFAULT_DEPTH, help="profondeur (18)")
-    parser.add_argument("--multipv", type=int, default=DEFAULT_MULTIPV, help="lignes (3)")
+    parser.add_argument("--multipv", type=int, default=DEFAULT_MULTIPV, help="lignes (2)")
     parser.add_argument("--engine", help="chemin de Stockfish")
     args = parser.parse_args(argv)
 

@@ -3,10 +3,12 @@
 Tables :
 
 - `games` : une ligne par partie, clé unique (`site`, `game_id`), métadonnées + PGN ;
-- `sync_state` : dernière synchronisation par site et par compte.
-
-Les tables d'analyse (`analyses`, cache des évaluations par FEN + profondeur) seront
-ajoutées avec le module `analysis/` par une nouvelle migration (voir `MIGRATIONS`).
+- `sync_state` : dernière synchronisation par site et par compte ;
+- `reports` : résumé de la dernière analyse d'une partie (précision, ACPL et compteurs
+  par camp, moteur, profondeur). Les analyses coup par coup ne sont **pas** stockées :
+  la partie est réanalysée à l'ouverture (quelques secondes), ce qui évite de gérer
+  les versions du moteur et l'invalidation d'un cache. Mesuré : le résumé ajoute
+  ≈ 0,2 Ko par partie (PGN ≈ 2,5 Ko), l'analyse complète en ajouterait ≈ 27 Ko.
 
 Les dates sont stockées en texte ISO 8601, en UTC, à la milliseconde
 (`2026-11-01T20:30:00.000+00:00`) : lisibles et triables comme du texte.
@@ -23,6 +25,7 @@ Test manuel :
 """
 
 import argparse
+import json
 import os
 import sqlite3
 import sys
@@ -31,7 +34,17 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Self
 
-from chess_analyzer.models import Game, GameMeta, Result, Site, SyncState
+from chess_analyzer.models import (
+    Game,
+    GameMeta,
+    GameReport,
+    MoveCategory,
+    ReportSummary,
+    Result,
+    SideReport,
+    Site,
+    SyncState,
+)
 
 # Chaque entrée fait passer le schéma de la version i à i + 1 (PRAGMA user_version).
 # Ne jamais modifier une migration publiée : en ajouter une nouvelle.
@@ -63,6 +76,23 @@ MIGRATIONS: tuple[str, ...] = (
         last_game_date TEXT,
         synced_at      TEXT NOT NULL,
         PRIMARY KEY (site, username)
+    );
+    """,
+    """
+    CREATE TABLE reports (
+        site           TEXT NOT NULL,
+        game_id        TEXT NOT NULL,
+        engine         TEXT NOT NULL,
+        depth          INTEGER NOT NULL,
+        white_accuracy REAL,
+        white_acpl     INTEGER,
+        white_counts   TEXT NOT NULL,
+        black_accuracy REAL,
+        black_acpl     INTEGER,
+        black_counts   TEXT NOT NULL,
+        analysed_at    TEXT NOT NULL,
+        PRIMARY KEY (site, game_id),
+        FOREIGN KEY (site, game_id) REFERENCES games (site, game_id) ON DELETE CASCADE
     );
     """,
 )
@@ -254,6 +284,71 @@ class GameDatabase:
                 count += 1
         return count
 
+    # --- Résumés d'analyse ---------------------------------------------------------------
+
+    def save_report_summary(
+        self,
+        site: Site,
+        game_id: str,
+        report: GameReport,
+        analysed_at: datetime | None = None,
+    ) -> ReportSummary:
+        """Enregistre (ou remplace) le résumé de l'analyse d'une partie stockée."""
+        summary = ReportSummary(
+            engine_name=report.engine_name,
+            depth=report.depth,
+            white=report.white,
+            black=report.black,
+            analysed_at=analysed_at or datetime.now(UTC),
+        )
+        try:
+            with self._conn:
+                self._conn.execute(
+                    """
+                    INSERT OR REPLACE INTO reports (site, game_id, engine, depth,
+                        white_accuracy, white_acpl, white_counts,
+                        black_accuracy, black_acpl, black_counts, analysed_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(site),
+                        game_id,
+                        summary.engine_name,
+                        summary.depth,
+                        summary.white.accuracy,
+                        summary.white.acpl,
+                        _counts_to_json(summary.white),
+                        summary.black.accuracy,
+                        summary.black.acpl,
+                        _counts_to_json(summary.black),
+                        _to_text(summary.analysed_at),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Partie absente de la base : {site}/{game_id}") from exc
+        return summary
+
+    def get_report_summary(self, site: Site, game_id: str) -> ReportSummary | None:
+        """Résumé de la dernière analyse de la partie, ou `None` si elle n'a pas été analysée."""
+        row = self._conn.execute(
+            """
+            SELECT engine, depth, white_accuracy, white_acpl, white_counts,
+                black_accuracy, black_acpl, black_counts, analysed_at
+            FROM reports WHERE site = ? AND game_id = ?
+            """,
+            (str(site), game_id),
+        ).fetchone()
+        if row is None:
+            return None
+        engine, depth, w_acc, w_acpl, w_counts, b_acc, b_acpl, b_counts, analysed_at = row
+        return ReportSummary(
+            engine_name=engine,
+            depth=depth,
+            white=SideReport(w_acc, w_acpl, _counts_from_json(w_counts)),
+            black=SideReport(b_acc, b_acpl, _counts_from_json(b_counts)),
+            analysed_at=_from_text(analysed_at),
+        )
+
     # --- État de synchronisation ------------------------------------------------------
 
     def get_sync_state(self, site: Site, username: str) -> SyncState | None:
@@ -311,6 +406,14 @@ def _filters(username: str | None, site: Site | None) -> tuple[str, list[object]
         clauses.append("site = ?")
         params.append(str(site))
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def _counts_to_json(side: SideReport) -> str:
+    return json.dumps({str(category): n for category, n in side.counts.items()}, sort_keys=True)
+
+
+def _counts_from_json(text: str) -> dict[MoveCategory, int]:
+    return {MoveCategory(name): int(n) for name, n in json.loads(text).items()}
 
 
 def _to_text(value: datetime) -> str:

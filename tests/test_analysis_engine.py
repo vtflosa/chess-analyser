@@ -155,9 +155,9 @@ def test_engine_name(engine: StockfishEngine) -> None:
 
 @pytest.mark.engine
 def test_starting_position(engine: StockfishEngine) -> None:
-    """Position initiale : 3 lignes légales, triées, score raisonnable."""
+    """Position initiale : 2 lignes légales par défaut (2 flèches), triées, score raisonnable."""
     analysis = engine.analyse(chess.STARTING_FEN, depth=10)
-    assert [line.rank for line in analysis.lines] == [1, 2, 3]
+    assert [line.rank for line in analysis.lines] == [1, 2]
     assert analysis.depth >= 10
     assert analysis.engine_name == engine.name
     board = chess.Board()
@@ -165,7 +165,8 @@ def test_starting_position(engine: StockfishEngine) -> None:
         assert chess.Move.from_uci(line.pv[0]) in board.legal_moves
     assert analysis.score is not None and analysis.score.cp is not None
     assert -100 < analysis.score.cp < 100
-    assert len({line.pv[0] for line in analysis.lines}) == 3
+    assert len({line.pv[0] for line in analysis.lines}) == 2
+    assert len(engine.analyse(chess.STARTING_FEN, depth=8, multipv=3).lines) == 3
 
 
 @pytest.mark.engine
@@ -233,3 +234,44 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
 def test_threads_default() -> None:
     """Par défaut, un cœur est laissé libre pour l'interface."""
     assert eng.default_threads() == max(1, (os.cpu_count() or 2) - 1)
+
+
+# --- Pool de moteurs --------------------------------------------------------------------
+
+
+def test_default_pool_size(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Un moteur par cœur moins un, entre 1 et `MAX_POOL_SIZE`."""
+    for cpus, expected in ((1, 1), (2, 1), (4, 3), (8, eng.MAX_POOL_SIZE), (64, eng.MAX_POOL_SIZE)):
+        monkeypatch.setattr(eng.os, "cpu_count", lambda c=cpus: c)
+        assert eng.default_pool_size() == min(expected, eng.MAX_POOL_SIZE)
+
+
+def test_pool_start_failure_closes_started_engines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Si un moteur du pool ne démarre pas, les précédents sont arrêtés."""
+    started: list[str] = []
+    closed: list[str] = []
+
+    class FakeEngine:
+        def __init__(self, path: Path, threads: int, hash_mb: int) -> None:
+            if len(started) == 2:
+                raise EngineError("plus de mémoire")
+            started.append(f"moteur {len(started)}")
+            self.label = started[-1]
+
+        def close(self) -> None:
+            closed.append(self.label)
+
+    monkeypatch.setattr(eng, "find_stockfish", lambda configured=None: tmp_path / "sf")
+    monkeypatch.setattr(eng, "StockfishEngine", FakeEngine)
+    with pytest.raises(EngineError, match="mémoire"):
+        eng.open_engines(4)
+    assert closed == ["moteur 0", "moteur 1"]
+
+
+@pytest.mark.usefixtures("no_stockfish")
+def test_pool_without_stockfish() -> None:
+    """Sans Stockfish, le pool lève `EngineNotFoundError`."""
+    with pytest.raises(EngineNotFoundError):
+        eng.open_engines(2)

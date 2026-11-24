@@ -8,12 +8,16 @@ coup à l'autre.
 Analyse progressive : `QUICK_DEPTH` pour la passe rapide sur toute la partie (graphique,
 compteurs), puis l'UI approfondit la position affichée directement avec le moteur.
 
-Performance (i7-6700, Stockfish 19, partie de 60 demi-coups, MultiPV 3) : à profondeur
-fixe, plusieurs threads n'accélèrent pas (la recherche parallèle explore beaucoup plus
-de nœuds pour la même profondeur) : 4,4 s avec 1 thread, 14 s avec 7. Utiliser un moteur
-à `QUICK_THREADS` pour la passe rapide ; les threads servent à l'analyse d'une seule
-position limitée en temps. Profondeur 14 : 27 s, 16 : 69 s, pour des précisions quasi
-identiques (± 0,5 point).
+Réglages (mesurés sur i7-6700, Stockfish 19, référence profondeur 24) :
+
+- profondeur 14 : même catégorie et mêmes 2 meilleurs coups que la référence dans 5 cas
+  sur 7, contre 3 sur 7 à profondeur 12, pour 0,3 s par position. Au-delà, le gain est
+  marginal ; la profondeur 30 demande 36 à 450 s pour **une** position ;
+- MultiPV 2 (deux flèches) : 0,14 s par position à profondeur 14, contre 0,30 s en MultiPV 3 ;
+- à profondeur fixe, plusieurs threads dans un même Stockfish ralentissent (la recherche
+  parallèle explore beaucoup plus de nœuds) : on lance plutôt **plusieurs moteurs à
+  1 thread** qui se partagent les positions (`open_engines`) : 1 moteur 11,4 s par
+  partie de 72 demi-coups, 6 moteurs 3,2 s.
 
 Test manuel :
 
@@ -23,8 +27,11 @@ Test manuel :
 
 import argparse
 import io
+import queue
 import sys
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Protocol
 
@@ -34,10 +41,10 @@ import chess.pgn
 from chess_analyzer.analysis.classify import build_report, evaluate_move
 from chess_analyzer.models import Game, GameReport, MoveCategory, PositionAnalysis
 
-QUICK_DEPTH = 12
+QUICK_DEPTH = 14
 QUICK_THREADS = 1
 DEEP_DEPTH = 20
-MULTIPV = 3
+MULTIPV = 2
 
 # (positions analysées, nombre total de positions)
 ProgressCallback = Callable[[int, int], None]
@@ -74,10 +81,20 @@ def read_pgn(pgn: str) -> chess.pgn.Game:
 
 
 class GameAnalyzer:
-    """Analyse des parties avec un moteur, position par position."""
+    """Analyse des parties avec un ou plusieurs moteurs, position par position.
 
-    def __init__(self, engine: PositionAnalyser, multipv: int = MULTIPV) -> None:
-        self._engine = engine
+    Avec plusieurs moteurs, les positions sont réparties entre eux en parallèle ; chaque
+    moteur n'est utilisé que par un seul thread à la fois.
+    """
+
+    def __init__(
+        self,
+        engines: PositionAnalyser | Sequence[PositionAnalyser],
+        multipv: int = MULTIPV,
+    ) -> None:
+        self._engines = list(engines) if isinstance(engines, Sequence) else [engines]
+        if not self._engines:
+            raise ValueError("Il faut au moins un moteur")
         self._multipv = multipv
 
     def analyse_game(
@@ -115,21 +132,74 @@ class GameAnalyzer:
             board.push(move)
             boards.append(board.copy(stack=False))
 
-        analyses: list[PositionAnalysis] = []
-        for done, position in enumerate(boards, 1):
-            if should_stop and should_stop():
-                raise AnalysisCancelled("Analyse interrompue")
-            analyses.append(
-                self._engine.analyse(position.fen(), depth=depth, multipv=self._multipv)
-            )
-            if on_progress:
-                on_progress(done, len(boards))
+        fens = [b.fen() for b in boards]
+        if len(self._engines) == 1:
+            analyses = self._analyse_sequential(fens, depth, on_progress, should_stop)
+        else:
+            analyses = self._analyse_parallel(fens, depth, on_progress, should_stop)
 
         evals = [
             evaluate_move(boards[i], move, analyses[i], analyses[i + 1])
             for i, move in enumerate(moves)
         ]
-        return build_report(evals, self._engine.name, depth)
+        return build_report(evals, self._engines[0].name, depth)
+
+    def _analyse_sequential(
+        self,
+        fens: list[str],
+        depth: int,
+        on_progress: ProgressCallback | None,
+        should_stop: StopCallback | None,
+    ) -> list[PositionAnalysis]:
+        engine = self._engines[0]
+        analyses: list[PositionAnalysis] = []
+        for done, fen in enumerate(fens, 1):
+            if should_stop and should_stop():
+                raise AnalysisCancelled("Analyse interrompue")
+            analyses.append(engine.analyse(fen, depth=depth, multipv=self._multipv))
+            if on_progress:
+                on_progress(done, len(fens))
+        return analyses
+
+    def _analyse_parallel(
+        self,
+        fens: list[str],
+        depth: int,
+        on_progress: ProgressCallback | None,
+        should_stop: StopCallback | None,
+    ) -> list[PositionAnalysis]:
+        free: queue.Queue[PositionAnalyser] = queue.Queue()
+        for engine in self._engines:
+            free.put(engine)
+        lock = threading.Lock()
+        cancelled = threading.Event()
+        done = 0
+
+        def task(fen: str) -> PositionAnalysis:
+            nonlocal done
+            if cancelled.is_set() or (should_stop and should_stop()):
+                cancelled.set()
+                raise AnalysisCancelled("Analyse interrompue")
+            engine = free.get()
+            try:
+                result = engine.analyse(fen, depth=depth, multipv=self._multipv)
+            finally:
+                free.put(engine)
+            with lock:
+                done += 1
+                if on_progress:
+                    on_progress(done, len(fens))
+            return result
+
+        executor = ThreadPoolExecutor(max_workers=len(self._engines))
+        try:
+            futures = [executor.submit(task, fen) for fen in fens]
+            return [future.result() for future in futures]
+        except BaseException:
+            cancelled.set()
+            raise
+        finally:
+            executor.shutdown(wait=True, cancel_futures=True)
 
 
 # --- CLI --------------------------------------------------------------------------------
@@ -169,7 +239,7 @@ def format_report(report: GameReport, headers: dict[str, str] | None = None) -> 
 def main(argv: list[str] | None = None) -> int:
     """Point d'entrée CLI : analyse une partie et affiche le rapport."""
     # Imports ici : ces modules ne servent qu'au CLI.
-    from chess_analyzer.analysis.engine import EngineError, open_engine
+    from chess_analyzer.analysis.engine import EngineError, default_pool_size, open_engines
     from chess_analyzer.models import Site
     from chess_analyzer.storage.database import DatabaseError, GameDatabase, default_db_path
 
@@ -182,6 +252,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--db", type=Path, default=default_db_path(), help="fichier SQLite")
     parser.add_argument(
         "--depth", type=int, default=QUICK_DEPTH, help=f"profondeur ({QUICK_DEPTH})"
+    )
+    parser.add_argument(
+        "--engines",
+        type=int,
+        default=default_pool_size(),
+        help=f"moteurs en parallèle ({default_pool_size()} ici)",
     )
     args = parser.parse_args(argv)
 
@@ -211,8 +287,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\r  analyse : {done}/{total} positions", end="", file=sys.stderr, flush=True)
 
     try:
-        with open_engine(threads=QUICK_THREADS) as engine:
-            report = GameAnalyzer(engine).analyse_pgn(pgn, args.depth, on_progress=show_progress)
+        with open_engines(args.engines, threads=QUICK_THREADS) as engines:
+            report = GameAnalyzer(engines).analyse_pgn(pgn, args.depth, on_progress=show_progress)
     except (EngineError, ValueError) as exc:
         print(f"\nErreur : {exc}", file=sys.stderr)
         return 1

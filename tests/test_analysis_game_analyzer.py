@@ -36,7 +36,7 @@ class ScriptedEngine:
         self.calls: list[tuple[str, int | None, int]] = []
 
     def analyse(
-        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 3
+        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
     ) -> PositionAnalysis:
         self.calls.append((fen, depth, multipv))
         board = chess.Board(fen)
@@ -82,12 +82,12 @@ def test_scholars_mate_report() -> None:
 
 
 def test_each_position_is_analysed_once() -> None:
-    """n demi-coups → n + 1 analyses, à la profondeur demandée, MultiPV 3."""
+    """n demi-coups → n + 1 analyses, à la profondeur demandée, MultiPV 2."""
     engine = ScriptedEngine(scholar_script())
     GameAnalyzer(engine).analyse_pgn(SCHOLAR, depth=7)
     assert len(engine.calls) == 8
     assert len({fen for fen, _, _ in engine.calls}) == 8
-    assert {(depth, multipv) for _, depth, multipv in engine.calls} == {(7, 3)}
+    assert {(depth, multipv) for _, depth, multipv in engine.calls} == {(7, 2)}
 
 
 def test_consecutive_evals_are_consistent() -> None:
@@ -206,3 +206,94 @@ def test_cli_game_not_found(tmp_path: Path, capsys: pytest.CaptureFixture[str]) 
     """Partie absente de la base : code 1 et message."""
     assert main(["--db", str(tmp_path / "vide.sqlite"), "--last", "personne"]) == 1
     assert "introuvable" in capsys.readouterr().err
+
+
+# --- Plusieurs moteurs en parallèle -----------------------------------------------------
+
+
+def test_parallel_gives_same_report() -> None:
+    """Avec 3 moteurs, le rapport est identique à celui d'un seul moteur."""
+    script = scholar_script()
+    single = GameAnalyzer(ScriptedEngine(script)).analyse_pgn(SCHOLAR)
+    engines = [ScriptedEngine(script) for _ in range(3)]
+    parallel = GameAnalyzer(engines).analyse_pgn(SCHOLAR)
+    assert parallel == single
+    # Chaque position n'est analysée qu'une fois, toutes moteurs confondus.
+    assert sum(len(e.calls) for e in engines) == 8
+
+
+def test_parallel_engines_are_not_shared() -> None:
+    """Un moteur n'est jamais utilisé par deux threads en même temps."""
+    import threading
+    import time
+
+    class SlowEngine(ScriptedEngine):
+        def __init__(self) -> None:
+            super().__init__()
+            self.busy = threading.Lock()
+            self.overlap = False
+
+        def analyse(
+            self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        ) -> PositionAnalysis:
+            if not self.busy.acquire(blocking=False):
+                self.overlap = True
+                self.busy.acquire()
+            try:
+                time.sleep(0.005)
+                return super().analyse(fen, depth, time_s, multipv)
+            finally:
+                self.busy.release()
+
+    engines = [SlowEngine() for _ in range(2)]
+    GameAnalyzer(engines).analyse_pgn(SCHOLAR)
+    assert not any(e.overlap for e in engines)
+    assert all(e.calls for e in engines)  # le travail est bien réparti
+
+
+def test_parallel_progress_and_cancel() -> None:
+    """En parallèle : progression complète et ordonnée, arrêt possible."""
+    progress: list[int] = []
+    GameAnalyzer([ScriptedEngine(), ScriptedEngine()]).analyse_pgn(
+        SCHOLAR, on_progress=lambda done, total: progress.append(done)
+    )
+    assert progress == list(range(1, 9))
+
+    engines = [ScriptedEngine(), ScriptedEngine()]
+    with pytest.raises(AnalysisCancelled):
+        GameAnalyzer(engines).analyse_pgn(
+            SCHOLAR, should_stop=lambda: sum(len(e.calls) for e in engines) >= 3
+        )
+    assert sum(len(e.calls) for e in engines) < 8
+
+
+def test_parallel_engine_error_is_propagated() -> None:
+    """Une erreur d'un moteur arrête l'analyse et remonte telle quelle."""
+
+    class BrokenEngine(ScriptedEngine):
+        def analyse(
+            self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        ) -> PositionAnalysis:
+            raise RuntimeError("moteur planté")
+
+    with pytest.raises(RuntimeError, match="planté"):
+        GameAnalyzer([ScriptedEngine(), BrokenEngine()]).analyse_pgn(SCHOLAR)
+
+
+def test_needs_an_engine() -> None:
+    with pytest.raises(ValueError, match="moteur"):
+        GameAnalyzer([])
+
+
+@pytest.mark.engine
+def test_engine_pool_with_stockfish() -> None:
+    """Pool de 2 vrais moteurs : rapport complet, moteurs arrêtés à la sortie."""
+    from chess_analyzer.analysis.engine import open_engines
+
+    if find_stockfish() is None:
+        pytest.skip("Stockfish introuvable")
+    with open_engines(2) as engines:
+        assert len(engines) == 2
+        report = GameAnalyzer(engines).analyse_pgn(SCHOLAR, depth=8)
+    assert report.moves[5].category is MoveCategory.BLUNDER
+    assert all(e._engine.returncode.done() for e in engines)

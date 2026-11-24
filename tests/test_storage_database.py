@@ -8,7 +8,15 @@ from pathlib import Path
 import pytest
 from conftest import PGN, GameFactory
 
-from chess_analyzer.models import Game, Result, Site, SyncState
+from chess_analyzer.models import (
+    Game,
+    GameReport,
+    MoveCategory,
+    Result,
+    SideReport,
+    Site,
+    SyncState,
+)
 from chess_analyzer.storage.database import (
     SCHEMA_VERSION,
     DatabaseError,
@@ -274,3 +282,75 @@ def test_cli_unreadable_database(tmp_path: Path, capsys: pytest.CaptureFixture[s
     path.write_bytes(b"x" * 1000)
     assert main(["--db", str(path), "stats"]) == 1
     assert "illisible" in capsys.readouterr().err
+
+
+# --- Résumés d'analyse ------------------------------------------------------------------
+
+
+def make_report() -> GameReport:
+    return GameReport(
+        moves=(),
+        white=SideReport(87.5, 32, {MoveCategory.BEST: 20, MoveCategory.BLUNDER: 1}),
+        black=SideReport(None, None, {}),
+        engine_name="Stockfish 19",
+        depth=14,
+    )
+
+
+def test_report_summary_round_trip(db: GameDatabase, make_game: GameFactory) -> None:
+    """Le résumé est relu à l'identique (compteurs, précision absente comprise)."""
+    db.add_game(make_game())
+    when = day(5)
+    saved = db.save_report_summary(Site.LICHESS, "abcd1234", make_report(), analysed_at=when)
+    loaded = db.get_report_summary(Site.LICHESS, "abcd1234")
+    assert loaded == saved
+    assert loaded is not None
+    assert loaded.white.count(MoveCategory.BLUNDER) == 1
+    assert loaded.black.accuracy is None
+    assert (loaded.engine_name, loaded.depth, loaded.analysed_at) == ("Stockfish 19", 14, when)
+
+
+def test_report_summary_is_replaced(db: GameDatabase, make_game: GameFactory) -> None:
+    """Une nouvelle analyse remplace le résumé précédent."""
+    db.add_game(make_game())
+    db.save_report_summary(Site.LICHESS, "abcd1234", make_report(), analysed_at=day(1))
+    db.save_report_summary(Site.LICHESS, "abcd1234", make_report(), analysed_at=day(2))
+    summary = db.get_report_summary(Site.LICHESS, "abcd1234")
+    assert summary is not None and summary.analysed_at == day(2)
+
+
+def test_report_summary_requires_stored_game(db: GameDatabase) -> None:
+    """Pas de résumé pour une partie absente de la base."""
+    assert db.get_report_summary(Site.LICHESS, "absente") is None
+    with pytest.raises(ValueError, match="absente"):
+        db.save_report_summary(Site.LICHESS, "absente", make_report())
+
+
+def test_report_deleted_with_game(db: GameDatabase, make_game: GameFactory) -> None:
+    """Supprimer une partie supprime son résumé (clé étrangère en cascade)."""
+    db.add_game(make_game())
+    db.save_report_summary(Site.LICHESS, "abcd1234", make_report())
+    with db._conn:
+        db._conn.execute("DELETE FROM games")
+    assert db._conn.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == 0
+
+
+def test_migration_from_version_1_keeps_games(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, games: list[Game]
+) -> None:
+    """Une base créée en version 1 passe en version 2 sans perdre ses parties."""
+    from chess_analyzer.storage import database
+
+    path = tmp_path / "games.sqlite"
+    monkeypatch.setattr(database, "MIGRATIONS", database.MIGRATIONS[:1])
+    monkeypatch.setattr(database, "SCHEMA_VERSION", 1)
+    with GameDatabase(path) as old:
+        old.add_games(games)
+        assert old.schema_version == 1
+    monkeypatch.undo()
+
+    with GameDatabase(path) as db:
+        assert db.schema_version == SCHEMA_VERSION == 2
+        assert db.count_games() == len(games)
+        db.save_report_summary(Site.LICHESS, "l1", make_report())
+        assert db.get_report_summary(Site.LICHESS, "l1") is not None

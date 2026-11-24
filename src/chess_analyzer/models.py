@@ -310,3 +310,38 @@ class GameReport:
     black: SideReport
     engine_name: str
     depth: int
+
+
+@dataclass(frozen=True, slots=True)
+class MoveArrow:
+    """Flèche à dessiner sur l'échiquier pour un coup proposé par le moteur.
+
+    `rank` vaut 1 pour le meilleur coup. `width` et `opacity` vont de 0 à 1 : l'UI les
+    convertit en épaisseur réelle et en transparence.
+    """
+
+    uci: str
+    rank: int
+    width: float
+    opacity: float
+
+    def __post_init__(self) -> None:
+        if not (0 < self.width <= 1 and 0 < self.opacity <= 1):
+            raise ValueError("MoveArrow : width et opacity doivent être dans ]0, 1]")
+
+
+@dataclass(frozen=True, slots=True)
+class ReportSummary:
+    """Résumé d'une analyse, gardé en base : bilan de chaque camp, sans les coups.
+
+    Les coups ne sont pas stockés : la partie est réanalysée à l'ouverture.
+    """
+
+    engine_name: str
+    depth: int
+    white: SideReport
+    black: SideReport
+    analysed_at: datetime
+
+    def __post_init__(self) -> None:
+        _require_tz(self.analysed_at, "analysed_at")
