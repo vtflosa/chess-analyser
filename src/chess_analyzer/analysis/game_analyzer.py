@@ -1,0 +1,225 @@
+"""Analyse d'une partie complète : `Game` (PGN) → `GameReport`.
+
+Chaque position de la partie est analysée **une seule fois** : l'analyse de la position i
+sert d'« après » au coup i - 1 et d'« avant » au coup i (comme Lichess). Une partie de
+n demi-coups demande donc n + 1 analyses, et les évaluations restent cohérentes d'un
+coup à l'autre.
+
+Analyse progressive : `QUICK_DEPTH` pour la passe rapide sur toute la partie (graphique,
+compteurs), puis l'UI approfondit la position affichée directement avec le moteur.
+
+Performance (i7-6700, Stockfish 19, partie de 60 demi-coups, MultiPV 3) : à profondeur
+fixe, plusieurs threads n'accélèrent pas (la recherche parallèle explore beaucoup plus
+de nœuds pour la même profondeur) : 4,4 s avec 1 thread, 14 s avec 7. Utiliser un moteur
+à `QUICK_THREADS` pour la passe rapide ; les threads servent à l'analyse d'une seule
+position limitée en temps. Profondeur 14 : 27 s, 16 : 69 s, pour des précisions quasi
+identiques (± 0,5 point).
+
+Test manuel :
+
+    python -m chess_analyzer.analysis.game_analyzer --last <pseudo> [--depth 12]
+    python -m chess_analyzer.analysis.game_analyzer --pgn partie.pgn
+"""
+
+import argparse
+import io
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from typing import Protocol
+
+import chess
+import chess.pgn
+
+from chess_analyzer.analysis.classify import build_report, evaluate_move
+from chess_analyzer.models import Game, GameReport, MoveCategory, PositionAnalysis
+
+QUICK_DEPTH = 12
+QUICK_THREADS = 1
+DEEP_DEPTH = 20
+MULTIPV = 3
+
+# (positions analysées, nombre total de positions)
+ProgressCallback = Callable[[int, int], None]
+StopCallback = Callable[[], bool]
+
+
+class PositionAnalyser(Protocol):
+    """Ce dont l'analyseur a besoin d'un moteur (`StockfishEngine` en pratique)."""
+
+    @property
+    def name(self) -> str: ...
+
+    def analyse(
+        self,
+        fen: str,
+        depth: int | None = None,
+        time_s: float | None = None,
+        multipv: int = MULTIPV,
+    ) -> PositionAnalysis: ...
+
+
+class AnalysisCancelled(Exception):
+    """L'analyse a été interrompue à la demande de l'utilisateur."""
+
+
+def read_pgn(pgn: str) -> chess.pgn.Game:
+    """Lit le PGN d'une partie ; `ValueError` s'il est vide ou contient un coup illégal."""
+    game = chess.pgn.read_game(io.StringIO(pgn))
+    if game is None:
+        raise ValueError("PGN vide : aucune partie trouvée")
+    if game.errors:
+        raise ValueError(f"PGN illisible : {game.errors[0]}")
+    return game
+
+
+class GameAnalyzer:
+    """Analyse des parties avec un moteur, position par position."""
+
+    def __init__(self, engine: PositionAnalyser, multipv: int = MULTIPV) -> None:
+        self._engine = engine
+        self._multipv = multipv
+
+    def analyse_game(
+        self,
+        game: Game,
+        depth: int = QUICK_DEPTH,
+        *,
+        on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
+    ) -> GameReport:
+        """Analyse une partie stockée (voir `analyse_pgn`)."""
+        return self.analyse_pgn(game.pgn, depth, on_progress=on_progress, should_stop=should_stop)
+
+    def analyse_pgn(
+        self,
+        pgn: str,
+        depth: int = QUICK_DEPTH,
+        *,
+        on_progress: ProgressCallback | None = None,
+        should_stop: StopCallback | None = None,
+    ) -> GameReport:
+        """Analyse tous les coups du PGN à la profondeur `depth`.
+
+        `on_progress(fait, total)` est appelé après chaque position analysée. Si
+        `should_stop()` devient vrai, `AnalysisCancelled` est levée. Les variantes et
+        commentaires du PGN sont ignorés ; la position de départ (`FEN`, Chess960)
+        est respectée.
+        """
+        parsed = read_pgn(pgn)
+        board = parsed.board()
+        moves = list(parsed.mainline_moves())
+
+        boards = [board.copy(stack=False)]
+        for move in moves:
+            board.push(move)
+            boards.append(board.copy(stack=False))
+
+        analyses: list[PositionAnalysis] = []
+        for done, position in enumerate(boards, 1):
+            if should_stop and should_stop():
+                raise AnalysisCancelled("Analyse interrompue")
+            analyses.append(
+                self._engine.analyse(position.fen(), depth=depth, multipv=self._multipv)
+            )
+            if on_progress:
+                on_progress(done, len(boards))
+
+        evals = [
+            evaluate_move(boards[i], move, analyses[i], analyses[i + 1])
+            for i, move in enumerate(moves)
+        ]
+        return build_report(evals, self._engine.name, depth)
+
+
+# --- CLI --------------------------------------------------------------------------------
+
+
+def format_report(report: GameReport, headers: dict[str, str] | None = None) -> str:
+    """Rapport lisible dans le terminal : coups, puis bilan de chaque camp."""
+    headers = headers or {}
+    out: list[str] = []
+    if headers:
+        out.append(
+            f"{headers.get('White', '?')} - {headers.get('Black', '?')}  "
+            f"{headers.get('Result', '*')}  ({headers.get('Date', '?')})"
+        )
+    out.append(f"Analyse : {report.engine_name}, profondeur {report.depth}")
+    out.append("")
+
+    for m in report.moves:
+        number = f"{m.move_number}." if m.is_white else f"{m.move_number}..."
+        after = m.eval_after.to_text() if m.eval_after else "fin"
+        line = f"{number:>6} {m.san + m.category.symbol:<10} {after:>7}  {m.category.label}"
+        if m.category in (MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER):
+            best = chess.Board(m.fen_before).san(chess.Move.from_uci(m.best_move))
+            line += f" (meilleur : {best})"
+        out.append(line)
+
+    out.append("")
+    for name, side in (("Blancs", report.white), ("Noirs", report.black)):
+        accuracy = f"{side.accuracy:.1f} %" if side.accuracy is not None else "—"
+        acpl = str(side.acpl) if side.acpl is not None else "—"
+        counts = ", ".join(f"{c.label} {side.count(c)}" for c in MoveCategory if side.count(c))
+        out.append(f"{name} : précision {accuracy}, perte moyenne {acpl} cp")
+        out.append(f"  {counts}")
+    return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Point d'entrée CLI : analyse une partie et affiche le rapport."""
+    # Imports ici : ces modules ne servent qu'au CLI.
+    from chess_analyzer.analysis.engine import EngineError, open_engine
+    from chess_analyzer.models import Site
+    from chess_analyzer.storage.database import DatabaseError, GameDatabase, default_db_path
+
+    parser = argparse.ArgumentParser(description="Analyse une partie avec Stockfish.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--pgn", type=Path, help="fichier PGN (première partie)")
+    source.add_argument("--last", metavar="PSEUDO", help="dernière partie du joueur en base")
+    source.add_argument("--id", metavar="ID", help="identifiant de la partie en base")
+    parser.add_argument("--site", type=Site, choices=list(Site), help="site (avec --last/--id)")
+    parser.add_argument("--db", type=Path, default=default_db_path(), help="fichier SQLite")
+    parser.add_argument(
+        "--depth", type=int, default=QUICK_DEPTH, help=f"profondeur ({QUICK_DEPTH})"
+    )
+    args = parser.parse_args(argv)
+
+    try:
+        if args.pgn:
+            pgn = args.pgn.read_text(encoding="utf-8")
+        else:
+            with GameDatabase(args.db) as db:
+                if args.last:
+                    metas = db.list_games(args.last, args.site, limit=1)
+                    game = db.get_game(metas[0].site, metas[0].game_id) if metas else None
+                else:
+                    sites = [args.site] if args.site else list(Site)
+                    game = next(
+                        (g for s in sites if (g := db.get_game(s, args.id)) is not None), None
+                    )
+            if game is None:
+                print("Erreur : partie introuvable dans la base", file=sys.stderr)
+                return 1
+            pgn = game.pgn
+        headers = dict(read_pgn(pgn).headers)
+    except (OSError, ValueError, DatabaseError) as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 1
+
+    def show_progress(done: int, total: int) -> None:
+        print(f"\r  analyse : {done}/{total} positions", end="", file=sys.stderr, flush=True)
+
+    try:
+        with open_engine(threads=QUICK_THREADS) as engine:
+            report = GameAnalyzer(engine).analyse_pgn(pgn, args.depth, on_progress=show_progress)
+    except (EngineError, ValueError) as exc:
+        print(f"\nErreur : {exc}", file=sys.stderr)
+        return 1
+    print(file=sys.stderr)
+    print(format_report(report, headers))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

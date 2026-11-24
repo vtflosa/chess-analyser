@@ -1,0 +1,208 @@
+"""Tests de l'analyse d'une partie complète.
+
+Un faux moteur scripté (`ScriptedEngine`) remplace Stockfish : il renvoie, pour chaque
+position, le score et le meilleur coup prévus par le test. Les tests marqués `engine`
+utilisent le vrai Stockfish.
+"""
+
+from collections.abc import Iterator
+from pathlib import Path
+
+import chess
+import pytest
+from conftest import GameFactory
+
+from chess_analyzer.analysis.engine import StockfishEngine, find_stockfish
+from chess_analyzer.analysis.game_analyzer import (
+    AnalysisCancelled,
+    GameAnalyzer,
+    format_report,
+    main,
+    read_pgn,
+)
+from chess_analyzer.models import EngineLine, MoveCategory, PositionAnalysis, Score
+
+SCHOLAR = '[White "Blanc"]\n[Black "Noir"]\n[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
+FIXTURE = Path(__file__).parent / "fixtures" / "lichess" / "games.ndjson"
+
+
+class ScriptedEngine:
+    """Faux moteur : score et meilleur coup fixés par position (FEN), sinon 0 et 1er coup légal."""
+
+    name = "Moteur scripté"
+
+    def __init__(self, script: dict[str, tuple[Score, str]] | None = None) -> None:
+        self.script = script or {}
+        self.calls: list[tuple[str, int | None, int]] = []
+
+    def analyse(
+        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 3
+    ) -> PositionAnalysis:
+        self.calls.append((fen, depth, multipv))
+        board = chess.Board(fen)
+        if board.is_game_over():
+            return PositionAnalysis(fen, 0, self.name, ())
+        score, best = self.script.get(fen, (Score(cp=0), next(iter(board.legal_moves)).uci()))
+        line = EngineLine(rank=1, score=score, pv=(best,), depth=depth or 0)
+        return PositionAnalysis(fen, depth or 0, self.name, (line,))
+
+
+def scholar_script(blunder: bool = True) -> dict[str, tuple[Score, str]]:
+    """Script réaliste du coup du berger : les coups joués sont les meilleurs, sauf 3... Nf6."""
+    game = read_pgn(SCHOLAR)
+    board = game.board()
+    script = {}
+    for move in game.mainline_moves():
+        script[board.fen()] = (Score(cp=30), move.uci())
+        board.push(move)
+    # Avant 3... Nf6 : la meilleure défense est 3... g6 ; après Nf6, mat en 1 pour les blancs.
+    before_nf6 = "r1bqkbnr/pppp1ppp/2n5/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR b KQkq - 3 3"
+    script[before_nf6] = (Score(cp=30), "g7g6")
+    after_nf6 = "r1bqkb1r/pppp1ppp/2n2n2/4p2Q/2B1P3/8/PPPP1PPP/RNB1K1NR w KQkq - 4 4"
+    script[after_nf6] = (Score(mate=1), "h5f7")
+    return script
+
+
+def test_scholars_mate_report() -> None:
+    """Coup du berger : 7 coups, 3... Nf6 est une gaffe, Qxf7# termine la partie."""
+    engine = ScriptedEngine(scholar_script())
+    report = GameAnalyzer(engine).analyse_pgn(SCHOLAR, depth=10)
+
+    assert [m.san for m in report.moves] == ["e4", "e5", "Bc4", "Nc6", "Qh5", "Nf6", "Qxf7#"]
+    assert [m.ply for m in report.moves] == list(range(1, 8))
+    nf6, mate = report.moves[5], report.moves[6]
+    assert nf6.category is MoveCategory.BLUNDER
+    assert nf6.best_move == "g7g6"
+    assert mate.eval_after is None and mate.win_after == 100
+    assert report.black.count(MoveCategory.BLUNDER) == 1
+    assert report.white.count(MoveCategory.BLUNDER) == 0
+    assert report.white.accuracy is not None and report.black.accuracy is not None
+    assert report.white.accuracy > report.black.accuracy
+    assert (report.engine_name, report.depth) == ("Moteur scripté", 10)
+
+
+def test_each_position_is_analysed_once() -> None:
+    """n demi-coups → n + 1 analyses, à la profondeur demandée, MultiPV 3."""
+    engine = ScriptedEngine(scholar_script())
+    GameAnalyzer(engine).analyse_pgn(SCHOLAR, depth=7)
+    assert len(engine.calls) == 8
+    assert len({fen for fen, _, _ in engine.calls}) == 8
+    assert {(depth, multipv) for _, depth, multipv in engine.calls} == {(7, 3)}
+
+
+def test_consecutive_evals_are_consistent() -> None:
+    """L'éval après un coup est l'éval avant le coup suivant (même analyse)."""
+    report = GameAnalyzer(ScriptedEngine(scholar_script())).analyse_pgn(SCHOLAR)
+    for prev, nxt in zip(report.moves, report.moves[1:], strict=False):
+        assert prev.eval_after == nxt.eval_before
+
+
+def test_progress_and_cancel() -> None:
+    """La progression est signalée par position ; l'arrêt lève `AnalysisCancelled`."""
+    progress: list[tuple[int, int]] = []
+    GameAnalyzer(ScriptedEngine()).analyse_pgn(
+        SCHOLAR, on_progress=lambda d, t: progress.append((d, t))
+    )
+    assert progress == [(i, 8) for i in range(1, 9)]
+
+    engine = ScriptedEngine()
+    with pytest.raises(AnalysisCancelled):
+        GameAnalyzer(engine).analyse_pgn(SCHOLAR, should_stop=lambda: len(engine.calls) >= 3)
+    assert len(engine.calls) == 3
+
+
+def test_analyse_game_uses_stored_pgn(make_game: GameFactory) -> None:
+    """`analyse_game` analyse le PGN d'une partie stockée."""
+    report = GameAnalyzer(ScriptedEngine()).analyse_game(make_game(pgn=SCHOLAR))
+    assert len(report.moves) == 7
+
+
+def test_custom_start_position() -> None:
+    """Une partie depuis une position (balises SetUp/FEN) part de cette position."""
+    fen = "7k/8/5K2/8/8/8/8/6Q1 w - - 0 1"
+    pgn = f'[SetUp "1"]\n[FEN "{fen}"]\n[Result "1-0"]\n\n1. Qg7# 1-0\n'
+    engine = ScriptedEngine({fen: (Score(mate=1), "g1g7")})
+    report = GameAnalyzer(engine).analyse_pgn(pgn)
+    assert report.moves[0].fen_before == fen
+    assert report.moves[0].category is MoveCategory.BEST
+
+
+def test_game_without_moves() -> None:
+    """Une partie sans coup donne un rapport vide (une seule position analysée)."""
+    engine = ScriptedEngine()
+    report = GameAnalyzer(engine).analyse_pgn('[Result "*"]\n\n*\n')
+    assert report.moves == ()
+    assert report.white.accuracy is None
+    assert len(engine.calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("pgn", "message"),
+    [("", "vide"), ('[Result "*"]\n\n1. e4 e4 *\n', "illisible")],
+)
+def test_invalid_pgn(pgn: str, message: str) -> None:
+    """PGN vide ou coup illégal : `ValueError` explicite."""
+    with pytest.raises(ValueError, match=message):
+        GameAnalyzer(ScriptedEngine()).analyse_pgn(pgn)
+
+
+def test_lichess_pgn_with_comments_and_clocks() -> None:
+    """Un vrai PGN Lichess (pendules, évaluations en commentaires) est lu sans erreur."""
+    import json
+
+    data = json.loads(FIXTURE.read_text(encoding="utf-8").splitlines()[1])  # aiDraw01
+    report = GameAnalyzer(ScriptedEngine()).analyse_pgn(data["pgn"])
+    assert [m.san for m in report.moves] == ["e4", "e5", "Nf3"]
+
+
+def test_format_report() -> None:
+    """Le rapport texte contient les joueurs, les coups annotés et le bilan."""
+    report = GameAnalyzer(ScriptedEngine(scholar_script())).analyse_pgn(SCHOLAR)
+    text = format_report(report, dict(read_pgn(SCHOLAR).headers))
+    assert text.splitlines()[0].startswith("Blanc - Noir  1-0")
+    assert "3... Nf6??" in text
+    assert "Gaffe (meilleur : g6)" in text
+    assert "Noirs : précision" in text
+
+
+# --- Vrai Stockfish ---------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def stockfish() -> Iterator[StockfishEngine]:
+    """Vrai Stockfish à 1 thread, partagé par les tests du module."""
+    path = find_stockfish()
+    if path is None:
+        pytest.skip("Stockfish introuvable")
+    with StockfishEngine(path, threads=1, hash_mb=32) as engine:
+        yield engine
+
+
+@pytest.mark.engine
+def test_scholars_mate_with_stockfish(stockfish: StockfishEngine) -> None:
+    """Avec Stockfish : 3... Nf6 est une gaffe et 4. Qxf7# le meilleur coup."""
+    report = GameAnalyzer(stockfish).analyse_pgn(SCHOLAR, depth=10)
+    assert report.moves[5].category is MoveCategory.BLUNDER
+    assert report.moves[6].category is MoveCategory.BEST
+    assert report.engine_name.startswith("Stockfish")
+
+
+@pytest.mark.engine
+def test_cli_with_pgn_file(
+    stockfish: StockfishEngine,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Le CLI analyse un fichier PGN et affiche le rapport."""
+    pgn = tmp_path / "berger.pgn"
+    pgn.write_text(SCHOLAR, encoding="utf-8")
+    assert main(["--pgn", str(pgn), "--depth", "8"]) == 0
+    out = capsys.readouterr().out
+    assert "Nf6??" in out
+    assert "Blancs : précision" in out
+
+
+def test_cli_game_not_found(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Partie absente de la base : code 1 et message."""
+    assert main(["--db", str(tmp_path / "vide.sqlite"), "--last", "personne"]) == 1
+    assert "introuvable" in capsys.readouterr().err

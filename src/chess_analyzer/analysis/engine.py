@@ -37,7 +37,11 @@ DEFAULT_HASH_MB = 256
 
 
 def default_threads() -> int:
-    """Nombre de threads par défaut : tous les cœurs sauf un, pour garder l'UI fluide."""
+    """Nombre de threads par défaut : tous les cœurs sauf un, pour garder l'UI fluide.
+
+    Utile pour analyser une position limitée en temps. À profondeur fixe, plus de
+    threads ralentit au contraire (voir `game_analyzer.QUICK_THREADS`).
+    """
     return max(1, (os.cpu_count() or 2) - 1)
 
 
