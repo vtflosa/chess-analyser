@@ -17,11 +17,12 @@ from chess_analyzer.config.secrets import (
 from chess_analyzer.config.settings import (
     DEFAULT_COACH_MODELS,
     Settings,
+    SpeechSettings,
     default_settings_path,
     load_settings,
     save_settings,
 )
-from chess_analyzer.models import CoachModel, CoachStyle
+from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 # --- Paramètres ---------------------------------------------------------------------------
 
@@ -67,6 +68,41 @@ def test_default_path_follows_xdg(monkeypatch: pytest.MonkeyPatch, tmp_path: Pat
 
 def test_style_labels() -> None:
     assert all(style.label for style in CoachStyle)
+    assert all(engine.label for engine in SpeechEngine)
+
+
+def test_speech_defaults(tmp_path: Path) -> None:
+    """Par défaut : Piper, voix siwis, lecture automatique."""
+    speech = load_settings(tmp_path / "absent.toml").speech
+    assert speech == SpeechSettings()
+    assert speech.engine is SpeechEngine.PIPER
+    assert speech.piper_voice == "fr_FR-siwis-medium"
+    assert speech.autoplay is True
+
+
+def test_speech_round_trip(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    settings = Settings().with_speech(
+        engine=SpeechEngine.EDGE, edge_voice="fr-FR-HenriNeural", autoplay=False
+    )
+    save_settings(settings, path)
+    assert load_settings(path) == settings
+    text = path.read_text(encoding="utf-8")
+    assert "[speech]" in text and 'engine = "edge"' in text and "autoplay = false" in text
+
+
+def test_speech_invalid_values(tmp_path: Path) -> None:
+    """Moteur inconnu, voix vide, autoplay non booléen : valeurs par défaut."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[speech]\nengine = "robot"\npiper_voice = "  "\nautoplay = "oui"\n'
+        'edge_voice = "fr-FR-HenriNeural"\n',
+        encoding="utf-8",
+    )
+    speech = load_settings(path).speech
+    assert speech == SpeechSettings(edge_voice="fr-FR-HenriNeural")
+    path.write_text('speech = "pas une table"\n', encoding="utf-8")
+    assert load_settings(path).speech == SpeechSettings()
 
 
 # --- Clés API ------------------------------------------------------------------------------

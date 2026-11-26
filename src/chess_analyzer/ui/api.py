@@ -9,6 +9,7 @@ Cette couche ne fait que convertir : la logique est dans `storage/`, `sources/` 
 messages sont en français.
 """
 
+import base64
 import os
 import threading
 from collections import OrderedDict
@@ -20,9 +21,18 @@ from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.coach.llm_client import Coach
 from chess_analyzer.coach.prompt import build_request
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
-from chess_analyzer.config.settings import load_settings, save_settings
-from chess_analyzer.models import CoachStyle, GameAnalysis, GameMeta, Site, SyncReport
+from chess_analyzer.config.settings import Settings, load_settings, save_settings
+from chess_analyzer.models import (
+    CoachStyle,
+    GameAnalysis,
+    GameMeta,
+    Site,
+    SpeechEngine,
+    SyncReport,
+)
 from chess_analyzer.sources.base import GameSource
+from chess_analyzer.speech.tts import EDGE_VOICES, Speaker, edge_available
+from chess_analyzer.speech.voices import PIPER_VOICES, installed_voice
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
@@ -37,6 +47,9 @@ from chess_analyzer.ui.serialize import (
 Publish = Callable[[str, Any], None]
 # Nombre d'analyses gardées en mémoire pour les commentaires (parties ouvertes récemment).
 KEPT_ANALYSES = 5
+# Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
+KEPT_AUDIO = 20
+EDGE_INSTALL_HINT = 'pip install -e ".[tts-online]"'
 SourcesFactory = Callable[[], Sequence[GameSource]]
 
 
@@ -67,6 +80,7 @@ class Api:
         coach: Coach | None = None,
         keys: KeyStore | None = None,
         settings_path: Path | None = None,
+        speaker: Speaker | None = None,
     ) -> None:
         self._db_path = db_path
         self._analysis = analysis
@@ -79,6 +93,10 @@ class Api:
             OrderedDict()
         )
         self._comments: dict[tuple[Site, str, int, CoachStyle], dict[str, Any]] = {}
+        self._speaker = speaker
+        self._speech_lock = threading.Lock()  # une synthèse à la fois
+        # (texte, moteur, voix) -> réponse de `speak`
+        self._audio: OrderedDict[tuple[str, SpeechEngine, str], dict[str, Any]] = OrderedDict()
         self._sources_factory = sources_factory
         self._publish = publish or (lambda key, value: None)
         self._sync_lock = threading.Lock()
@@ -151,6 +169,10 @@ class Api:
             self._analyses.move_to_end((parsed_site, game_id))
             while len(self._analyses) > KEPT_ANALYSES:
                 self._analyses.popitem(last=False)
+            # Nouvelle analyse : les commentaires précédents peuvent la contredire (le
+            # pool de moteurs n'est pas déterministe sur les coups limites).
+            for comment_key in [k for k in self._comments if k[:2] == (parsed_site, game_id)]:
+                del self._comments[comment_key]
         return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960)
 
     # --- Coach ---------------------------------------------------------------------------
@@ -182,6 +204,66 @@ class Api:
             self._comments[(*key, ply, style)] = result
         return result
 
+    # --- Lecture à voix haute --------------------------------------------------------------
+
+    def speak(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+        """Audio du commentaire déjà obtenu pour ce demi-coup : `{audio, engine, voice, note}`.
+
+        `audio` est un data URI (`data:audio/wav;base64,…`) lu par un `<audio>` en JS. Le
+        texte vient du cache des commentaires (le JS n'envoie pas de texte). Pendant le
+        téléchargement d'une voix, la progression est publiée dans `speech`.
+        """
+        if self._speaker is None:
+            raise RuntimeError("Lecture à voix haute indisponible")
+        settings = load_settings(self._settings_path)
+        with self._cache_lock:
+            comment = self._comments.get(
+                (_parse_site(site), game_id, int(ply), settings.coach_style)
+            )
+        if comment is None:
+            raise LookupError("Aucun commentaire à lire pour ce coup.")
+        speech = settings.speech
+        voice = speech.edge_voice if speech.engine is SpeechEngine.EDGE else speech.piper_voice
+        key = (comment["text"], speech.engine, voice)
+        with self._speech_lock:
+            cached = self._audio.get(key)
+            if cached:
+                self._audio.move_to_end(key)
+                return cached
+            self._speaker.update(speech)
+            self._speaker.on_download = self._download_progress(speech.piper_voice)
+            try:
+                audio = self._speaker.speak(comment["text"])
+            finally:
+                self._publish("speech", {"status": "idle"})
+            encoded = base64.b64encode(audio.data).decode("ascii")
+            result = {
+                "audio": f"data:{audio.mime_type};base64,{encoded}",
+                "engine": str(audio.engine),
+                "voice": audio.voice,
+                "note": audio.note,
+            }
+            if audio.note is None:  # un repli n'est pas gardé : on réessaiera le bon moteur
+                self._audio[key] = result
+                while len(self._audio) > KEPT_AUDIO:
+                    self._audio.popitem(last=False)
+        return result
+
+    def _download_progress(self, voice: str) -> Callable[[int, int | None], None]:
+        last = -1
+
+        def progress(received: int, total: int | None) -> None:
+            nonlocal last
+            percent = received * 100 // total if total else -1
+            if percent != last:  # au plus ≈ 100 publications par voix
+                last = percent
+                self._publish(
+                    "speech",
+                    {"status": "downloading", "voice": voice, "received": received, "total": total},
+                )
+
+        return progress
+
     # --- Paramètres ----------------------------------------------------------------------
 
     def get_settings(self) -> dict[str, Any]:
@@ -202,7 +284,64 @@ class Api:
                 }
                 for p in PROVIDERS
             ],
+            "speech": self._speech_settings(settings),
         }
+
+    @staticmethod
+    def _speech_settings(settings: Settings) -> dict[str, Any]:
+        speech = settings.speech
+        edge = edge_available()
+        return {
+            "engine": str(speech.engine),
+            "engines": [
+                {
+                    "value": str(e),
+                    "label": e.label,
+                    "available": e is SpeechEngine.PIPER or edge,
+                }
+                for e in SpeechEngine
+            ],
+            "edge_install_hint": EDGE_INSTALL_HINT,
+            "piper_voice": speech.piper_voice,
+            "piper_voices": [
+                {
+                    "name": v.name,
+                    "label": v.label,
+                    "installed": installed_voice(v.name) is not None,
+                    "size_mb": round(v.size / 1e6),
+                }
+                for v in PIPER_VOICES.values()
+            ],
+            "edge_voice": speech.edge_voice,
+            "edge_voices": [{"name": n, "label": label} for n, label in EDGE_VOICES.items()],
+            "autoplay": speech.autoplay,
+        }
+
+    def set_speech(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change la lecture à voix haute : `engine`, `piper_voice`, `edge_voice`, `autoplay`."""
+        allowed = {"engine", "piper_voice", "edge_voice", "autoplay"}
+        unknown = set(changes) - allowed
+        if unknown:
+            raise ValueError(f"Paramètre inconnu : {', '.join(sorted(unknown))}")
+        parsed: dict[str, Any] = {}
+        if "engine" in changes:
+            try:
+                parsed["engine"] = SpeechEngine(changes["engine"])
+            except ValueError as exc:
+                raise ValueError(f"Moteur inconnu : {changes['engine']}") from exc
+        if "piper_voice" in changes:
+            if changes["piper_voice"] not in PIPER_VOICES:
+                raise ValueError(f"Voix inconnue : {changes['piper_voice']}")
+            parsed["piper_voice"] = changes["piper_voice"]
+        if "edge_voice" in changes:
+            if changes["edge_voice"] not in EDGE_VOICES:
+                raise ValueError(f"Voix inconnue : {changes['edge_voice']}")
+            parsed["edge_voice"] = changes["edge_voice"]
+        if "autoplay" in changes:
+            parsed["autoplay"] = bool(changes["autoplay"])
+        settings = load_settings(self._settings_path).with_speech(**parsed)
+        save_settings(settings, self._settings_path)
+        return self.get_settings()
 
     def set_coach_style(self, style: str) -> dict[str, Any]:
         """Change le style du commentaire (enregistré dans le fichier de paramètres)."""

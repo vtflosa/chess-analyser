@@ -15,12 +15,15 @@ dependencies = [
     "httpx",
     "keyring",
     "litellm",
+    "piper-tts",
     "pywebview",
     "tomli-w",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "responses", "respx"]
+# Voix en ligne de Microsoft (option de lecture à voix haute, repli sur Piper).
+tts-online = ["edge-tts"]
 
 [project.scripts]
 chess-analyzer = "chess_analyzer.app:main"
@@ -36,7 +39,10 @@ chess_analyzer = ["ui/web/**/*"]
 testpaths = ["tests"]
 # Un avertissement (ex. DeprecationWarning) fait échouer le test.
 filterwarnings = ["error"]
-markers = ["engine: nécessite Stockfish (ignoré s'il est introuvable)"]
+markers = [
+  "engine: nécessite Stockfish (ignoré s'il est introuvable)",
+  "piper: synthèse Piper réelle (ignoré si la voix siwis n'est pas installée)",
+]
 
 [tool.ruff]
 line-length = 100

@@ -38,7 +38,7 @@ const game = createGameScreen({ status });
 
 const isGameShown = () => !$("game").hidden && !$("settings-dialog").open;
 
-createSettings({ status, onChange: () => game.settingsChanged() });
+createSettings({ status, onChange: (kind) => game.settingsChanged(kind) });
 
 async function openGame(meta) {
   $("home").hidden = true;
@@ -220,6 +220,7 @@ api.onState("background", (value) => {
 
 api.onState("summary", (value) => home.updateSummary(value.site, value.game_id, value.summary));
 api.onState("analysis", (value) => game.onProgress(value));
+api.onState("speech", (value) => game.onSpeech(value));
 
 $("bg-toggle").addEventListener("click", async () => {
   if (!state.background) return;

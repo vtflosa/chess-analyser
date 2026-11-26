@@ -1,4 +1,5 @@
-// Fenêtre Paramètres : style du commentaire et clés API (les clés ne reviennent jamais de Python).
+// Fenêtre Paramètres : style du commentaire, lecture à voix haute et clés API
+// (les clés ne reviennent jamais de Python).
 
 import * as api from "./api.js";
 import { escapeHtml } from "./format.js";
@@ -8,7 +9,32 @@ const $ = (id) => document.getElementById(id);
 export function createSettings({ status, onChange }) {
   const dialog = $("settings-dialog");
 
+  const option = (value, label, selected, disabled = false) =>
+    `<option value="${escapeHtml(value)}"${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${escapeHtml(label)}</option>`;
+
+  function renderSpeech(speech) {
+    $("autoplay-check").checked = speech.autoplay;
+    $("engine-select").innerHTML = speech.engines
+      .map((e) => option(e.value, e.available ? e.label : `${e.label} — non installé`, e.value === speech.engine, !e.available))
+      .join("");
+    const voices =
+      speech.engine === "edge"
+        ? speech.edge_voices.map((v) => option(v.name, v.label, v.name === speech.edge_voice))
+        : speech.piper_voices.map((v) =>
+            option(v.name, `${v.label} — ${v.installed ? "installée" : `${v.size_mb} Mo à télécharger`}`, v.name === speech.piper_voice),
+          );
+    $("voice-select").innerHTML = voices.join("");
+    const edge = speech.engines.find((e) => e.value === "edge");
+    $("speech-text").textContent =
+      speech.engine === "edge"
+        ? "edge-tts envoie le texte du commentaire (sans pseudo) à Microsoft. En cas d'échec, la voix locale Piper prend le relais."
+        : `Piper fonctionne hors ligne ; une voix est téléchargée une fois (vérifiée) à sa première lecture.${
+            edge?.available ? "" : ` Pour les voix en ligne : ${speech.edge_install_hint}`
+          }`;
+  }
+
   function render(settings) {
+    renderSpeech(settings.speech);
     $("style-select").innerHTML = settings.styles
       .map(
         (s) =>
@@ -50,10 +76,34 @@ export function createSettings({ status, onChange }) {
     try {
       render(await api.setCoachStyle(event.target.value));
       status("Style du commentaire enregistré.");
-      onChange();
+      onChange("coach");
     } catch (error) {
       status(error?.message ?? String(error), true);
     }
+  });
+
+  async function saveSpeech(changes, message) {
+    try {
+      render(await api.setSpeech(changes));
+      status(message);
+      onChange("speech");
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
+  }
+
+  $("autoplay-check").addEventListener("change", (event) => {
+    const on = event.target.checked;
+    saveSpeech({ autoplay: on }, on ? "Lecture automatique activée." : "Lecture automatique désactivée.");
+  });
+
+  $("engine-select").addEventListener("change", (event) => {
+    saveSpeech({ engine: event.target.value }, "Moteur de lecture enregistré.");
+  });
+
+  $("voice-select").addEventListener("change", (event) => {
+    const field = $("engine-select").value === "edge" ? "edge_voice" : "piper_voice";
+    saveSpeech({ [field]: event.target.value }, "Voix enregistrée.");
   });
 
   $("providers").addEventListener("click", async (event) => {
@@ -68,7 +118,7 @@ export function createSettings({ status, onChange }) {
       const result = await api.setApiKey(row.dataset.provider, key);
       status(result.configured ? "Clé enregistrée dans le trousseau." : "Clé effacée.");
       await refresh();
-      onChange();
+      onChange("coach");
     } catch (error) {
       status(error?.message ?? String(error), true);
     }

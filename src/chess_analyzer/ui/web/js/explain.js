@@ -1,9 +1,37 @@
-// Panneau d'explication du coup affiché (les faits du moteur ; le commentaire LLM viendra plus tard).
+// Panneau d'explication du coup affiché : faits du moteur, commentaire du coach et sa lecture.
 
 import { escapeHtml, materialName } from "./format.js";
 
+const megabytes = (n) => Math.round(n / 1e6);
+
+/**
+ * Commandes de lecture à voix haute.
+ * `speech` : { status: "loading" | "playing" | "ready" | "error", note, error } ou null ;
+ * `download` : { voice, received, total } pendant le téléchargement d'une voix, sinon null.
+ */
+function speechBlock(speech, download) {
+  const listen = (label) =>
+    `<button type="button" data-action="speak" title="Lire le commentaire à voix haute">🔊 ${label}</button>`;
+  const note = speech?.note ? `<div class="speech-note">${escapeHtml(speech.note)}</div>` : "";
+  if (!speech) return `<div class="speech">${listen("Écouter")}</div>`;
+  if (speech.status === "loading") {
+    const text = download?.total
+      ? `Téléchargement de la voix : ${megabytes(download.received)} / ${megabytes(download.total)} Mo…`
+      : "Préparation de la voix…";
+    return `<div class="speech"><span class="muted">${text}</span></div>`;
+  }
+  if (speech.status === "playing") {
+    return `<div class="speech"><button type="button" data-action="stop-speech" title="Arrêter la lecture">⏹ Stop</button>
+      <span class="muted small">lecture…</span></div>${note}`;
+  }
+  if (speech.status === "error") {
+    return `<div class="speech">${listen("Réessayer")}<span class="speech-error">${escapeHtml(speech.error)}</span></div>`;
+  }
+  return `<div class="speech">${listen("Réécouter")}</div>${note}`;
+}
+
 /** `comment` : { status: "loading" | "done" | "error", text, provider_label, duration_s } ou null. */
-function coachBlock(comment) {
+function coachBlock(comment, speech, download) {
   const button = `<button type="button" data-action="comment" title="Explication du coup par le coach (LLM)">💬 Commentaire</button>`;
   if (!comment) return button;
   if (comment.status === "loading") return `<div class="coach loading">Le coach réfléchit…</div>`;
@@ -12,10 +40,14 @@ function coachBlock(comment) {
   }
   const seconds = comment.duration_s.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
   return `<div class="coach">${escapeHtml(comment.text)}
-    <div class="source">${escapeHtml(comment.provider_label)} · ${seconds} s</div></div>`;
+    <div class="source">${escapeHtml(comment.provider_label)} · ${seconds} s</div>
+    ${speechBlock(speech, download)}</div>`;
 }
 
-export function renderExplanation(element, { ply, plies, analysis, analysing, comment = null }) {
+export function renderExplanation(
+  element,
+  { ply, plies, analysis, analysing, comment = null, speech = null, download = null },
+) {
   if (!analysis) {
     element.innerHTML = `<div class="line">${analysing ? "Analyse en cours…" : "Analyse indisponible."}</div>`;
     return;
@@ -54,6 +86,6 @@ export function renderExplanation(element, { ply, plies, analysis, analysing, co
       `<div class="note missed_opportunity">■ Occasion manquée : l'adversaire venait de faire ${fault}, ce coup ne l'a pas punie.</div>`,
     );
   }
-  parts.push(coachBlock(comment));
+  parts.push(coachBlock(comment, speech, download));
   element.innerHTML = parts.join("");
 }

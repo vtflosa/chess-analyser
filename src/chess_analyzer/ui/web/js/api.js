@@ -56,3 +56,5 @@ export const comment = (site, gameId, ply) => backend.comment(site, gameId, ply)
 export const getSettings = () => backend.get_settings();
 export const setCoachStyle = (style) => backend.set_coach_style(style);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
+export const speak = (site, gameId, ply) => backend.speak(site, gameId, ply);
+export const setSpeech = (changes) => backend.set_speech(changes);

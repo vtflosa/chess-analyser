@@ -13,6 +13,12 @@ Exemple :
       { provider = "mistral", model = "mistral/mistral-small-latest" },
     ]
 
+    [speech]
+    engine = "piper"                    # piper (local) | edge (en ligne, edge-tts)
+    piper_voice = "fr_FR-siwis-medium"
+    edge_voice = "fr-FR-DeniseNeural"
+    autoplay = true                     # lecture automatique du commentaire
+
 Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
 
 Test manuel :
@@ -28,7 +34,7 @@ from typing import Any
 
 import tomli_w
 
-from chess_analyzer.models import CoachModel, CoachStyle
+from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 # Chaîne par défaut (gratuite) : on passe au suivant sur 429, clé absente ou panne.
 DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
@@ -37,6 +43,23 @@ DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
     CoachModel("groq", "groq/openai/gpt-oss-120b"),
 )
 
+DEFAULT_PIPER_VOICE = "fr_FR-siwis-medium"
+DEFAULT_EDGE_VOICE = "fr-FR-DeniseNeural"
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechSettings:
+    """Lecture à voix haute : moteur, voix de chaque moteur, lecture automatique.
+
+    Les noms de voix ne sont pas vérifiés ici (voir `speech/`) : une voix inconnue donne
+    une erreur claire à la lecture, sans empêcher l'application de démarrer.
+    """
+
+    engine: SpeechEngine = SpeechEngine.PIPER
+    piper_voice: str = DEFAULT_PIPER_VOICE
+    edge_voice: str = DEFAULT_EDGE_VOICE
+    autoplay: bool = True
+
 
 @dataclass(frozen=True, slots=True)
 class Settings:
@@ -44,10 +67,15 @@ class Settings:
 
     coach_style: CoachStyle = CoachStyle.COACH
     coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
+    speech: SpeechSettings = field(default_factory=SpeechSettings)
 
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
         return replace(self, coach_style=style)
+
+    def with_speech(self, **changes: Any) -> "Settings":
+        """Copie avec des paramètres de lecture modifiés (`engine`, `piper_voice`…)."""
+        return replace(self, speech=replace(self.speech, **changes))
 
 
 def default_settings_path() -> Path:
@@ -67,6 +95,28 @@ def _parse_models(value: Any) -> tuple[CoachModel, ...]:
     return models or DEFAULT_COACH_MODELS
 
 
+def _parse_speech(value: Any) -> SpeechSettings:
+    if not isinstance(value, dict):
+        return SpeechSettings()
+    defaults = SpeechSettings()
+    try:
+        engine = SpeechEngine(value.get("engine", defaults.engine))
+    except ValueError:
+        engine = defaults.engine
+
+    def text(name: str, default: str) -> str:
+        item = value.get(name)
+        return item.strip() if isinstance(item, str) and item.strip() else default
+
+    autoplay = value.get("autoplay", defaults.autoplay)
+    return SpeechSettings(
+        engine=engine,
+        piper_voice=text("piper_voice", defaults.piper_voice),
+        edge_voice=text("edge_voice", defaults.edge_voice),
+        autoplay=autoplay if isinstance(autoplay, bool) else defaults.autoplay,
+    )
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """Lit les paramètres ; valeurs par défaut pour tout ce qui manque ou est invalide."""
     path = path or default_settings_path()
@@ -79,7 +129,11 @@ def load_settings(path: Path | None = None) -> Settings:
         style = CoachStyle(coach.get("style", CoachStyle.COACH))
     except ValueError:
         style = CoachStyle.COACH
-    return Settings(coach_style=style, coach_models=_parse_models(coach.get("models")))
+    return Settings(
+        coach_style=style,
+        coach_models=_parse_models(coach.get("models")),
+        speech=_parse_speech(data.get("speech")),
+    )
 
 
 def save_settings(settings: Settings, path: Path | None = None) -> Path:
@@ -90,7 +144,13 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
         "coach": {
             "style": str(settings.coach_style),
             "models": [{"provider": m.provider, "model": m.model} for m in settings.coach_models],
-        }
+        },
+        "speech": {
+            "engine": str(settings.speech.engine),
+            "piper_voice": settings.speech.piper_voice,
+            "edge_voice": settings.speech.edge_voice,
+            "autoplay": settings.speech.autoplay,
+        },
     }
     path.write_text(tomli_w.dumps(data), encoding="utf-8")
     return path
@@ -105,6 +165,10 @@ def main() -> int:
     print("Chaîne de modèles :")
     for m in settings.coach_models:
         print(f"  {m.provider:<8} {m.model}")
+    sp = settings.speech
+    voice = sp.piper_voice if sp.engine == SpeechEngine.PIPER else sp.edge_voice
+    autoplay = "automatique" if sp.autoplay else "au clic"
+    print(f"Lecture à voix haute : {sp.engine.label}, voix {voice}, {autoplay}")
     return 0
 
 

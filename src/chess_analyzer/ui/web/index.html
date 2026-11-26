@@ -34,7 +34,7 @@
         <span id="bg-text" class="muted"></span>
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
       </div>
-      <button id="settings-button" type="button" title="Style du commentaire, clés API">⚙ Paramètres</button>
+      <button id="settings-button" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
     <div class="home-body">
@@ -119,6 +119,17 @@
     <section>
       <h3>Style du commentaire</h3>
       <select id="style-select" aria-label="Style du commentaire"></select>
+    </section>
+    <section>
+      <h3>Lecture à voix haute</h3>
+      <label class="check-row"><input type="checkbox" id="autoplay-check"> Lire automatiquement le commentaire</label>
+      <div class="speech-grid">
+        <label for="engine-select">Moteur</label>
+        <select id="engine-select" aria-label="Moteur de synthèse vocale"></select>
+        <label for="voice-select">Voix</label>
+        <select id="voice-select" aria-label="Voix"></select>
+      </div>
+      <p class="muted small" id="speech-text"></p>
     </section>
     <section>
       <h3>Clés API du coach</h3>

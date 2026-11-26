@@ -15,7 +15,6 @@ Test manuel :
 """
 
 import argparse
-import hashlib
 import os
 import platform
 import shutil
@@ -24,13 +23,10 @@ import sys
 import tarfile
 import tempfile
 import zipfile
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-import httpx
-
-from chess_analyzer.sources.base import DEFAULT_USER_AGENT
+from chess_analyzer.downloads import DownloadError, ProgressCallback, check_sha256, download_file
 
 STOCKFISH_VERSION = "19"
 RELEASE_TAG = "sf_19"
@@ -79,11 +75,6 @@ ASSETS: dict[tuple[str, str], StockfishAsset] = {
         "stockfish-macos-universal",
     ),
 }
-
-# (octets reçus, taille totale ou None si inconnue)
-ProgressCallback = Callable[[int, int | None], None]
-
-_CHUNK = 1 << 16
 
 
 class InstallError(Exception):
@@ -141,8 +132,12 @@ def install_stockfish(force: bool = False, on_progress: ProgressCallback | None 
     with tempfile.TemporaryDirectory(dir=engines_dir(), prefix=".install-") as tmp:
         tmp_dir = Path(tmp)
         archive = tmp_dir / asset.archive
-        _download(DOWNLOAD_URL.format(tag=RELEASE_TAG, name=asset.archive), archive, on_progress)
-        _check_sha256(archive, asset.sha256)
+        url = DOWNLOAD_URL.format(tag=RELEASE_TAG, name=asset.archive)
+        try:
+            download_file(url, archive, on_progress, what="de Stockfish")
+            check_sha256(archive, asset.sha256)
+        except DownloadError as exc:
+            raise InstallError(str(exc)) from exc
 
         extracted = tmp_dir / "extrait"
         _extract(archive, extracted)
@@ -159,42 +154,6 @@ def install_stockfish(force: bool = False, on_progress: ProgressCallback | None 
     if not os.access(path, os.X_OK):  # pragma: no cover — garde-fou
         raise InstallError(f"Stockfish installé mais non exécutable : {path}")
     return path
-
-
-def _download(url: str, dest: Path, on_progress: ProgressCallback | None) -> None:
-    headers = {"User-Agent": DEFAULT_USER_AGENT}
-    try:
-        with httpx.stream(
-            "GET", url, headers=headers, follow_redirects=True, timeout=60.0
-        ) as response:
-            if response.is_error:
-                raise InstallError(f"Téléchargement impossible : HTTP {response.status_code}")
-            total = (
-                int(response.headers["Content-Length"])
-                if "Content-Length" in response.headers
-                else None
-            )
-            received = 0
-            with dest.open("wb") as f:
-                for chunk in response.iter_bytes(_CHUNK):
-                    f.write(chunk)
-                    received += len(chunk)
-                    if on_progress:
-                        on_progress(received, total)
-    except httpx.HTTPError as exc:
-        raise InstallError(f"Téléchargement de Stockfish impossible : {exc}") from exc
-
-
-def _check_sha256(path: Path, expected: str) -> None:
-    digest = hashlib.sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(_CHUNK), b""):
-            digest.update(chunk)
-    if digest.hexdigest() != expected:
-        raise InstallError(
-            "L'empreinte du fichier téléchargé ne correspond pas : fichier corrompu "
-            "ou modifié. Installation annulée."
-        )
 
 
 def _extract(archive: Path, dest: Path) -> None:

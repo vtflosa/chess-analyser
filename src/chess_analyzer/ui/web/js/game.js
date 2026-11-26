@@ -1,4 +1,4 @@
-// Écran de partie : échiquier, barre d'évaluation, graphique, coups et explication.
+// Écran de partie : échiquier, barre d'évaluation, graphique, coups, explication et lecture.
 
 import * as api from "./api.js";
 import { createBoard } from "./board.js";
@@ -35,18 +35,91 @@ export function createGameScreen({ status }) {
     orientation: "white",
     token: 0, // ignore les résultats d'une partie fermée entre-temps
     comments: new Map(), // demi-coup → { status, text, provider_label, duration_s }
+    speech: new Map(), // demi-coup → { status, audio, note, error }
+    playing: null, // demi-coup en cours de lecture
+    download: null, // { voice, received, total } pendant le téléchargement d'une voix
   };
 
-  // Bouton « Commentaire » du panneau d'explication (délégation : le panneau est redessiné).
-  $("explain").addEventListener("click", (event) => {
-    if (event.target.closest('[data-action="comment"]')) requestComment(state.ply);
+  // Un seul lecteur : une nouvelle lecture coupe la précédente.
+  const player = new Audio();
+  player.addEventListener("ended", () => setPlaying(null));
+  player.addEventListener("error", () => {
+    if (state.playing === null) return;
+    state.speech.set(state.playing, { status: "error", error: "Lecture audio impossible" });
+    setPlaying(null);
   });
+
+  // Boutons du panneau d'explication (délégation : le panneau est redessiné).
+  $("explain").addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (action === "comment") requestComment(state.ply);
+    else if (action === "speak") speak(state.ply);
+    else if (action === "stop-speech") stopSpeech();
+  });
+
+  function setPlaying(ply) {
+    const previous = state.playing;
+    if (previous !== null && state.speech.get(previous)?.status === "playing") {
+      state.speech.set(previous, { ...state.speech.get(previous), status: "ready" });
+    }
+    state.playing = ply;
+    if (ply !== null) state.speech.set(ply, { ...state.speech.get(ply), status: "playing" });
+    if (state.view && (previous === state.ply || ply === state.ply)) renderExplain();
+  }
+
+  function stopSpeech() {
+    player.pause();
+    setPlaying(null);
+  }
+
+  /** Lit le commentaire du demi-coup (audio demandé à Python une fois, puis gardé). */
+  async function speak(ply) {
+    const meta = state.view?.meta;
+    if (!meta || state.comments.get(ply)?.status !== "done") return;
+    stopSpeech();
+    const token = state.token;
+    let entry = state.speech.get(ply);
+    if (!entry?.audio) {
+      state.speech.set(ply, { status: "loading" });
+      if (state.ply === ply) renderExplain();
+      try {
+        const result = await api.speak(meta.site, meta.game_id, ply);
+        if (token !== state.token) return;
+        entry = { status: "ready", audio: result.audio, note: result.note };
+      } catch (error) {
+        if (token !== state.token) return;
+        state.speech.set(ply, { status: "error", error: error?.message ?? String(error) });
+        if (state.ply === ply) renderExplain();
+        return;
+      }
+      state.speech.set(ply, entry);
+    }
+    player.src = entry.audio;
+    setPlaying(ply);
+    try {
+      await player.play();
+    } catch (error) {
+      if (token !== state.token || state.playing !== ply) return;
+      state.speech.set(ply, { ...entry, status: "error", error: `Lecture audio impossible : ${error?.message ?? error}` });
+      setPlaying(null);
+    }
+  }
+
+  async function autoplayEnabled() {
+    try {
+      return (await api.getSettings()).speech?.autoplay ?? false;
+    } catch {
+      return false;
+    }
+  }
 
   async function requestComment(ply) {
     const meta = state.view?.meta;
     if (!meta || !state.analysis || ply === 0) return;
     const token = state.token;
+    stopSpeech();
     state.comments.set(ply, { status: "loading" });
+    state.speech.delete(ply);
     renderExplain();
     try {
       const result = await api.comment(meta.site, meta.game_id, ply);
@@ -57,6 +130,9 @@ export function createGameScreen({ status }) {
       state.comments.set(ply, { status: "error", text: error?.message ?? String(error) });
     }
     if (state.ply === ply) renderExplain();
+    if (state.comments.get(ply).status === "done" && (await autoplayEnabled()) && token === state.token) {
+      speak(ply);
+    }
   }
 
   function renderExplain() {
@@ -66,6 +142,8 @@ export function createGameScreen({ status }) {
       analysis: state.analysis,
       analysing: state.analysing,
       comment: state.comments.get(state.ply) ?? null,
+      speech: state.speech.get(state.ply) ?? null,
+      download: state.download,
     });
   }
 
@@ -159,9 +237,11 @@ export function createGameScreen({ status }) {
 
   return {
     async open(meta, accounts) {
+      stopSpeech();
       const token = ++state.token;
       state.analysis = null;
       state.comments.clear();
+      state.speech.clear();
       const view = await api.openGame(meta.site, meta.game_id, null);
       if (token !== state.token) return;
       state.view = view;
@@ -189,11 +269,23 @@ export function createGameScreen({ status }) {
       board.redraw();
     },
     close() {
+      stopSpeech();
       state.token += 1; // ignore l'analyse en cours
     },
-    /** Paramètres modifiés (style, clés) : les commentaires affichés ne sont plus à jour. */
-    settingsChanged() {
-      state.comments.clear();
+    /** Téléchargement d'une voix (publié par Python pendant `speak`). */
+    onSpeech(value) {
+      state.download = value?.status === "downloading" ? value : null;
+      const shown = state.speech.get(state.ply);
+      if (state.view && shown?.status === "loading") renderExplain();
+    },
+    /**
+     * Paramètres modifiés. `kind` = "coach" (style, clés) : les commentaires ne sont plus
+     * à jour ; "speech" (moteur, voix) : seul l'audio est à refaire.
+     */
+    settingsChanged(kind = "coach") {
+      stopSpeech();
+      state.speech.clear();
+      if (kind === "coach") state.comments.clear();
       if (state.view) renderExplain();
     },
     actions: {

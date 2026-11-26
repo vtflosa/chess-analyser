@@ -34,6 +34,7 @@ def main(argv: list[str] | None = None) -> int:
     from chess_analyzer.coach.llm_client import Coach
     from chess_analyzer.config.secrets import KeyringStore
     from chess_analyzer.config.settings import default_settings_path, load_settings
+    from chess_analyzer.speech.tts import Speaker
     from chess_analyzer.ui.analysis_service import AnalysisService
     from chess_analyzer.ui.api import Api
 
@@ -50,7 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     # litellm (≈ 5 s d'import) n'est chargé qu'au premier commentaire.
     keys = KeyringStore()
     settings_path = default_settings_path()
-    coach = Coach(load_settings(settings_path).coach_models, keys)
+    settings = load_settings(settings_path)
+    coach = Coach(settings.coach_models, keys)
+    # Synthèse vocale : Piper (voix téléchargée au premier usage) ou edge-tts ; les
+    # paramètres sont relus à chaque lecture par l'API.
+    speaker = Speaker(settings.speech)
     api = Api(
         args.db,
         publish=publish,
@@ -58,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         coach=coach,
         keys=keys,
         settings_path=settings_path,
+        speaker=speaker,
     )
     windows.append(
         webview.create_window(

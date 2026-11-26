@@ -1,5 +1,6 @@
 """Tests de l'API appelée depuis le JavaScript (sans fenêtre)."""
 
+import base64
 import json
 import threading
 from collections.abc import Iterator
@@ -11,8 +12,11 @@ import pytest
 from conftest import FakeEngine, GameFactory
 
 from chess_analyzer.config.secrets import MemoryKeyStore
-from chess_analyzer.models import CoachStyle, Game, Site
+from chess_analyzer.config.settings import SpeechSettings
+from chess_analyzer.downloads import ProgressCallback
+from chess_analyzer.models import CoachStyle, Game, Site, SpeechAudio, SpeechEngine
 from chess_analyzer.sources import InMemorySource
+from chess_analyzer.speech.tts import Speaker, SpeechError, Synthesizer
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.api import Api
@@ -218,6 +222,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "get_settings",
         "set_coach_style",
         "set_api_key",
+        "speak",
+        "set_speech",
     }
 
 
@@ -288,13 +294,49 @@ class FakeCoach:
         return CoachResponse(f"Commentaire de {request.san}.", "gemini", "gemini/test", 0.5)
 
 
+class FakeSynth:
+    """Faux synthétiseur : simule un téléchargement de voix, puis renvoie le texte encodé."""
+
+    def __init__(
+        self, engine: SpeechEngine, voice: str, on_download: ProgressCallback | None
+    ) -> None:
+        self.engine, self.voice, self.on_download = engine, voice, on_download
+        self.texts: list[str] = []
+
+    def synthesize(self, text: str) -> SpeechAudio:
+        if self.engine is SpeechEngine.EDGE:
+            raise SpeechError("edge-tts : pas de réseau")
+        if self.on_download and not self.texts:
+            self.on_download(50, 100)
+            self.on_download(100, 100)
+        self.texts.append(text)
+        return SpeechAudio(text.encode(), "audio/wav", self.engine, self.voice)
+
+
+@pytest.fixture
+def synths() -> list[FakeSynth]:
+    return []
+
+
 @pytest.fixture
 def coach_api(
-    db_path: Path, remote_games: list[Game], publish: Recorder, tmp_path: Path
+    db_path: Path,
+    remote_games: list[Game],
+    publish: Recorder,
+    tmp_path: Path,
+    synths: list[FakeSynth],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[Api, FakeCoach, MemoryKeyStore]]:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))  # aucune voix installée
     service = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=6)
     service.set_paused(True)
     coach, keys = FakeCoach(), MemoryKeyStore({"gemini": "cle-secrete-de-test"})
+
+    def factory(
+        engine: SpeechEngine, voice: str, on_download: ProgressCallback | None
+    ) -> Synthesizer:
+        synths.append(FakeSynth(engine, voice, on_download))
+        return synths[-1]
 
     def sources() -> list[InMemorySource]:
         return [InMemorySource(Site.LICHESS, remote_games, known_users=["Pionnier"])]
@@ -307,6 +349,7 @@ def coach_api(
         coach=coach,  # type: ignore[arg-type]
         keys=keys,
         settings_path=tmp_path / "config.toml",
+        speaker=Speaker(SpeechSettings(), factory),
     )
     api.sync([ACCOUNTS[0]])
     yield api, coach, keys
@@ -332,6 +375,16 @@ def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, Memory
     api.set_coach_style("short")
     api.comment("lichess", "l1", 3)
     assert coach.requests[-1].style is CoachStyle.SHORT  # autre style : nouvel appel
+
+
+def test_reanalysis_drops_comments(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Une nouvelle analyse de la partie invalide ses commentaires (ils pourraient la contredire)."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    assert len(coach.requests) == 2
 
 
 def test_comment_requires_analysis(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
@@ -371,3 +424,86 @@ def test_set_coach_style_is_saved(
     assert 'style = "detailed"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="Style inconnu"):
         api.set_coach_style("bavard")
+
+
+# --- Lecture à voix haute -----------------------------------------------------------------
+
+
+def test_speak_returns_data_uri_and_caches(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], synths: list[FakeSynth], publish: Recorder
+) -> None:
+    """Le texte lu est celui du commentaire en cache ; l'audio est un data URI, gardé."""
+    api, _, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    result = api.speak("lichess", "l1", 3)
+    encoded = base64.b64encode(b"Commentaire de fou c4.").decode()
+    assert result == {
+        "audio": f"data:audio/wav;base64,{encoded}",
+        "engine": "piper",
+        "voice": "fr_FR-siwis-medium",
+        "note": None,
+    }
+    speech_events = [v for k, v in publish.events if k == "speech"]
+    assert speech_events[0] == {
+        "status": "downloading",
+        "voice": "fr_FR-siwis-medium",
+        "received": 50,
+        "total": 100,
+    }
+    assert speech_events[-1] == {"status": "idle"}
+    api.speak("lichess", "l1", 3)
+    assert synths[0].texts == ["Commentaire de fou c4."]  # cache
+
+
+def test_speak_requires_comment(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    api, _, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    with pytest.raises(LookupError, match="Aucun commentaire"):
+        api.speak("lichess", "l1", 3)
+
+
+def test_speak_fallback_is_not_cached(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], synths: list[FakeSynth]
+) -> None:
+    """edge-tts en échec : Piper avec une note, et on réessaiera edge-tts la fois suivante."""
+    api, _, _ = coach_api
+    api.set_speech({"engine": "edge"})
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    result = api.speak("lichess", "l1", 3)
+    assert result["engine"] == "piper"
+    assert "pas de réseau" in result["note"]
+    api.speak("lichess", "l1", 3)
+    piper = next(s for s in synths if s.engine is SpeechEngine.PIPER)
+    assert len(piper.texts) == 2
+
+
+def test_speech_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path) -> None:
+    api, _, _ = coach_api
+    speech = api.get_settings()["speech"]
+    assert speech["engine"] == "piper"
+    assert speech["autoplay"] is True
+    assert [v["name"] for v in speech["piper_voices"]] == ["fr_FR-siwis-medium", "fr_FR-tom-medium"]
+    assert speech["piper_voices"][0]["installed"] is False
+    assert speech["piper_voices"][0]["size_mb"] == 63
+    assert {e["value"] for e in speech["engines"]} == {"piper", "edge"}
+    assert "tts-online" in speech["edge_install_hint"]
+
+    speech = api.set_speech({"piper_voice": "fr_FR-tom-medium", "autoplay": False})["speech"]
+    assert (speech["piper_voice"], speech["autoplay"]) == ("fr_FR-tom-medium", False)
+    text = (tmp_path / "config.toml").read_text(encoding="utf-8")
+    assert 'piper_voice = "fr_FR-tom-medium"' in text and "autoplay = false" in text
+    for bad, match in [
+        ({"engine": "robot"}, "Moteur inconnu"),
+        ({"piper_voice": "fr_FR-x-low"}, "Voix inconnue"),
+        ({"edge_voice": "en-US-X"}, "Voix inconnue"),
+        ({"volume": 3}, "Paramètre inconnu"),
+    ]:
+        with pytest.raises(ValueError, match=match):
+            api.set_speech(bad)
+
+
+def test_speak_without_speaker(api: Api) -> None:
+    with pytest.raises(RuntimeError, match="indisponible"):
+        api.speak("lichess", "l1", 1)

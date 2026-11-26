@@ -1,0 +1,232 @@
+"""Synthèse vocale du commentaire : Piper (local, par défaut) et edge-tts (en ligne, option).
+
+`Speaker.speak(text)` choisit le moteur selon les paramètres (`SpeechSettings`) et renvoie
+un `SpeechAudio` en mémoire (WAV pour Piper, MP3 pour edge-tts) ; l'interface le lit avec
+un élément `<audio>`. Si edge-tts échoue (réseau, paquet absent), on se rabat sur Piper
+avec une `note` qui l'explique. Le texte passe d'abord par `speakable` (notation → oral).
+
+- Piper : la voix est téléchargée au premier usage (`speech/voices.py`, empreinte
+  vérifiée), puis chargée une seule fois (≈ 0,5 s) et gardée en mémoire. Synthèse
+  ≈ 0,8 s pour 15 s de parole (i7-6700, voix siwis).
+- edge-tts : voix neuronales de Microsoft, gratuites, sans clé ; le texte du commentaire
+  (sans pseudo) est envoyé à Microsoft. Paquet optionnel : `pip install -e ".[tts-online]"`.
+
+Test manuel :
+
+    python -m chess_analyzer.speech.tts "Cinq Qc3 est une gaffe." [--engine edge] [--out f.wav]
+"""
+
+import argparse
+import importlib.util
+import io
+import sys
+import tempfile
+import threading
+import wave
+from collections.abc import Callable
+from dataclasses import replace
+from pathlib import Path
+from typing import Any, Protocol
+
+from chess_analyzer.config.settings import SpeechSettings
+from chess_analyzer.downloads import ProgressCallback
+from chess_analyzer.models import SpeechAudio, SpeechEngine
+from chess_analyzer.speech.text import speakable
+from chess_analyzer.speech.voices import VoiceError, install_voice, installed_voice, voice_info
+
+# Voix françaises d'edge-tts proposées dans l'interface.
+EDGE_VOICES: dict[str, str] = {
+    "fr-FR-DeniseNeural": "Denise (femme)",
+    "fr-FR-HenriNeural": "Henri (homme)",
+}
+EDGE_TIMEOUT_S = 20
+
+
+class SpeechError(Exception):
+    """Lecture impossible (message en français, pour l'interface)."""
+
+
+class Synthesizer(Protocol):
+    """Un moteur de synthèse avec une voix choisie."""
+
+    def synthesize(self, text: str) -> SpeechAudio: ...
+
+
+def edge_available() -> bool:
+    """`True` si le paquet optionnel edge-tts est installé."""
+    return importlib.util.find_spec("edge_tts") is not None
+
+
+class PiperSynthesizer:
+    """Piper, en local. La voix est installée si besoin, chargée au premier appel."""
+
+    def __init__(self, voice: str, on_download: ProgressCallback | None = None) -> None:
+        voice_info(voice)  # VoiceError si la voix est inconnue
+        self.voice = voice
+        self._on_download = on_download
+        self._model: Any = None
+        self._lock = threading.Lock()  # appels pywebview sur plusieurs threads
+
+    def _load(self) -> Any:
+        if self._model is None:
+            from piper import PiperVoice
+
+            path = installed_voice(self.voice) or install_voice(
+                self.voice, on_progress=self._on_download
+            )
+            self._model = PiperVoice.load(path)
+        return self._model
+
+    def synthesize(self, text: str) -> SpeechAudio:
+        buffer = io.BytesIO()
+        with self._lock:
+            model = self._load()
+            with wave.open(buffer, "wb") as wav:
+                model.synthesize_wav(text, wav)
+        return SpeechAudio(buffer.getvalue(), "audio/wav", SpeechEngine.PIPER, self.voice)
+
+
+class EdgeSynthesizer:
+    """edge-tts (Microsoft, en ligne) ; `SpeechError` si le paquet manque ou en cas d'échec."""
+
+    def __init__(self, voice: str) -> None:
+        self.voice = voice
+
+    def synthesize(self, text: str) -> SpeechAudio:
+        if not edge_available():
+            raise SpeechError("edge-tts n'est pas installé")
+        import aiohttp
+        import edge_tts
+
+        # ValueError : nom de voix refusé par edge-tts (format invalide).
+        errors = (
+            edge_tts.exceptions.EdgeTTSException,
+            aiohttp.ClientError,
+            TimeoutError,
+            OSError,
+            ValueError,
+        )
+        with tempfile.TemporaryDirectory(prefix="chess_analyzer-tts-") as tmp:
+            path = Path(tmp) / "commentaire.mp3"
+            try:
+                communicate = edge_tts.Communicate(
+                    text, self.voice, connect_timeout=10, receive_timeout=EDGE_TIMEOUT_S
+                )
+                communicate.save_sync(str(path))
+                data = path.read_bytes()
+            except errors as exc:
+                raise SpeechError(f"edge-tts : {exc or type(exc).__name__}") from exc
+        if not data:
+            raise SpeechError("edge-tts : aucun son reçu")
+        return SpeechAudio(data, "audio/mpeg", SpeechEngine.EDGE, self.voice)
+
+
+# (moteur, voix, callback de téléchargement) -> synthétiseur
+SynthesizerFactory = Callable[[SpeechEngine, str, ProgressCallback | None], Synthesizer]
+
+
+def default_factory(
+    engine: SpeechEngine, voice: str, on_download: ProgressCallback | None
+) -> Synthesizer:
+    """Synthétiseur réel pour un moteur et une voix."""
+    if engine is SpeechEngine.EDGE:
+        return EdgeSynthesizer(voice)
+    return PiperSynthesizer(voice, on_download)
+
+
+class Speaker:
+    """Lit un texte avec le moteur des paramètres ; repli edge-tts → Piper.
+
+    Les synthétiseurs sont gardés (une voix Piper chargée reste en mémoire). Les
+    paramètres peuvent changer en cours de session (`update`).
+    """
+
+    def __init__(
+        self,
+        settings: SpeechSettings,
+        factory: SynthesizerFactory = default_factory,
+        on_download: ProgressCallback | None = None,
+    ) -> None:
+        self.settings = settings
+        self._factory = factory
+        self.on_download = on_download
+        self._synthesizers: dict[tuple[SpeechEngine, str], Synthesizer] = {}
+        self._lock = threading.Lock()
+
+    def update(self, settings: SpeechSettings) -> None:
+        """Nouveaux paramètres (moteur, voix) pour les lectures suivantes."""
+        self.settings = settings
+
+    def _synthesizer(self, engine: SpeechEngine, voice: str) -> Synthesizer:
+        with self._lock:
+            key = (engine, voice)
+            if key not in self._synthesizers:
+                self._synthesizers[key] = self._factory(engine, voice, self._progress)
+            return self._synthesizers[key]
+
+    def _progress(self, received: int, total: int | None) -> None:
+        if self.on_download:
+            self.on_download(received, total)
+
+    def speak(self, text: str) -> SpeechAudio:
+        """Audio du texte ; `SpeechError` si aucun moteur n'a pu le produire."""
+        text = speakable(text).strip()
+        if not text:
+            raise SpeechError("Rien à lire")
+        settings = self.settings
+        note = None
+        if settings.engine is SpeechEngine.EDGE:
+            try:
+                return self._synthesizer(SpeechEngine.EDGE, settings.edge_voice).synthesize(text)
+            except SpeechError as exc:
+                note = f"Voix en ligne indisponible ({exc}) : voix locale utilisée"
+        try:
+            audio = self._synthesizer(SpeechEngine.PIPER, settings.piper_voice).synthesize(text)
+        except (VoiceError, SpeechError) as exc:
+            raise SpeechError(f"Lecture impossible : {exc}") from exc
+        if note:
+            return SpeechAudio(audio.data, audio.mime_type, audio.engine, audio.voice, note)
+        return audio
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Point d'entrée CLI : synthétise un texte dans un fichier audio."""
+    from chess_analyzer.config.settings import load_settings
+
+    parser = argparse.ArgumentParser(description="Lit un texte avec la synthèse vocale.")
+    parser.add_argument("text", help="texte à lire")
+    parser.add_argument("--engine", type=SpeechEngine, choices=list(SpeechEngine), help="moteur")
+    parser.add_argument("--voice", help="voix (selon le moteur)")
+    parser.add_argument("--out", type=Path, help="fichier de sortie (.wav ou .mp3)")
+    args = parser.parse_args(argv)
+
+    settings = load_settings().speech
+    engine = args.engine or settings.engine
+    changes: dict[str, Any] = {"engine": engine}
+    if args.voice:
+        changes["edge_voice" if engine is SpeechEngine.EDGE else "piper_voice"] = args.voice
+
+    def show_progress(received: int, total: int | None) -> None:
+        if total:
+            print(
+                f"\r  voix : {received / 1e6:.0f} / {total / 1e6:.0f} Mo", end="", file=sys.stderr
+            )
+
+    speaker = Speaker(replace(settings, **changes), on_download=show_progress)
+    print(f"Texte lu : {speakable(args.text)}", file=sys.stderr)
+    try:
+        audio = speaker.speak(args.text)
+    except (SpeechError, VoiceError) as exc:
+        print(f"Erreur : {exc}", file=sys.stderr)
+        return 1
+    extension = ".mp3" if audio.mime_type == "audio/mpeg" else ".wav"
+    out = args.out or Path(tempfile.gettempdir()) / f"chess_analyzer-tts{extension}"
+    out.write_bytes(audio.data)
+    if audio.note:
+        print(audio.note, file=sys.stderr)
+    print(f"{audio.engine.label}, voix {audio.voice} : {out} ({len(audio.data) // 1024} Ko)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -84,7 +84,38 @@ export const mockApi = {
     p.configured = Boolean(key);
     return { provider, configured: p.configured };
   },
+  async speak() {
+    await sleep(400);
+    return { audio: silentWav(1.5), engine: "piper", voice: mockSettings.speech.piper_voice, note: null };
+  },
+  async set_speech(changes) {
+    Object.assign(mockSettings.speech, changes);
+    return mockSettings;
+  },
 };
+
+/** WAV silencieux (8 kHz, 8 bits) en data URI : la lecture se teste sans son. */
+function silentWav(seconds) {
+  const samples = Math.round(8000 * seconds);
+  const bytes = new Uint8Array(44 + samples).fill(128, 44);
+  const view = new DataView(bytes.buffer);
+  const text = (offset, value) => [...value].forEach((c, i) => view.setUint8(offset + i, c.charCodeAt(0)));
+  text(0, "RIFF");
+  view.setUint32(4, 36 + samples, true);
+  text(8, "WAVEfmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, 8000, true);
+  view.setUint32(28, 8000, true);
+  view.setUint16(32, 1, true);
+  view.setUint16(34, 8, true);
+  text(36, "data");
+  view.setUint32(40, samples, true);
+  let binary = "";
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return `data:audio/wav;base64,${btoa(binary)}`;
+}
 
 const mockSettings = {
   coach_style: "coach",
@@ -104,4 +135,23 @@ const mockSettings = {
     { id: "groq", label: "Groq", key_url: "https://console.groq.com/keys", configured: false, in_chain: true },
     { id: "anthropic", label: "Claude (Anthropic)", key_url: "https://console.anthropic.com/settings/keys", configured: false, in_chain: false },
   ],
+  speech: {
+    engine: "piper",
+    engines: [
+      { value: "piper", label: "Piper (local, hors ligne)", available: true },
+      { value: "edge", label: "edge-tts (en ligne, Microsoft)", available: false },
+    ],
+    edge_install_hint: 'pip install -e ".[tts-online]"',
+    piper_voice: "fr_FR-siwis-medium",
+    piper_voices: [
+      { name: "fr_FR-siwis-medium", label: "Siwis (femme)", installed: true, size_mb: 63 },
+      { name: "fr_FR-tom-medium", label: "Tom (homme)", installed: false, size_mb: 64 },
+    ],
+    edge_voice: "fr-FR-DeniseNeural",
+    edge_voices: [
+      { name: "fr-FR-DeniseNeural", label: "Denise (femme)" },
+      { name: "fr-FR-HenriNeural", label: "Henri (homme)" },
+    ],
+    autoplay: true,
+  },
 };

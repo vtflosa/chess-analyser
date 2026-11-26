@@ -442,3 +442,32 @@ class CoachResponse:
     provider: str
     model: str
     duration_s: float
+
+
+class SpeechEngine(StrEnum):
+    """Moteur de synthèse vocale."""
+
+    PIPER = "piper"
+    EDGE = "edge"
+
+    @property
+    def label(self) -> str:
+        """Libellé français pour l'interface."""
+        return {
+            SpeechEngine.PIPER: "Piper (local, hors ligne)",
+            SpeechEngine.EDGE: "edge-tts (en ligne, Microsoft)",
+        }[self]
+
+
+@dataclass(frozen=True, slots=True)
+class SpeechAudio:
+    """Audio synthétisé, en mémoire (WAV pour Piper, MP3 pour edge-tts).
+
+    `note` explique un repli éventuel (« Voix en ligne indisponible (…) : voix locale utilisée »).
+    """
+
+    data: bytes = field(repr=False)
+    mime_type: str
+    engine: SpeechEngine
+    voice: str
+    note: str | None = None
