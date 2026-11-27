@@ -372,7 +372,7 @@ def test_audio_cache_round_trip(tmp_path: Path) -> None:
     again = cache.get(SpeechEngine.EDGE, "fr-FR-DeniseNeural", "Bonjour")
     assert again == audio
     assert cache.get(SpeechEngine.EDGE, "fr-FR-HenriNeural", "Bonjour") is None  # autre voix
-    assert len(list((tmp_path / "standard").glob("*.mp3"))) == 1
+    assert len(list((tmp_path / "standard" / "edge-fr-FR-DeniseNeural").glob("*.mp3"))) == 1
     assert not list(tmp_path.rglob("*.part"))  # pas de fichier temporaire oublié
 
 
@@ -426,7 +426,11 @@ def test_prepare_generates_missing_phrases_once(tmp_path: Path) -> None:
     speaker = Speaker(SpeechSettings(), factory, cache=cache)
     assert speaker.prepare(["Un.", "Deux.", "Un."], SpeechSettings()) == 2
     assert speaker.prepare(["Un.", "Deux.", "Trois."], SpeechSettings()) == 1
-    assert len(list((tmp_path / "standard").iterdir())) == 3
+    folder = tmp_path / "standard" / "edge-fr-FR-DeniseNeural"
+    assert len(list(folder.iterdir())) == 3
+    # phrase retirée (texte modifié) : son audio est effacé à la préparation suivante
+    assert speaker.prepare(["Un.", "Deux."], SpeechSettings()) == 0
+    assert len(list(folder.iterdir())) == 2
 
     failing = Speaker(SpeechSettings(), Factory({SpeechEngine.EDGE: SpeechError("hors ligne")}),
                       cache=AudioCache(tmp_path / "x"))  # fmt: skip

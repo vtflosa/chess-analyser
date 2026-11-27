@@ -130,12 +130,12 @@ class FakeClient:
         return result
 
 
-MODELS = [CoachModel("gemini", "g"), CoachModel("mistral", "m"), CoachModel("groq", "q")]
+MODELS = [CoachModel("gemini", "g"), CoachModel("anthropic", "m"), CoachModel("groq", "q")]
 
 
 def test_first_model_answers(request_for: Callable[..., CoachRequest]) -> None:
     client = FakeClient({"g": "Bien joué.", "m": "x", "q": "x"})
-    keys = MemoryKeyStore({"gemini": "kg", "mistral": "km", "groq": "kq"})
+    keys = MemoryKeyStore({"gemini": "kg", "anthropic": "km", "groq": "kq"})
     response = Coach(MODELS, keys, client).comment(request_for())
     assert (response.text, response.provider, response.model) == ("Bien joué.", "gemini", "g")
     assert response.failures == ()
@@ -143,7 +143,7 @@ def test_first_model_answers(request_for: Callable[..., CoachRequest]) -> None:
 
 
 def test_fallback_on_rate_limit_and_missing_key(request_for: Callable[..., CoachRequest]) -> None:
-    """Gemini en 429 → Mistral sans clé (sauté) → Groq répond."""
+    """Gemini en 429 → Claude sans clé (sauté) → Groq répond."""
     client = FakeClient({"g": ProviderError("rate_limit", "429"), "q": "Réponse de Groq."})
     keys = MemoryKeyStore({"gemini": "kg", "groq": "kq"})
     response = Coach(MODELS, keys, client).comment(request_for())
@@ -158,12 +158,12 @@ def test_all_failing(request_for: Callable[..., CoachRequest]) -> None:
     client = FakeClient(
         {"g": ProviderError("rate_limit", "429"), "m": ProviderError("auth", "401"), "q": "   "}
     )
-    keys = MemoryKeyStore({"gemini": "a", "mistral": "b", "groq": "c"})
+    keys = MemoryKeyStore({"gemini": "a", "anthropic": "b", "groq": "c"})
     with pytest.raises(CoachError) as excinfo:
         Coach(MODELS, keys, client).comment(request_for())
     message = str(excinfo.value)
     assert "Gemini (Google) : quota dépassé" in message
-    assert "Mistral : clé refusée" in message
+    assert "Claude (Anthropic) : clé refusée" in message
     assert "Groq : réponse vide" in message
 
 

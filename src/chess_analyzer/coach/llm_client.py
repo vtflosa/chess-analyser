@@ -1,7 +1,7 @@
 """Appel du LLM avec une chaîne de modèles et un repli automatique.
 
 `Coach.comment(request)` essaie les modèles de la chaîne dans l'ordre (par défaut Gemini →
-Mistral → Groq) : un fournisseur sans clé API est sauté, une erreur (quota 429, clé
+Groq) : un fournisseur sans clé API est sauté, une erreur (quota 429, clé
 refusée, délai, panne) fait passer au suivant. Le texte est nettoyé pour la lecture à voix
 haute (pas de markdown).
 

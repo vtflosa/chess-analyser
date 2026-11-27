@@ -4,95 +4,59 @@ Coup théorique (livre d'ouverture), meilleur coup, excellent ou bon coup : une 
 préparée est renvoyée tout de suite (pas d'appel réseau, pas de quota). Les autres coups
 (brillant, très bon, imprécision, erreur, gaffe, forcé) passent par le coach LLM.
 
-**Phrases fixes** (choix de Florian) : elles ne citent ni le coup, ni les chances de gain,
-ni l'ouverture (affichés à côté, dans l'explication). Leur nombre est donc fini
-(`all_standard_texts`) : leur audio est généré une fois par voix, gardé sur disque
-(`speech/cache.py`) et relu ensuite instantanément, même hors ligne.
-
-Plusieurs formulations par catégorie, choisies selon le demi-coup (même phrase à chaque
-fois pour un même coup). Le style suit celui du coach : `coach` et `detailed` tutoient,
-`short` est neutre et impersonnel, `detailed` ajoute une phrase pédagogique.
+**Trois phrases fixes par catégorie** (choix de Florian), courtes et directes, tirées au
+hasard pour varier : elles ne citent ni le coup, ni les chances de gain, ni l'ouverture
+(affichés à côté, dans l'explication), ni le moteur. Le style du coach ne s'applique pas
+ici. Leur nombre est fini (`all_standard_texts`, 12 phrases) : leur audio est généré une
+fois par voix, gardé sur disque (`speech/cache.py`) et relu ensuite instantanément.
 """
 
-from chess_analyzer.models import CoachStyle, GameAnalysis, MoveCategory, MoveEval
+import random
+
+from chess_analyzer.models import GameAnalysis, MoveCategory, MoveEval
 
 STANDARD_PROVIDER = "standard"
 STANDARD_LABEL = "Commentaire standard"
 
-_COACH: dict[MoveCategory, tuple[str, ...]] = {
-    MoveCategory.BOOK: (
-        "Coup théorique : tu suis les lignes connues de l'ouverture.",
-        "C'est un coup de la théorie d'ouverture. La suite classique, rien à signaler.",
-        "Coup théorique. Tu connais bien ton ouverture !",
-    ),
+PHRASES: dict[MoveCategory, tuple[str, str, str]] = {
     MoveCategory.BEST: (
-        "C'est le meilleur coup, celui que choisit Stockfish. Rien à redire.",
-        "Bien vu, c'est exactement le coup du moteur.",
-        "Le meilleur coup de la position. Continue comme ça !",
+        "C'est le meilleur coup, rien à redire.",
+        "Bien vu, c'est le meilleur coup.",
+        "C'est le meilleur coup de la position. Continue comme ça !",
     ),
     MoveCategory.EXCELLENT: (
-        "Excellent coup, presque aussi fort que le choix de Stockfish.",
-        "Excellent : la différence avec le meilleur coup est minime.",
+        "C'est un excellent coup, presque le meilleur.",
+        "C'est un excellent coup : l'écart avec le meilleur est minime.",
+        "Excellent choix, tu restes au plus près du meilleur coup.",
     ),
     MoveCategory.GOOD: (
-        "Bon coup. Stockfish avait un peu mieux, mais l'écart est faible.",
-        "Bon coup : le moteur préférait un autre coup, mais tu gardes l'essentiel de ta position.",
-        "Ce coup tient la route : tu ne perds presque rien par rapport au meilleur coup.",
+        "C'est un bon coup. Il y avait un peu mieux, mais l'écart est faible.",
+        "C'est un bon coup : il y avait mieux, mais tu gardes l'essentiel.",
+        "C'est un bon coup, tu ne perds presque rien.",
     ),
-}
-
-_SHORT: dict[MoveCategory, tuple[str, ...]] = {
-    MoveCategory.BOOK: ("Coup théorique.",),
-    MoveCategory.BEST: ("Meilleur coup, celui recommandé par Stockfish.",),
-    MoveCategory.EXCELLENT: ("Excellent coup, presque aussi fort que le meilleur.",),
-    MoveCategory.GOOD: ("Bon coup ; le meilleur était légèrement plus précis.",),
-}
-
-# Phrase ajoutée en style détaillé.
-_DETAILED: dict[MoveCategory, str] = {
     MoveCategory.BOOK: (
-        " Dans l'ouverture, suivre la théorie permet de développer ses pièces et de se battre "
-        "pour le centre sans perdre de temps."
-    ),
-    MoveCategory.BEST: " Trouver le coup du moteur, c'est garder toute la valeur de ta position.",
-    MoveCategory.EXCELLENT: (
-        " Un si petit écart n'a pas d'importance en pratique : ta position reste aussi bonne."
-    ),
-    MoveCategory.GOOD: (
-        " Ce genre de petite imprécision compte peu : l'essentiel est de garder une position "
-        "saine et de ne pas laisser de faiblesse à l'adversaire."
+        "C'est un coup théorique : tu suis les lignes connues de l'ouverture.",
+        "C'est un coup de théorie. La suite classique, rien à signaler.",
+        "C'est un coup théorique. Tu connais bien ton ouverture !",
     ),
 }
 
 
-def _templates(category: MoveCategory, style: CoachStyle) -> tuple[str, ...]:
-    if style is CoachStyle.SHORT:
-        return _SHORT[category]
-    if style is CoachStyle.DETAILED:
-        return tuple(text + _DETAILED[category] for text in _COACH[category])
-    return _COACH[category]
-
-
-def standard_comment(move: MoveEval, style: CoachStyle = CoachStyle.COACH) -> str | None:
-    """Phrase préparée pour le coup, ou `None` si sa catégorie demande le coach LLM."""
-    if move.category not in _COACH:
-        return None
-    texts = _templates(move.category, style)
-    return texts[move.ply % len(texts)]
+def standard_comment(move: MoveEval, rng: random.Random | None = None) -> str | None:
+    """Une des trois phrases de la catégorie du coup, au hasard ; `None` pour le coach LLM."""
+    phrases = PHRASES.get(move.category)
+    return (rng or random).choice(phrases) if phrases else None
 
 
 def standard_comment_for(
-    analysis: GameAnalysis, ply: int, style: CoachStyle = CoachStyle.COACH
+    analysis: GameAnalysis, ply: int, rng: random.Random | None = None
 ) -> str | None:
     """`standard_comment` pour le demi-coup `ply` d'une partie analysée (1 = premier coup)."""
     if not 1 <= ply <= len(analysis.report.moves):
         raise ValueError(f"Demi-coup hors de la partie : {ply}")
-    return standard_comment(analysis.report.moves[ply - 1], style)
+    return standard_comment(analysis.report.moves[ply - 1], rng)
 
 
 def all_standard_texts() -> list[str]:
-    """Toutes les phrases possibles, tous styles confondus (pour pré-générer leur audio)."""
-    texts = (
-        text for style in CoachStyle for category in _COACH for text in _templates(category, style)
-    )
-    return list(dict.fromkeys(texts))
+    """Toutes les phrases possibles (pour pré-générer leur audio)."""
+    return [text for phrases in PHRASES.values() for text in phrases]

@@ -258,7 +258,7 @@ class Api:
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
-        standard = standard_comment_for(analysis, int(ply), style)
+        standard = standard_comment_for(analysis, int(ply))  # phrase au hasard
         if standard is not None:
             result: dict[str, Any] = {
                 "text": standard,

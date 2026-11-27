@@ -29,14 +29,13 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 
 def test_defaults_when_file_missing(tmp_path: Path) -> None:
-    """Sans fichier : style coach et chaîne Gemini (flash puis flash-lite) → Mistral → Groq."""
+    """Sans fichier : style coach et chaîne Gemini (flash puis flash-lite) → Groq."""
     settings = load_settings(tmp_path / "absent.toml")
     assert settings == Settings()
     assert settings.coach_style is CoachStyle.COACH
     assert [m.model for m in settings.coach_models] == [
         "gemini/gemini-flash-latest",
         "gemini/gemini-flash-lite-latest",
-        "mistral/mistral-small-latest",
         "groq/openai/gpt-oss-120b",
     ]
 
@@ -163,10 +162,10 @@ def test_keyring_store_env_fallback(
     backend: MemoryBackend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Sans clé dans le trousseau, la variable d'environnement sert (développement)."""
-    monkeypatch.setenv("MISTRAL_API_KEY", "cle-env")
-    assert KeyringStore().get("mistral") == "cle-env"
-    KeyringStore().set("mistral", "cle-trousseau")
-    assert KeyringStore().get("mistral") == "cle-trousseau"
+    monkeypatch.setenv("GROQ_API_KEY", "cle-env")
+    assert KeyringStore().get("groq") == "cle-env"
+    KeyringStore().set("groq", "cle-trousseau")
+    assert KeyringStore().get("groq") == "cle-trousseau"
 
 
 def test_unknown_provider(backend: MemoryBackend) -> None:
@@ -184,7 +183,7 @@ def test_memory_store() -> None:
 
 
 def test_providers_have_key_urls() -> None:
-    assert [p.id for p in PROVIDERS] == ["gemini", "mistral", "groq", "anthropic"]
+    assert [p.id for p in PROVIDERS] == ["gemini", "groq", "anthropic"]
     assert all(p.key_url.startswith("https://") for p in PROVIDERS)
 
 
@@ -198,3 +197,14 @@ def test_last_player_round_trip(tmp_path: Path) -> None:
     assert "[ui]" not in path.read_text(encoding="utf-8")
     path.write_text('[ui]\nlast_player = "x"\n', encoding="utf-8")
     assert load_settings(path).last_player is None
+
+
+def test_removed_provider_is_ignored(tmp_path: Path) -> None:
+    """Un fournisseur retiré de l'application (Mistral, devenu payant) est ignoré à la lecture."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[coach]\nmodels = [\n  { provider = "mistral", model = "mistral/mistral-small-latest" },\n'
+        '  { provider = "groq", model = "groq/openai/gpt-oss-120b" },\n]\n',
+        encoding="utf-8",
+    )
+    assert [m.provider for m in load_settings(path).coach_models] == ["groq"]

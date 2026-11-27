@@ -24,7 +24,6 @@ class Provider:
 
 PROVIDERS: tuple[Provider, ...] = (
     Provider("gemini", "Gemini (Google)", "https://aistudio.google.com/apikey", "GEMINI_API_KEY"),
-    Provider("mistral", "Mistral", "https://console.mistral.ai/api-keys", "MISTRAL_API_KEY"),
     Provider("groq", "Groq", "https://console.groq.com/keys", "GROQ_API_KEY"),
     Provider(
         "anthropic",

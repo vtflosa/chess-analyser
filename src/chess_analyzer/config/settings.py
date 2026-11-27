@@ -11,7 +11,6 @@ Exemple :
     models = [
       { provider = "gemini", model = "gemini/gemini-flash-latest" },
       { provider = "gemini", model = "gemini/gemini-flash-lite-latest" },
-      { provider = "mistral", model = "mistral/mistral-small-latest" },
     ]
 
     [speech]
@@ -36,6 +35,7 @@ from typing import Any
 
 import tomli_w
 
+from chess_analyzer.config.secrets import PROVIDER_IDS
 from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 # Chaîne par défaut (gratuite) : on passe au suivant sur 429, clé absente ou panne.
@@ -43,7 +43,6 @@ DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
     CoachModel("gemini", "gemini/gemini-flash-latest"),
     # Plus léger, même clé : prend le relais quand gemini-flash est surchargé (503).
     CoachModel("gemini", "gemini/gemini-flash-lite-latest"),
-    CoachModel("mistral", "mistral/mistral-small-latest"),
     CoachModel("groq", "groq/openai/gpt-oss-120b"),
 )
 
@@ -98,10 +97,11 @@ def default_settings_path() -> Path:
 def _parse_models(value: Any) -> tuple[CoachModel, ...]:
     if not isinstance(value, list):
         return DEFAULT_COACH_MODELS
+    # Un fournisseur retiré de l'application (ex. Mistral, devenu payant) est ignoré.
     models = tuple(
         CoachModel(str(item["provider"]), str(item["model"]))
         for item in value
-        if isinstance(item, dict) and item.get("provider") and item.get("model")
+        if isinstance(item, dict) and item.get("provider") in PROVIDER_IDS and item.get("model")
     )
     return models or DEFAULT_COACH_MODELS
 

@@ -2,8 +2,9 @@
 
 Dossier `$XDG_DATA_HOME/chess_analyzer/speech/` (`~/.local/share/…` sous Linux Mint) :
 
-- `standard/` : phrases des commentaires standards (`coach/standard.py`, 26 par voix),
-  pré-générées au démarrage et **jamais effacées** (≈ 1 Mo par voix edge-tts) ;
+- `standard/<moteur>-<voix>/` : phrases des commentaires standards (`coach/standard.py`,
+  12 par voix), pré-générées au démarrage et gardées (≈ 0,5 Mo par voix edge-tts) ; une
+  phrase qui n'existe plus (texte modifié) est effacée par `prune_standard` ;
 - `comments/` : les autres audios (commentaires du coach), gardés pour les réécouter
   sans refaire la synthèse ; au-delà de `MAX_COMMENT_BYTES`, les moins récemment lus
   sont effacés.
@@ -47,27 +48,48 @@ class AudioCache:
         digest = hashlib.sha256(f"{engine}|{voice}|{text}".encode()).hexdigest()
         return f"{engine}-{digest}"
 
+    def _standard_dir(self, engine: SpeechEngine, voice: str) -> Path:
+        return self.root / STANDARD_DIR / f"{engine}-{voice}"
+
     def get(self, engine: SpeechEngine, voice: str, text: str) -> SpeechAudio | None:
         """Audio déjà synthétisé de `text`, ou `None`."""
         name = self._name(engine, voice, text)
-        for folder in (STANDARD_DIR, COMMENTS_DIR):
+        for folder in (self._standard_dir(engine, voice), self.root / COMMENTS_DIR):
             for ext, mime in _MIME_TYPES.items():
-                path = self.root / folder / f"{name}{ext}"
+                path = folder / f"{name}{ext}"
                 try:
                     data = path.read_bytes()
                 except OSError:
                     continue
-                if folder == COMMENTS_DIR:
+                if folder.name == COMMENTS_DIR:
                     path.touch()  # récemment lu : effacé en dernier
                 return SpeechAudio(data, mime, engine, voice)
         return None
 
+    def prune_standard(self, engine: SpeechEngine, voice: str, texts: list[str]) -> int:
+        """Efface les phrases standards de cette voix qui ne sont plus dans `texts`.
+
+        Renvoie le nombre de fichiers effacés (textes modifiés, ancienne disposition).
+        """
+        keep = {self._name(engine, voice, text) for text in texts}
+        removed = 0
+        folders = [self._standard_dir(engine, voice), self.root / STANDARD_DIR]
+        for folder in folders:
+            if not folder.is_dir():
+                continue
+            for path in folder.iterdir():
+                # seulement des audios (pas un « .part » en cours d'écriture)
+                if path.suffix in _MIME_TYPES and path.stem not in keep:
+                    path.unlink(missing_ok=True)  # dossier racine : ancienne disposition
+                    removed += 1
+        return removed
+
     def put(self, text: str, audio: SpeechAudio, keep: bool = False) -> None:
-        """Garde l'audio de `text` ; `keep` : phrase standard, jamais effacée."""
+        """Garde l'audio de `text` ; `keep` : phrase standard (jamais élaguée par la taille)."""
         ext = _EXTENSIONS.get(audio.mime_type)
         if ext is None:
             return
-        folder = self.root / (STANDARD_DIR if keep else COMMENTS_DIR)
+        folder = self._standard_dir(audio.engine, audio.voice) if keep else self.root / COMMENTS_DIR
         with self._lock:
             folder.mkdir(parents=True, exist_ok=True)
             target = folder / f"{self._name(audio.engine, audio.voice, text)}{ext}"

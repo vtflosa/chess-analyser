@@ -489,7 +489,7 @@ def test_settings_never_expose_keys(coach_api: tuple[Api, FakeCoach, MemoryKeySt
     assert "cle-secrete-de-test" not in json.dumps(settings)
     providers = {p["id"]: p for p in settings["providers"]}
     assert providers["gemini"]["configured"] is True
-    assert providers["mistral"]["configured"] is False
+    assert providers["groq"]["configured"] is False
     assert providers["anthropic"]["in_chain"] is False
     assert settings["coach_style"] == "coach"
     assert [s["value"] for s in settings["styles"]] == ["coach", "short", "detailed"]
@@ -498,9 +498,9 @@ def test_settings_never_expose_keys(coach_api: tuple[Api, FakeCoach, MemoryKeySt
 def test_set_api_key(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
     """Enregistrer puis effacer une clé ; la réponse ne contient que l'état."""
     api, _, keys = coach_api
-    assert api.set_api_key("mistral", "cle-mistral") == {"provider": "mistral", "configured": True}
-    assert keys.get("mistral") == "cle-mistral"
-    assert api.set_api_key("mistral", "") == {"provider": "mistral", "configured": False}
+    assert api.set_api_key("groq", "cle-groq") == {"provider": "groq", "configured": True}
+    assert keys.get("groq") == "cle-groq"
+    assert api.set_api_key("groq", "") == {"provider": "groq", "configured": False}
     with pytest.raises(ValueError, match="inconnu"):
         api.set_api_key("openrouter", "x")
 
@@ -633,7 +633,7 @@ def test_standard_audio_prepared_and_kept(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Changer de voix pré-génère les 26 phrases standards ; ensuite, plus de synthèse."""
+    """Changer de voix pré-génère les 12 phrases standards ; ensuite, plus de synthèse."""
     # (le faux edge-tts de ces tests est toujours hors ligne)
     from chess_analyzer.coach import standard
     from chess_analyzer.speech.cache import AudioCache
@@ -646,7 +646,8 @@ def test_standard_audio_prepared_and_kept(
     monkeypatch.setattr("chess_analyzer.speech.tts.installed_voice", lambda voice: tmp_path)
     api.set_speech({"piper_voice": "fr_FR-tom-medium"})
     wait_prepared(api)
-    assert len(list((tmp_path / "audio" / "standard").iterdir())) == 26
+    standard_dir = tmp_path / "audio" / "standard" / "piper-fr_FR-tom-medium"
+    assert len(list(standard_dir.iterdir())) == 12
 
     monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
     api.analyse_game("lichess", "l1")

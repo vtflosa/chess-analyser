@@ -236,6 +236,8 @@ class Speaker:
         engine, voice = _voice_of(settings)
         if engine is SpeechEngine.PIPER and installed_voice(voice) is None:
             return 0
+        spoken = [speakable(raw).strip() for raw in texts]
+        self.cache.prune_standard(engine, voice, spoken)  # phrases modifiées depuis
         made = 0
         for raw in texts:
             if should_stop():
