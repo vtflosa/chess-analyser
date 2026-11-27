@@ -3,6 +3,7 @@
 import base64
 import json
 import threading
+import time
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -291,6 +292,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "speak",
         "set_speech",
         "prepare_standard_audio",
+        "prepare_comments",
+        "stop_comments",
     }
 
 
@@ -655,3 +658,100 @@ def test_standard_audio_prepared_and_kept(
     before = sum(len(s.texts) for s in synths)
     assert api.speak("lichess", "l1", 1)["voice"] == "fr_FR-tom-medium"
     assert sum(len(s.texts) for s in synths) == before  # lu depuis le disque
+
+
+# --- Préparation des commentaires en tâche de fond -----------------------------------------
+
+
+def wait_comments(publish: Recorder, game_id: str = "l1") -> dict[str, Any]:
+    """Dernière publication `comments` une fois la préparation terminée."""
+    import time
+
+    for _ in range(500):
+        done = [v for k, v in publish.events if k == "comments" and v["game_id"] == game_id]
+        if done and not done[-1]["running"]:
+            return done[-1]
+        time.sleep(0.01)
+    raise AssertionError("préparation trop longue")
+
+
+def test_prepare_comments_only_for_my_side(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    publish: Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seulement les fautes du camp demandé ; commentaires ensuite servis depuis le cache."""
+    from chess_analyzer.models import MoveCategory
+
+    # Le faux moteur ne fait pas de fautes : toutes les catégories comptent ici.
+    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")  # 1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#
+    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [1, 3, 5, 7]}
+    done = wait_comments(publish)
+    assert done["ready"] == [1, 3, 5, 7] and done["error"] is None
+    assert sorted(r.san for r in coach.requests) == ["Bc4", "Qh5", "Qxf7#", "e4"]
+    api.comment("lichess", "l1", 3)
+    assert len(coach.requests) == 4  # déjà prêt
+    with pytest.raises(ValueError, match="Couleur"):
+        api.prepare_comments("lichess", "l1", "vert")
+
+
+def test_user_request_during_preparation_is_not_duplicated(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    publish: Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Demander le coup que la tâche de fond génère déjà : un seul appel au coach."""
+    from chess_analyzer.models import CoachResponse, MoveCategory
+
+    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
+    api, coach, _ = coach_api
+    started, release = threading.Event(), threading.Event()
+    original = coach.comment
+
+    def slow_comment(request: Any) -> CoachResponse:
+        if request.san == "e5":
+            started.set()
+            assert release.wait(5)
+        return original(request)
+
+    coach.comment = slow_comment  # type: ignore[method-assign]
+    api.analyse_game("lichess", "l1")
+    api.prepare_comments("lichess", "l1", "black")  # 1...e5 2...Nc6 3...Nf6
+    assert started.wait(5)
+    user = threading.Thread(target=api.comment, args=("lichess", "l1", 2))
+    user.start()
+    time.sleep(0.1)
+    release.set()
+    user.join(5)
+    wait_comments(publish)
+    assert [r.san for r in coach.requests].count("e5") == 1
+
+
+def test_stop_comments(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    publish: Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retour à la liste : la préparation s'arrête (ce qui est prêt reste en cache)."""
+    from chess_analyzer.models import CoachResponse, MoveCategory
+
+    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
+    api, coach, _ = coach_api
+    started, release = threading.Event(), threading.Event()
+    original = coach.comment
+
+    def slow_comment(request: Any) -> CoachResponse:
+        started.set()
+        assert release.wait(5)
+        return original(request)
+
+    coach.comment = slow_comment  # type: ignore[method-assign]
+    api.analyse_game("lichess", "l1")
+    api.prepare_comments("lichess", "l1", "white")
+    assert started.wait(5)
+    api.stop_comments()
+    release.set()
+    time.sleep(0.3)
+    assert len(coach.requests) == 1  # seul le commentaire déjà lancé est allé au bout

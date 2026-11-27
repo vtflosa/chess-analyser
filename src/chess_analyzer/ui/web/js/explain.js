@@ -34,8 +34,9 @@ function speechBlock(speech, download) {
  * `comment` : { status: "loading" | "done" | "error", text, provider_label, duration_s,
  * failures } ou null ; `failures` = fournisseurs essayés avant, en échec, et pourquoi.
  */
-function coachBlock(comment, speech, download) {
-  const button = `<button type="button" data-action="comment" title="Explication du coup par le coach (LLM)">💬 Commentaire</button>`;
+function coachBlock(comment, speech, download, ready = false) {
+  const label = ready ? "💬 Commentaire (prêt)" : "💬 Commentaire";
+  const button = `<button type="button" data-action="comment" title="Explication du coup par le coach (LLM)">${label}</button>`;
   if (!comment) return button;
   if (comment.status === "loading") return `<div class="coach loading">Le coach réfléchit…</div>`;
   if (comment.status === "error") {
@@ -55,7 +56,7 @@ function coachBlock(comment, speech, download) {
 
 export function renderExplanation(
   element,
-  { ply, plies, analysis, analysing, comment = null, speech = null, download = null },
+  { ply, plies, analysis, analysing, comment = null, speech = null, download = null, ready = false },
 ) {
   if (!analysis) {
     element.innerHTML = `<div class="line">${analysing ? "Analyse en cours…" : "Analyse indisponible."}</div>`;
@@ -95,6 +96,6 @@ export function renderExplanation(
       `<div class="note missed_opportunity">■ Occasion manquée : l'adversaire venait de faire ${fault}, ce coup ne l'a pas punie.</div>`,
     );
   }
-  parts.push(coachBlock(comment, speech, download));
+  parts.push(coachBlock(comment, speech, download, ready));
   element.innerHTML = parts.join("");
 }

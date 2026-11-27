@@ -359,6 +359,7 @@ api.onState("background", (value) => {
 
 api.onState("summary", (value) => home.updateSummary(value.site, value.game_id, value.summary));
 api.onState("analysis", (value) => game.onProgress(value));
+api.onState("comments", (value) => game.onComments(value));
 api.onState("speech", (value) => game.onSpeech(value));
 
 $("bg-toggle").addEventListener("click", async () => {

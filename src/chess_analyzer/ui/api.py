@@ -34,6 +34,7 @@ from chess_analyzer.models import (
     CoachStyle,
     GameAnalysis,
     GameMeta,
+    MoveCategory,
     Player,
     Site,
     SpeechEngine,
@@ -45,6 +46,7 @@ from chess_analyzer.speech.voices import PIPER_VOICES, installed_voice
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
+from chess_analyzer.ui.comment_preparer import CommentPreparer
 from chess_analyzer.ui.game_view import analysis_view, game_view
 from chess_analyzer.ui.serialize import (
     account_to_dict,
@@ -58,7 +60,11 @@ Publish = Callable[[str, Any], None]
 # Nombre d'analyses gardées en mémoire pour les commentaires (parties ouvertes récemment).
 KEPT_ANALYSES = 5
 # Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
-KEPT_AUDIO = 20
+KEPT_AUDIO = 40
+# Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian).
+PREPARED_CATEGORIES = frozenset(
+    {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER}
+)
 EDGE_INSTALL_HINT = 'pip install -e ".[tts-online]"'
 SourcesFactory = Callable[[], Sequence[GameSource]]
 
@@ -122,6 +128,11 @@ class Api:
         self._publish = publish or (lambda key, value: None)
         self._sync_lock = threading.Lock()
         self._cancel = threading.Event()
+        # Commentaires (et voix) des fautes du joueur préparés en tâche de fond.
+        self._preparer = CommentPreparer(self._comment, self._background_audio, self._publish)
+        # Un verrou par commentaire : la tâche de fond et une demande de l'utilisateur ne
+        # demandent jamais deux fois le même commentaire au LLM.
+        self._comment_locks: dict[tuple[Site, str, int, CoachStyle], threading.Lock] = {}
 
     def _db(self) -> GameDatabase:
         return GameDatabase(self._db_path)
@@ -220,6 +231,7 @@ class Api:
         if self._analysis is None:
             raise RuntimeError("Analyse indisponible")
         parsed_site = _parse_site(site)
+        self._preparer.stop()  # nouvelle analyse : la préparation sera relancée par le JS
         with self._db() as db:
             game = db.get_game(parsed_site, game_id)
         if game is None:
@@ -243,6 +255,20 @@ class Api:
     # --- Coach ---------------------------------------------------------------------------
 
     def comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+        """Commentaire du demi-coup `ply` (demande de l'utilisateur : passe avant la tâche de fond)."""
+        with self._preparer.priority():
+            return self._comment(site, game_id, int(ply))
+
+    def _comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+        """Un seul calcul à la fois par commentaire (tâche de fond ou utilisateur)."""
+        style = load_settings(self._settings_path).coach_style
+        key = (_parse_site(site), game_id, int(ply), style)
+        with self._cache_lock:
+            lock = self._comment_locks.setdefault(key, threading.Lock())
+        with lock:  # si la tâche de fond le génère déjà, on attend son résultat (en cache)
+            return self._compute_comment(site, game_id, int(ply))
+
+    def _compute_comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
         """Commentaire du demi-coup `ply` d'une partie analysée (mis en cache).
 
         Coup théorique, meilleur, excellent ou bon coup : commentaire standard préparé
@@ -290,6 +316,47 @@ class Api:
     # --- Lecture à voix haute --------------------------------------------------------------
 
     def speak(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+        """Audio du commentaire (demande de l'utilisateur : passe avant la tâche de fond)."""
+        with self._preparer.priority():
+            return self._speak(site, game_id, int(ply))
+
+    def prepare_comments(self, site: str, game_id: str, color: str) -> dict[str, Any]:
+        """Prépare en tâche de fond commentaires et voix des fautes du camp `color`.
+
+        Imprécisions, erreurs et gaffes de « white » ou « black » (le joueur du compte),
+        dans l'ordre de la partie ; remplace la préparation en cours. Progression publiée
+        dans `comments`. Renvoie `{plies}` : les demi-coups visés.
+        """
+        if color not in ("white", "black"):
+            raise ValueError(f"Couleur inconnue : {color}")
+        with self._cache_lock:
+            kept = self._analyses.get((_parse_site(site), game_id))
+        if kept is None:
+            raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
+        if self._coach is None:
+            return {"plies": []}
+        plies = [
+            m.ply
+            for m in kept[0].report.moves
+            if m.is_white == (color == "white") and m.category in PREPARED_CATEGORIES
+        ]
+        self._preparer.start(site, game_id, plies)
+        return {"plies": plies}
+
+    def stop_comments(self) -> None:
+        """Arrête la préparation en tâche de fond (retour à la liste) ; le prêt reste en cache."""
+        self._preparer.stop()
+
+    def _background_audio(self, site: str, game_id: str, ply: int) -> None:
+        """Voix d'un commentaire préparé ; sautée si la voix Piper n'est pas installée."""
+        if self._speaker is None:
+            return
+        speech = load_settings(self._settings_path).speech
+        if speech.engine is SpeechEngine.PIPER and installed_voice(speech.piper_voice) is None:
+            return  # pas de téléchargement de 63 Mo en tâche de fond
+        self._speak(site, game_id, ply)
+
+    def _speak(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
         """Audio du commentaire déjà obtenu pour ce demi-coup : `{audio, engine, voice, note}`.
 
         `audio` est un data URI (`data:audio/wav;base64,…`) lu par un `<audio>` en JS. Le

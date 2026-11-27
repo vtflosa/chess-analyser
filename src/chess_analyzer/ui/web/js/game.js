@@ -38,7 +38,17 @@ export function createGameScreen({ status }) {
     speech: new Map(), // demi-coup → { status, audio, note, error }
     playing: null, // demi-coup en cours de lecture
     download: null, // { voice, received, total } pendant le téléchargement d'une voix
+    myColor: null, // couleur du compte dans cette partie (ses fautes sont préparées)
+    prepared: new Set(), // demi-coups dont le commentaire est préparé en tâche de fond
+    ready: new Set(), // … et déjà prêts (commentaire + voix)
+    autoTimer: null,
+    visit: 0, // +1 à chaque arrivée sur un coup (goTo)
+    handledVisit: -1, // arrivée déjà traitée (commentaire affiché / lu une seule fois)
   };
+
+  // En arrivant sur une de ses fautes : commentaire affiché et lu, après un court arrêt sur
+  // le coup (pas de rafale d'appels en défilant avec ← →).
+  const AUTO_DELAY_MS = 300;
 
   // Un seul lecteur : une nouvelle lecture coupe la précédente.
   const player = new Audio();
@@ -113,6 +123,43 @@ export function createGameScreen({ status }) {
     }
   }
 
+  /** Après l'analyse : préparation (Python, tâche de fond) des fautes du joueur. */
+  async function prepareComments(meta, token) {
+    try {
+      const color = state.myColor ?? state.orientation;
+      const { plies } = await api.prepareComments(meta.site, meta.game_id, color);
+      if (token !== state.token) return;
+      state.prepared = new Set(plies);
+      renderExplain();
+      scheduleArrival();
+    } catch {
+      // préparation impossible (pas de coach) : le bouton 💬 reste disponible
+    }
+  }
+
+  function scheduleArrival() {
+    clearTimeout(state.autoTimer);
+    const { ply, visit } = state;
+    if (!state.prepared.has(ply) || state.handledVisit === visit) return;
+    state.autoTimer = setTimeout(() => arrive(ply, visit), AUTO_DELAY_MS);
+  }
+
+  /**
+   * Sur une faute préparée, une fois par arrivée : affiche le commentaire (prioritaire
+   * s'il n'est pas prêt) et le lit.
+   */
+  async function arrive(ply, visit) {
+    if (state.visit !== visit || state.handledVisit === visit) return;
+    state.handledVisit = visit;
+    const shown = state.comments.get(ply);
+    if (shown?.status === "loading") return;
+    if (shown?.status === "done") {
+      if (state.playing !== ply && (await autoplayEnabled()) && state.visit === visit) speak(ply);
+      return;
+    }
+    requestComment(ply); // instantané si prêt ; sinon passe avant la tâche de fond
+  }
+
   async function requestComment(ply) {
     const meta = state.view?.meta;
     if (!meta || !state.analysis || ply === 0) return;
@@ -142,6 +189,7 @@ export function createGameScreen({ status }) {
       analysis: state.analysis,
       analysing: state.analysing,
       comment: state.comments.get(state.ply) ?? null,
+      ready: state.ready.has(state.ply),
       speech: state.speech.get(state.ply) ?? null,
       download: state.download,
     });
@@ -164,6 +212,8 @@ export function createGameScreen({ status }) {
     chart.setCurrent(state.ply);
     moveList.highlight(state.ply);
     renderExplain();
+    state.visit += 1;
+    scheduleArrival();
   }
 
   function playerLine(color) {
@@ -223,6 +273,7 @@ export function createGameScreen({ status }) {
       chart.render(state.view.plies, result);
       moveList.render(state.view.plies, result.moves);
       status(`Analyse terminée (${result.engine}, profondeur ${result.depth}).`);
+      prepareComments(meta, token);
     } catch (error) {
       if (token !== state.token) return;
       status(`Analyse impossible : ${error?.message ?? error}`, true);
@@ -242,10 +293,15 @@ export function createGameScreen({ status }) {
       state.analysis = null;
       state.comments.clear();
       state.speech.clear();
+      state.prepared = new Set();
+      state.ready = new Set();
+      clearTimeout(state.autoTimer);
+      api.stopComments().catch(() => {}); // préparation de la partie précédente
       const view = await api.openGame(meta.site, meta.game_id, null);
       if (token !== state.token) return;
       state.view = view;
       const mine = accountColor(view.meta, accounts);
+      state.myColor = mine?.color ?? null;
       state.orientation = mine ? mine.color : view.orientation;
       renderHeader();
       renderPlayers();
@@ -270,7 +326,18 @@ export function createGameScreen({ status }) {
     },
     close() {
       stopSpeech();
+      clearTimeout(state.autoTimer);
+      api.stopComments().catch(() => {}); // plus d'appels au LLM pour une partie quittée
       state.token += 1; // ignore l'analyse en cours
+    },
+    /** Progression de la préparation des commentaires (publiée par Python). */
+    onComments(value) {
+      const m = state.view?.meta;
+      if (!m || value.site !== m.site || value.game_id !== m.game_id) return;
+      state.ready = new Set(value.ready);
+      if (value.error) status(`Préparation des commentaires arrêtée : ${value.error}`, true);
+      renderExplain();
+      scheduleArrival(); // sans effet si l'arrivée sur ce coup a déjà été traitée
     },
     /** Téléchargement d'une voix (publié par Python pendant `speak`). */
     onSpeech(value) {

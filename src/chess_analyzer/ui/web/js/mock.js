@@ -111,6 +111,10 @@ export const mockApi = {
     return { cancelled: false, reports };
   },
   async cancel_sync() {},
+  async prepare_comments() {
+    return { plies: [] }; // pas de préparation en tâche de fond dans le navigateur
+  },
+  async stop_comments() {},
   async comment(site, gameId, ply) {
     await sleep(700);
     return {
