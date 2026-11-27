@@ -21,3 +21,13 @@ dist/
 *.db
 *.wav
 voices/
+
+
+# dossier de travail
+TEMP/
+
+# clé api 
+API.txt
+
+# raccourci de bureau (chemins propres à la machine)
+*.desktop
