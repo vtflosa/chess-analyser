@@ -1,5 +1,7 @@
 # CLAUDE.md — Analyseur de parties d'échecs
 
+*Vibecodé avec Amour et Claude par Flo.*
+
 ## Objectif du projet
 
 Application de bureau en Python, avec une **interface web dans une fenêtre pywebview**, qui :
@@ -72,7 +74,7 @@ chess-analyser/
 │       └── web/
 │           ├── index.html    # deux écrans : #home (liste) et #game (partie)
 │           ├── css/app.css   # thème sombre (variables CSS, color-scheme: dark)
-│           ├── img/icon.png  # icône de la fenêtre (256 px, tirée de chess-analyzer.png)
+│           ├── img/          # icon.png (fenêtre, 256 px), lichess.png et chesscom.png (colonne « Site »)
 │           ├── js/           # modules ES : main (écrans), home, game, board, chart, evalbar, explain,
 │           │                 # moves, navigation, format, api, mock, mock-data (généré)
 │           └── vendor/       # chessground, ECharts (versions épinglées, voir vendor/README.md)
@@ -213,7 +215,7 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 
 ### ui/
 - **Deux écrans** (choix de Florian) :
-  - **accueil** (`#home`) : sélecteur de compte (= joueur) avec « ✎ Modifier ce compte… » et « + Ajouter un compte… » : formulaire à **deux champs**, pseudo Lichess et pseudo Chess.com, l'un ou l'autre ou les deux, éventuellement différents (choix de Florian) ; le compte est enregistré puis synchronisé, une erreur (pseudo mal tapé) laisse le formulaire ouvert pour corriger ; « Retirer ce compte » (en modification, confirmation en deux clics « Supprimer N parties ? », refusé pendant une mise à jour) supprime aussi ses parties de la base ; « Mettre à jour », état de l'analyse d'arrière-plan (« Analyse : n/N », ⏸/▶) ; tableau pleine largeur, une ligne par partie vue depuis le compte : date, site, adversaire (Elo), mon Elo, Victoire/Défaite/Nulle, ma précision / celle de l'adversaire, ?! ? ??, prises/occasions manquées (◆ ■), cadence, ouverture ; la ligne se met à jour en direct à la fin de son analyse ;
+  - **accueil** (`#home`) : sélecteur de compte (= joueur) avec « ✎ Modifier ce compte… » et « + Ajouter un compte… » : formulaire à **deux champs**, pseudo Lichess et pseudo Chess.com, l'un ou l'autre ou les deux, éventuellement différents (choix de Florian) ; le compte est enregistré puis synchronisé, une erreur (pseudo mal tapé) laisse le formulaire ouvert pour corriger ; « Retirer ce compte » (en modification, confirmation en deux clics « Supprimer N parties ? », refusé pendant une mise à jour) supprime aussi ses parties de la base ; « Mettre à jour », état de l'analyse d'arrière-plan (« Analyse : n/N », ⏸/▶) ; tableau pleine largeur, une ligne par partie vue depuis le compte : date, site (logo Lichess ou Chess.com, `img/`, celui de Lichess inversé en blanc pour le thème sombre), adversaire (Elo), mon Elo, Victoire/Défaite/Nulle, ma précision / celle de l'adversaire, ?! ? ??, prises/occasions manquées (◆ ■), cadence, ouverture ; la ligne se met à jour en direct à la fin de son analyse ;
   - **partie** (`#game`) : « ← Parties » (ou Échap), ⚙ Paramètres en haut à droite ; à gauche graphique de l'avantage (hauteur fixe, points cliquables) + légende, puis bilans des deux camps ; au centre barre d'évaluation + échiquier avec les 2 flèches ; à droite coups avec symboles colorés + panneau d'explication (catégorie, chances de gain avant → après, précision, meilleur coup et sa ligne, prise/occasion manquée) + bouton **« 💬 Commentaire »** (coach LLM, « Le coach réfléchit… », texte + fournisseur et durée, gardé par coup), lu à voix haute (⏹ Stop / 🔊 Réécouter, « Téléchargement de la voix : n / 63 Mo », arrêt au retour à la liste ou à l'ouverture d'une autre partie) ;
   - **⚙ Paramètres** (`<dialog>` sur l'accueil) : style du commentaire, lecture à voix haute (automatique ou non, moteur — edge-tts grisé s'il n'est pas installé —, voix avec « installée » / « 63 Mo à télécharger »), une ligne par fournisseur (état, champ masqué, Enregistrer/Effacer, adresse pour obtenir la clé).
 - **`AnalysisService`** (un thread, possède le pool de moteurs) : `analyse_now` (partie ouverte, prioritaire : interrompt l'arrière-plan à la position suivante, annule la demande prioritaire précédente) ; arrière-plan des parties sans résumé, plus récentes d'abord, pause, `wake()` après une synchro ; parties illisibles sautées pour la session ; sans Stockfish, message clair et l'arrière-plan s'arrête. Publie `background`, `summary`, `analysis` dans `window.state`. Démarré par `webview.start(service.start)`, arrêté à la fermeture.

@@ -12,7 +12,15 @@ import {
   timeControl,
 } from "./format.js";
 
+// Logos des sites (img/lichess.png, img/chesscom.png) ; texte court en secours.
 const SITE_TAGS = { lichess: "Li", chesscom: "Cc" };
+
+function siteLogo(site) {
+  const label = escapeHtml(siteLabel(site));
+  if (!(site in SITE_TAGS)) return `<span class="site-tag" title="${label}">?</span>`;
+  return `<img class="site-logo ${site}" src="img/${site}.png" alt="${SITE_TAGS[site]}" title="${label}">`;
+}
+
 const OUTCOME_BADGES = { win: "Victoire", loss: "Défaite", draw: "Nulle", unknown: "—" };
 
 /** Couleur jouée par l'un des comptes : { color, username } ou null. */
@@ -59,7 +67,7 @@ function cells(meta, accounts) {
   const missed = s ? chips(mySide.missed, MISSES) : pending;
   return `
     <td>${shortDate(meta.date)}</td>
-    <td><span class="site-tag" title="${siteLabel(meta.site)}">${SITE_TAGS[meta.site] ?? "?"}</span></td>
+    <td>${siteLogo(meta.site)}</td>
     <td><span class="color-dot ${me}" title="Tu avais les ${me === "white" ? "blancs" : "noirs"}"></span>${escapeHtml(meta[opp])}${oppElo}</td>
     <td>${meta[`${me}_elo`] ?? ""}</td>
     <td><span class="badge ${o}" title="${OUTCOME_TEXT[o].label}">${OUTCOME_BADGES[o]}</span></td>

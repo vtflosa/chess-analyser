@@ -147,6 +147,9 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 }
 .color-dot.white { background: #f0f0f0; }
 .color-dot.black { background: #111; }
+.site-logo { width: 20px; height: 20px; vertical-align: middle; display: block; }
+/* Logo Lichess noir sur fond transparent : blanc sur le thème sombre, comme sur Lichess. */
+.site-logo.lichess { filter: invert(1); }
 .site-tag {
   color: var(--muted);
   font-size: 0.75rem;

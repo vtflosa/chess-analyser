@@ -4,6 +4,8 @@ Application de bureau (Python + interface web pywebview, échiquier chessground 
 qui télécharge vos parties Lichess et Chess.com, les analyse avec Stockfish et explique
 les coups à voix haute grâce à un LLM.
 
+*Vibecodé avec Amour et Claude par Flo.*
+
 ## Installation (Linux Mint / Ubuntu)
 
 pywebview utilise WebKitGTK et PyGObject fournis par le système : le venv voit donc
