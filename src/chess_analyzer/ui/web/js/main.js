@@ -9,12 +9,15 @@ import { createSettings } from "./settings.js";
 
 const PAGE_SIZE = 100;
 const ADD_ACCOUNT = "__add__";
+const EDIT_ACCOUNT = "__edit__";
 
 const $ = (id) => document.getElementById(id);
 
 const state = {
-  accounts: [],
-  filter: null, // { site, username } ou null pour tous les comptes
+  players: [],
+  accounts: [], // comptes de tous les joueurs : { site, username, … }
+  filter: null, // player_id du joueur affiché, ou null pour tous les comptes
+  editing: null, // player_id modifié dans le formulaire, ou null pour un nouveau compte
   loaded: 0,
   total: 0,
   syncing: false,
@@ -62,68 +65,150 @@ function showHome() {
 $("back-button").addEventListener("click", showHome);
 setupNavigation(document.querySelector(".controls"), { ...game.actions, back: showHome }, isGameShown);
 
-// --- Comptes ---------------------------------------------------------------------------
+// --- Comptes (joueurs) -----------------------------------------------------------------
+// Un joueur = une personne, avec un pseudo Lichess et/ou Chess.com (différents possibles).
 
-const accountKey = (a) => `${a.site}|${a.username}`;
+const accountsOf = (players) => players.flatMap((p) => p.accounts);
+const syncTargets = (accounts) => accounts.map((a) => ({ site: a.site, username: a.username }));
+
+/** « Pionnier · Lichess + Chess.com », « flo (Lichess) · flo_cc (Chess.com) », « x · Lichess ». */
+function playerLabel(p) {
+  if (p.lichess && p.chesscom) {
+    return sameName(p.lichess, p.chesscom)
+      ? `${p.lichess} · Lichess + Chess.com`
+      : `${p.lichess} (Lichess) · ${p.chesscom} (Chess.com)`;
+  }
+  return p.lichess ? `${p.lichess} · Lichess` : `${p.chesscom} · Chess.com`;
+}
 
 function renderAccounts() {
   const select = $("account-select");
   const options = [`<option value="">Tous les comptes</option>`];
-  for (const a of state.accounts) {
-    options.push(
-      `<option value="${escapeHtml(accountKey(a))}">${escapeHtml(a.username)} · ${siteLabel(a.site)} (${a.game_count})</option>`,
-    );
+  for (const p of state.players) {
+    options.push(`<option value="${p.player_id}">${escapeHtml(playerLabel(p))} (${p.game_count})</option>`);
   }
+  if (state.filter) options.push(`<option value="${EDIT_ACCOUNT}">✎ Modifier ce compte…</option>`);
   options.push(`<option value="${ADD_ACCOUNT}">+ Ajouter un compte…</option>`);
   select.innerHTML = options.join("");
-  select.value = state.filter ? accountKey(state.filter) : "";
-  $("add-account").hidden = state.accounts.length > 0;
+  select.value = state.filter ? String(state.filter) : "";
+  select.hidden = state.players.length === 0 || !$("account-form").hidden;
+  if (state.players.length === 0) openAccountForm(null);
+  $("account-cancel").hidden = state.players.length === 0;
   $("sync-button").disabled = state.accounts.length === 0 && !state.syncing;
 }
 
 async function loadAccounts() {
-  state.accounts = await api.getAccounts();
-  if (state.filter && !state.accounts.some((a) => accountKey(a) === accountKey(state.filter))) {
-    state.filter = null;
-  }
+  state.players = await api.getPlayers();
+  state.accounts = accountsOf(state.players);
+  if (state.filter && !state.players.some((p) => p.player_id === state.filter)) state.filter = null;
   renderAccounts();
 }
 
-$("account-select").addEventListener("change", async (event) => {
-  const value = event.target.value;
-  if (value === ADD_ACCOUNT) {
-    $("add-account").hidden = false;
-    $("add-username").focus();
-    event.target.value = state.filter ? accountKey(state.filter) : "";
+/** Formulaire à deux pseudos : `player` à modifier, ou `null` pour un nouveau compte. */
+function openAccountForm(player) {
+  state.editing = player?.player_id ?? null;
+  $("lichess-username").value = player?.lichess ?? "";
+  $("chesscom-username").value = player?.chesscom ?? "";
+  $("account-submit").textContent = player ? "Enregistrer" : "Ajouter";
+  resetDelete();
+  $("account-delete").hidden = !player;
+  $("account-form").hidden = false;
+  $("account-select").hidden = true; // le formulaire remplace le menu le temps de la saisie
+  $("lichess-username").focus();
+}
+
+function closeAccountForm() {
+  $("account-form").hidden = true;
+  $("account-select").hidden = state.players.length === 0;
+  state.editing = null;
+  resetDelete();
+}
+
+// Retrait d'un compte : un premier clic demande confirmation (nombre de parties supprimées).
+let confirmDelete = false;
+
+function resetDelete() {
+  confirmDelete = false;
+  $("account-delete").textContent = "Retirer ce compte";
+  $("account-delete").classList.remove("danger");
+}
+
+$("account-delete").addEventListener("click", async () => {
+  const player = state.players.find((p) => p.player_id === state.editing);
+  if (!player) return;
+  if (state.syncing) {
+    status("Attends la fin de la mise à jour pour retirer un compte.", true);
     return;
   }
-  state.filter = value ? state.accounts.find((a) => accountKey(a) === value) : null;
+  if (!confirmDelete) {
+    confirmDelete = true;
+    $("account-delete").classList.add("danger");
+    const n = player.game_count;
+    $("account-delete").textContent = `Supprimer ${n} partie${n > 1 ? "s" : ""} ?`;
+    status(`« ${playerLabel(player)} » sera retiré et ses parties supprimées de la base.`);
+    return;
+  }
+  try {
+    const { deleted_games: n } = await api.deletePlayer(player.player_id);
+    const plural = n > 1 ? "s" : "";
+    status(`Compte « ${playerLabel(player)} » retiré : ${n} partie${plural} supprimée${plural}.`);
+    if (state.filter === player.player_id) state.filter = null;
+    closeAccountForm();
+    await loadAccounts();
+    await loadGames();
+  } catch (error) {
+    resetDelete();
+    status(errorText(error), true);
+  }
+});
+
+$("account-select").addEventListener("change", async (event) => {
+  const value = event.target.value;
+  if (value === ADD_ACCOUNT || value === EDIT_ACCOUNT) {
+    event.target.value = state.filter ? String(state.filter) : "";
+    openAccountForm(value === EDIT_ACCOUNT ? state.players.find((p) => p.player_id === state.filter) : null);
+    return;
+  }
+  closeAccountForm();
+  state.filter = value ? Number(value) : null;
+  renderAccounts();
   await loadGames();
 });
 
-$("add-account").addEventListener("submit", async (event) => {
+$("account-cancel").addEventListener("click", closeAccountForm);
+
+$("account-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const account = { site: $("add-site").value, username: $("add-username").value.trim() };
-  if (!account.username) return;
-  if (await runSync([account])) {
-    $("add-username").value = "";
-    state.filter =
-      state.accounts.find((a) => a.site === account.site && sameName(a.username, account.username)) ?? null;
-    renderAccounts();
-    await loadGames();
+  const lichess = $("lichess-username").value.trim();
+  const chesscom = $("chesscom-username").value.trim();
+  if (!lichess && !chesscom) {
+    status("Indique au moins un pseudo : Lichess, Chess.com ou les deux.", true);
+    $("lichess-username").focus();
+    return;
   }
+  let player;
+  try {
+    player = await api.savePlayer(state.editing, lichess || null, chesscom || null);
+  } catch (error) {
+    status(errorText(error), true);
+    return;
+  }
+  // Le compte est enregistré : en cas d'erreur de téléchargement (pseudo mal tapé), le
+  // formulaire reste ouvert sur ce compte pour corriger.
+  state.editing = player.player_id;
+  $("account-submit").textContent = "Enregistrer";
+  $("account-delete").hidden = false;
+  state.filter = player.player_id;
+  await loadAccounts();
+  if (await runSync(syncTargets(player.accounts))) closeAccountForm();
+  renderAccounts();
 });
 
 // --- Liste des parties -------------------------------------------------------------------
 
 async function loadGames({ append = false } = {}) {
   const offset = append ? state.loaded : 0;
-  const { total, games } = await api.listGames(
-    state.filter?.username ?? null,
-    state.filter?.site ?? null,
-    PAGE_SIZE,
-    offset,
-  );
+  const { total, games } = await api.listGames(state.filter, PAGE_SIZE, offset);
   state.total = total;
   state.loaded = offset + games.length;
   home.render(games, state.accounts, { append });
@@ -185,7 +270,7 @@ $("sync-button").addEventListener("click", () => {
     status("Annulation…");
     return;
   }
-  runSync(state.accounts.map((a) => ({ site: a.site, username: a.username })));
+  runSync(syncTargets(state.accounts));
 });
 
 // --- Analyse d'arrière-plan ----------------------------------------------------------------
@@ -242,7 +327,11 @@ async function start() {
     await loadGames();
     state.background = await api.backgroundStatus();
     renderBackground();
-    status(state.accounts.length ? "Prêt." : "Ajoute un compte Lichess ou Chess.com pour commencer.");
+    status(
+      state.players.length
+        ? "Prêt."
+        : "Indique ton pseudo Lichess, Chess.com ou les deux pour commencer.",
+    );
   } catch (error) {
     status(errorText(error), true);
   }

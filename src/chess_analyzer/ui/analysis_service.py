@@ -276,7 +276,10 @@ class AnalysisService:
             with self._cond:
                 self._background_running = False
             return
-        self._save(meta.site, meta.game_id, analysis)
+        try:
+            self._save(meta.site, meta.game_id, analysis)
+        except ValueError:  # partie supprimée pendant l'analyse (compte retiré)
+            pass
         with self._cond:
             self._background_running = False
         self._publish_status()

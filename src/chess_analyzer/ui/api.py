@@ -26,6 +26,7 @@ from chess_analyzer.models import (
     CoachStyle,
     GameAnalysis,
     GameMeta,
+    Player,
     Site,
     SpeechEngine,
     SyncReport,
@@ -38,10 +39,11 @@ from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.game_view import analysis_view, game_view
 from chess_analyzer.ui.serialize import (
+    account_to_dict,
     meta_to_dict,
+    player_to_dict,
     summary_to_dict,
     sync_report_to_dict,
-    sync_state_to_dict,
 )
 
 Publish = Callable[[str, Any], None]
@@ -59,6 +61,14 @@ def default_sources() -> list[GameSource]:
     from chess_analyzer.sources.lichess import LichessSource
 
     return [LichessSource(token=os.environ.get("LICHESS_TOKEN")), ChessComSource()]
+
+
+def _player_dict(db: GameDatabase, player: Player) -> dict[str, Any]:
+    accounts = [
+        account_to_dict(site, name, db.get_sync_state(site, name), db.count_games(name, site))
+        for site, name in player.accounts
+    ]
+    return player_to_dict(player, accounts, db.count_games(accounts=player.accounts))
 
 
 def _parse_site(site: str) -> Site:
@@ -107,31 +117,61 @@ class Api:
 
     # --- Comptes et parties -------------------------------------------------------------
 
-    def get_accounts(self) -> list[dict[str, Any]]:
-        """Comptes déjà synchronisés, avec leur nombre de parties en base."""
+    def get_players(self) -> list[dict[str, Any]]:
+        """Joueurs, avec leurs comptes (état de synchronisation) et leur nombre de parties."""
         with self._db() as db:
-            return [
-                sync_state_to_dict(s, db.count_games(s.username, s.site))
-                for s in db.list_sync_states()
-            ]
+            return [_player_dict(db, p) for p in db.list_players()]
+
+    def save_player(
+        self, player_id: int | None, lichess: str | None, chesscom: str | None
+    ) -> dict[str, Any]:
+        """Crée (`player_id` nul) ou modifie un joueur : pseudo Lichess et/ou Chess.com.
+
+        Les deux pseudos peuvent être différents. Ne télécharge rien : le JS lance ensuite
+        `sync` sur les comptes du joueur.
+        """
+        with self._db() as db:
+            player = db.save_player(lichess, chesscom, int(player_id) if player_id else None)
+            return _player_dict(db, player)
+
+    def delete_player(self, player_id: int) -> dict[str, Any]:
+        """Retire un compte et nettoie la base : `{deleted_games}`.
+
+        Supprime ses parties (sauf celles jouées contre un autre compte enregistré), leurs
+        résumés d'analyse et l'état de synchronisation. Refusé pendant une mise à jour.
+        """
+        if not self._sync_lock.acquire(blocking=False):
+            raise RuntimeError("Attends la fin de la mise à jour pour retirer un compte")
+        try:
+            with self._db() as db:
+                deleted = db.delete_player(int(player_id))
+        finally:
+            self._sync_lock.release()
+        with self._cache_lock:  # analyses et commentaires gardés pour des parties supprimées
+            self._analyses.clear()
+            self._comments.clear()
+        if self._analysis is not None:
+            self._publish("background", self._analysis.status())
+        return {"deleted_games": deleted}
 
     def list_games(
-        self,
-        username: str | None = None,
-        site: str | None = None,
-        limit: int = 100,
-        offset: int = 0,
+        self, player_id: int | None = None, limit: int = 100, offset: int = 0
     ) -> dict[str, Any]:
         """Parties de la plus récente à la plus ancienne : `{total, games}`.
 
-        Chaque partie porte son résumé d'analyse (`summary`), ou `None` si elle n'a pas
-        encore été analysée.
+        `player_id` garde les parties des comptes de ce joueur (toutes sinon). Chaque partie
+        porte son résumé d'analyse (`summary`), ou `None` si elle n'a pas encore été analysée.
         """
-        site_filter = _parse_site(site) if site else None
         with self._db() as db:
-            metas = db.list_games(username, site_filter, limit=limit, offset=offset)
+            accounts = None
+            if player_id:
+                player = db.get_player(int(player_id))
+                if player is None:
+                    raise LookupError(f"Compte introuvable : {player_id}")
+                accounts = player.accounts
+            metas = db.list_games(limit=limit, offset=offset, accounts=accounts)
             summaries = db.get_report_summaries(m.key for m in metas)
-            total = db.count_games(username, site_filter)
+            total = db.count_games(accounts=accounts)
         games = []
         for m in metas:
             summary = summaries.get(m.key)

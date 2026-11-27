@@ -10,8 +10,10 @@ from chess_analyzer.models import (
     GameMeta,
     MissKind,
     MoveCategory,
+    Player,
     ReportSummary,
     SideReport,
+    Site,
     SyncReport,
     SyncState,
 )
@@ -38,13 +40,28 @@ def meta_to_dict(meta: GameMeta) -> dict[str, Any]:
     }
 
 
-def sync_state_to_dict(state: SyncState, game_count: int) -> dict[str, Any]:
-    """Compte synchronisé, avec son nombre de parties en base."""
+def account_to_dict(
+    site: Site, username: str, state: SyncState | None, game_count: int
+) -> dict[str, Any]:
+    """Compte d'un joueur sur un site : état de synchronisation (`None` si jamais fait)."""
     return {
-        "site": str(state.site),
-        "username": state.username,
-        "last_game_date": _date(state.last_game_date),
-        "synced_at": _date(state.synced_at),
+        "site": str(site),
+        "username": username,
+        "last_game_date": _date(state.last_game_date) if state else None,
+        "synced_at": _date(state.synced_at) if state else None,
+        "game_count": game_count,
+    }
+
+
+def player_to_dict(
+    player: Player, accounts: list[dict[str, Any]], game_count: int
+) -> dict[str, Any]:
+    """Joueur : ses pseudos, ses comptes (`account_to_dict`) et son nombre de parties."""
+    return {
+        "player_id": player.player_id,
+        "lichess": player.lichess,
+        "chesscom": player.chesscom,
+        "accounts": accounts,
         "game_count": game_count,
     }
 

@@ -4,6 +4,8 @@ Tables :
 
 - `games` : une ligne par partie, clé unique (`site`, `game_id`), métadonnées + PGN ;
 - `sync_state` : dernière synchronisation par site et par compte ;
+- `players` : joueurs (personnes) et leurs pseudos Lichess et/ou Chess.com, qui peuvent
+  être différents ; un pseudo appartient à un seul joueur ;
 - `reports` : résumé de la dernière analyse d'une partie (précision, ACPL et compteurs
   par camp, moteur, profondeur). Les analyses coup par coup ne sont **pas** stockées :
   la partie est réanalysée à l'ouverture (quelques secondes), ce qui évite de gérer
@@ -40,6 +42,7 @@ from chess_analyzer.models import (
     GameReport,
     MissKind,
     MoveCategory,
+    Player,
     ReportSummary,
     Result,
     SideReport,
@@ -95,6 +98,21 @@ MIGRATIONS: tuple[str, ...] = (
         PRIMARY KEY (site, game_id),
         FOREIGN KEY (site, game_id) REFERENCES games (site, game_id) ON DELETE CASCADE
     );
+    """,
+    # Les comptes déjà synchronisés deviennent des joueurs ; un même pseudo sur les deux
+    # sites (sans tenir compte de la casse) est considéré comme la même personne.
+    """
+    CREATE TABLE players (
+        player_id INTEGER PRIMARY KEY,
+        lichess   TEXT UNIQUE COLLATE NOCASE,
+        chesscom  TEXT UNIQUE COLLATE NOCASE,
+        CHECK (lichess IS NOT NULL OR chesscom IS NOT NULL)
+    );
+    INSERT INTO players (lichess, chesscom)
+    SELECT
+        (SELECT s.username FROM sync_state s WHERE s.site = 'lichess' AND s.username = u.username),
+        (SELECT s.username FROM sync_state s WHERE s.site = 'chesscom' AND s.username = u.username)
+    FROM (SELECT DISTINCT username FROM sync_state ORDER BY username) u;
     """,
 )
 
@@ -243,13 +261,17 @@ class GameDatabase:
         site: Site | None = None,
         limit: int | None = None,
         offset: int = 0,
+        *,
+        accounts: Iterable[tuple[Site, str]] | None = None,
     ) -> list[GameMeta]:
         """Métadonnées des parties, de la plus récente à la plus ancienne.
 
-        `username` (sans tenir compte de la casse) et `site` filtrent les parties.
+        `username` (sans tenir compte de la casse) et `site` filtrent les parties ;
+        `accounts` garde les parties jouées par l'un des comptes `(site, pseudo)`, par
+        exemple ceux d'un joueur (`Player.accounts`).
         Le PGN n'est pas chargé : utiliser `get_game` pour la partie choisie.
         """
-        where, params = _filters(username, site)
+        where, params = _filters(username, site, accounts)
         sql = f"SELECT {_META_COLUMNS} FROM games {where} ORDER BY date DESC, game_id"
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
@@ -263,9 +285,15 @@ class GameDatabase:
         for (pgn,) in self._conn.execute(sql, params):
             yield pgn
 
-    def count_games(self, username: str | None = None, site: Site | None = None) -> int:
+    def count_games(
+        self,
+        username: str | None = None,
+        site: Site | None = None,
+        *,
+        accounts: Iterable[tuple[Site, str]] | None = None,
+    ) -> int:
         """Nombre de parties, avec les mêmes filtres que `list_games`."""
-        where, params = _filters(username, site)
+        where, params = _filters(username, site, accounts)
         return int(self._conn.execute(f"SELECT COUNT(*) FROM games {where}", params).fetchone()[0])
 
     def latest_game_date(self, site: Site, username: str) -> datetime | None:
@@ -375,6 +403,84 @@ class GameDatabase:
             ).fetchone()[0]
         )
 
+    # --- Joueurs --------------------------------------------------------------------------
+
+    def list_players(self) -> list[Player]:
+        """Joueurs dans l'ordre de leur création."""
+        rows = self._conn.execute(
+            "SELECT player_id, lichess, chesscom FROM players ORDER BY player_id"
+        )
+        return [Player(*row) for row in rows]
+
+    def get_player(self, player_id: int) -> Player | None:
+        """Le joueur `player_id`, ou `None` s'il n'existe pas."""
+        row = self._conn.execute(
+            "SELECT player_id, lichess, chesscom FROM players WHERE player_id = ?", (player_id,)
+        ).fetchone()
+        return Player(*row) if row else None
+
+    def save_player(
+        self, lichess: str | None, chesscom: str | None, player_id: int | None = None
+    ) -> Player:
+        """Crée un joueur (`player_id=None`) ou modifie ses pseudos ; renvoie le joueur.
+
+        Les pseudos vides deviennent `None` ; il en faut au moins un. Lève `ValueError` si
+        un pseudo appartient déjà à un autre joueur, `LookupError` si `player_id` n'existe pas.
+        Les parties déjà téléchargées restent en base.
+        """
+        names = {Site.LICHESS: _clean_name(lichess), Site.CHESSCOM: _clean_name(chesscom)}
+        if not any(names.values()):
+            raise ValueError("Indique au moins un pseudo (Lichess ou Chess.com)")
+        for site, name in names.items():
+            if name is None:
+                continue
+            column = str(site)  # nom de colonne connu : lichess | chesscom
+            row = self._conn.execute(
+                f"SELECT player_id FROM players WHERE {column} = ? AND player_id IS NOT ?",
+                (name, player_id),
+            ).fetchone()
+            if row:
+                raise ValueError(f"Le pseudo {site.label} « {name} » est déjà dans un autre compte")
+        with self._conn:
+            if player_id is None:
+                cursor = self._conn.execute(
+                    "INSERT INTO players (lichess, chesscom) VALUES (?, ?)",
+                    (names[Site.LICHESS], names[Site.CHESSCOM]),
+                )
+                player_id = int(cursor.lastrowid or 0)
+            elif not self._conn.execute(
+                "UPDATE players SET lichess = ?, chesscom = ? WHERE player_id = ?",
+                (names[Site.LICHESS], names[Site.CHESSCOM], player_id),
+            ).rowcount:
+                raise LookupError(f"Joueur introuvable : {player_id}")
+        return Player(player_id, names[Site.LICHESS], names[Site.CHESSCOM])
+
+    def delete_player(self, player_id: int) -> int:
+        """Supprime un joueur et nettoie la base ; renvoie le nombre de parties supprimées.
+
+        Sont supprimés : le joueur, l'état de synchronisation de ses comptes et ses parties
+        (avec leurs résumés d'analyse, en cascade). Une partie jouée contre un autre joueur
+        enregistré est gardée, puisqu'elle apparaît aussi dans la liste de celui-ci.
+        Lève `LookupError` si `player_id` n'existe pas.
+        """
+        player = self.get_player(player_id)
+        if player is None:
+            raise LookupError(f"Compte introuvable : {player_id}")
+        others = [a for p in self.list_players() if p.player_id != player_id for a in p.accounts]
+        mine_where, mine_params = _filters(None, None, player.accounts)
+        others_sql, others_params = _filters(None, None, others)
+        keep = f"AND NOT {others_sql.removeprefix('WHERE ')}" if others else ""
+        with self._conn:
+            deleted = self._conn.execute(
+                f"DELETE FROM games {mine_where} {keep}", mine_params + others_params
+            ).rowcount
+            self._conn.executemany(
+                "DELETE FROM sync_state WHERE site = ? AND username = ?",
+                [(str(site), name) for site, name in player.accounts],
+            )
+            self._conn.execute("DELETE FROM players WHERE player_id = ?", (player_id,))
+        return int(deleted)
+
     # --- État de synchronisation ------------------------------------------------------
 
     def get_sync_state(self, site: Site, username: str) -> SyncState | None:
@@ -422,9 +528,23 @@ class GameDatabase:
         return [s for s in states if s is not None]
 
 
-def _filters(username: str | None, site: Site | None) -> tuple[str, list[object]]:
+def _filters(
+    username: str | None,
+    site: Site | None,
+    accounts: Iterable[tuple[Site, str]] | None = None,
+) -> tuple[str, list[object]]:
     clauses: list[str] = []
     params: list[object] = []
+    if accounts is not None:
+        pairs = list(accounts)
+        if not pairs:
+            clauses.append("0")
+        else:
+            clauses.append(
+                "(" + " OR ".join("(site = ? AND (white = ? OR black = ?))" for _ in pairs) + ")"
+            )
+            for account_site, name in pairs:
+                params += [str(account_site), name, name]
     if username is not None:
         clauses.append("(white = ? OR black = ?)")
         params += [username, username]
@@ -432,6 +552,11 @@ def _filters(username: str | None, site: Site | None) -> tuple[str, list[object]
         clauses.append("site = ?")
         params.append(str(site))
     return ("WHERE " + " AND ".join(clauses) if clauses else ""), params
+
+
+def _clean_name(name: str | None) -> str | None:
+    """Pseudo sans espaces autour ; `None` s'il est vide."""
+    return (name or "").strip() or None
 
 
 def _counts_to_json(side: SideReport) -> str:
@@ -523,6 +648,9 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Base : {args.db}")
             for site in Site:
                 print(f"{site} : {db.count_games(site=site)} parties")
+            for player in db.list_players():
+                names = ", ".join(f"{site}/{name}" for site, name in player.accounts)
+                print(f"Joueur {player.player_id} : {names}")
             for state in db.list_sync_states():
                 last = f"{state.last_game_date:%Y-%m-%d %H:%M}" if state.last_game_date else "—"
                 print(

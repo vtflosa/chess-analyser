@@ -96,21 +96,65 @@ def test_sync_downloads_and_reports(api: Api, publish: Recorder) -> None:
     assert any(s["running"] and s["report"] for s in states)  # progression intermédiaire
 
 
-def test_accounts_after_sync(api: Api) -> None:
-    """Les comptes synchronisés apparaissent avec leur nombre de parties."""
-    assert api.get_accounts() == []
-    api.sync(ACCOUNTS)
-    accounts = {(a["site"], a["username"]): a for a in api.get_accounts()}
-    assert accounts[("lichess", "Pionnier")]["game_count"] == 3
-    assert accounts[("chesscom", "pionnier")]["game_count"] == 1
-    assert accounts[("lichess", "Pionnier")]["last_game_date"].startswith("2026-11-03")
+def test_players_and_their_accounts(api: Api) -> None:
+    """Un joueur a un pseudo par site (différents possibles) ; ses comptes portent l'état
+    de synchronisation et le nombre de parties."""
+    assert api.get_players() == []
+    created = api.save_player(None, "Pionnier", "")
+    assert created["chesscom"] is None
+    assert created["accounts"] == [
+        {
+            "site": "lichess",
+            "username": "Pionnier",
+            "last_game_date": None,
+            "synced_at": None,
+            "game_count": 0,
+        }
+    ]
+    player = api.save_player(created["player_id"], "Pionnier", "pionnier")
+    api.sync(player["accounts"])
+    [player] = api.get_players()
+    accounts = {a["site"]: a for a in player["accounts"]}
+    assert player["game_count"] == 4
+    assert accounts["lichess"]["game_count"] == 3
+    assert accounts["chesscom"]["game_count"] == 1
+    assert accounts["lichess"]["last_game_date"].startswith("2026-11-03")
+    json.dumps(player)
+
+
+def test_delete_player(api: Api, publish: Recorder) -> None:
+    """Retirer un compte supprime ses parties ; refusé pendant une mise à jour."""
+    player = api.save_player(None, "Pionnier", "pionnier")
+    api.sync(player["accounts"])
+    assert api.delete_player(player["player_id"]) == {"deleted_games": 4}
+    assert api.get_players() == []
+    assert api.list_games()["total"] == 0
+    with pytest.raises(LookupError, match="introuvable"):
+        api.delete_player(player["player_id"])
+
+    other = api.save_player(None, "Pionnier", None)
+    api._sync_lock.acquire()
+    try:
+        with pytest.raises(RuntimeError, match="fin de la mise à jour"):
+            api.delete_player(other["player_id"])
+    finally:
+        api._sync_lock.release()
+
+
+def test_save_player_errors(api: Api) -> None:
+    """Aucun pseudo ou pseudo déjà pris : message en français."""
+    with pytest.raises(ValueError, match="au moins un pseudo"):
+        api.save_player(None, " ", None)
+    api.save_player(None, "Pionnier", None)
+    with pytest.raises(ValueError, match="déjà dans un autre compte"):
+        api.save_player(None, "pionnier", "x")
 
 
 def test_unknown_account_error_does_not_stop_others(api: Api) -> None:
     """Un pseudo inconnu donne une erreur dans son bilan, les autres comptes passent."""
     result = api.sync([{"site": "lichess", "username": "personne"}, ACCOUNTS[1]])
     first, second = result["reports"]
-    assert "introuvable" in first["error"]
+    assert first["error"] == "Joueur « personne » introuvable sur Lichess"
     assert second["added"] == 1
 
 
@@ -179,14 +223,17 @@ def test_sources_are_closed(db_path: Path) -> None:
 
 
 def test_list_games(api: Api) -> None:
-    """Liste filtrée et paginée, de la plus récente à la plus ancienne, en JSON."""
+    """Liste filtrée par joueur et paginée, de la plus récente à la plus ancienne, en JSON."""
     api.sync(ACCOUNTS)
     everything = api.list_games()
     assert everything["total"] == 4
     assert [g["game_id"] for g in everything["games"]] == ["c1", "l3", "l2", "l1"]
-    lichess = api.list_games("pionnier", "lichess", limit=2, offset=1)
-    assert lichess["total"] == 3
-    assert [g["game_id"] for g in lichess["games"]] == ["l2", "l1"]
+    lichess_only = api.save_player(None, "pionnier", None)
+    page = api.list_games(lichess_only["player_id"], limit=2, offset=1)
+    assert page["total"] == 3
+    assert [g["game_id"] for g in page["games"]] == ["l2", "l1"]
+    with pytest.raises(LookupError, match="Compte introuvable"):
+        api.list_games(999)
     json.dumps(everything)
 
 
@@ -210,7 +257,9 @@ def test_private_helpers_are_not_exposed() -> None:
         name for name in dir(Api) if not name.startswith("_") and callable(getattr(Api, name))
     }
     assert public == {
-        "get_accounts",
+        "get_players",
+        "save_player",
+        "delete_player",
         "list_games",
         "open_game",
         "sync",

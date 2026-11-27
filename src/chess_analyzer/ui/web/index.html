@@ -20,13 +20,16 @@
       <h1>Analyseur d'échecs</h1>
       <div class="account-controls">
         <select id="account-select" aria-label="Compte"></select>
-        <form id="add-account" class="add-account" hidden>
-          <select id="add-site" aria-label="Site">
-            <option value="lichess">Lichess</option>
-            <option value="chesscom">Chess.com</option>
-          </select>
-          <input id="add-username" placeholder="Pseudo" autocomplete="off" required>
-          <button type="submit">Ajouter</button>
+        <form id="account-form" class="account-form" hidden
+              title="Remplis un seul pseudo ou les deux (ils peuvent être différents)">
+          <input id="lichess-username" placeholder="Pseudo Lichess" aria-label="Pseudo Lichess"
+                 autocomplete="off" spellcheck="false">
+          <input id="chesscom-username" placeholder="Pseudo Chess.com" aria-label="Pseudo Chess.com"
+                 autocomplete="off" spellcheck="false">
+          <button id="account-submit" type="submit">Ajouter</button>
+          <button id="account-cancel" type="button">Annuler</button>
+          <button id="account-delete" type="button" hidden
+                  title="Retire le compte et supprime ses parties de la base">Retirer ce compte</button>
         </form>
         <button id="sync-button" class="primary" type="button">Mettre à jour</button>
       </div>

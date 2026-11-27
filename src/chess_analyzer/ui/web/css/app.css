@@ -75,8 +75,9 @@ input::placeholder { color: var(--muted); }
 }
 .topbar {
   display: flex;
+  flex-wrap: wrap; /* fenêtre étroite + formulaire de compte ouvert : deux lignes */
   align-items: center;
-  gap: 16px;
+  gap: 8px 16px;
   padding: 10px 16px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
@@ -87,7 +88,9 @@ input::placeholder { color: var(--muted); }
   color: var(--text-strong);
   margin: 0 12px 0 0;
 }
-.account-controls, .add-account { display: flex; gap: 8px; align-items: center; }
+.account-controls, .account-form { display: flex; gap: 8px; align-items: center; }
+.account-form input { width: 150px; }
+.topbar h1, .topbar button { white-space: nowrap; }
 .account-controls select { min-width: 260px; }
 .background-status { margin-left: auto; display: flex; gap: 8px; align-items: center; }
 

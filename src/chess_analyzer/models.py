@@ -22,6 +22,11 @@ class Site(StrEnum):
     LICHESS = "lichess"
     CHESSCOM = "chesscom"
 
+    @property
+    def label(self) -> str:
+        """Nom affiché : « Lichess », « Chess.com »."""
+        return "Lichess" if self is Site.LICHESS else "Chess.com"
+
 
 class Result(StrEnum):
     """Résultat d'une partie, au format de la balise PGN `Result`."""
@@ -108,6 +113,31 @@ class SyncState:
         if self.last_game_date is not None:
             _require_tz(self.last_game_date, "last_game_date")
         _require_tz(self.synced_at, "synced_at")
+
+
+@dataclass(frozen=True, slots=True)
+class Player:
+    """Un joueur (une personne) et ses comptes : Lichess, Chess.com, ou les deux.
+
+    Les deux pseudos peuvent être différents. `player_id` est attribué par la base.
+    """
+
+    player_id: int
+    lichess: str | None = None
+    chesscom: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.lichess and not self.chesscom:
+            raise ValueError("un joueur doit avoir au moins un pseudo (Lichess ou Chess.com)")
+
+    def username(self, site: Site) -> str | None:
+        """Pseudo du joueur sur `site`, ou `None` s'il n'y a pas de compte."""
+        return self.lichess if site is Site.LICHESS else self.chesscom
+
+    @property
+    def accounts(self) -> list[tuple[Site, str]]:
+        """Comptes du joueur, `(site, pseudo)`, Lichess d'abord."""
+        return [(site, name) for site in Site if (name := self.username(site))]
 
 
 @dataclass(frozen=True, slots=True)

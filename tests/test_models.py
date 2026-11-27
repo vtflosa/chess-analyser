@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta, timezone
 import pytest
 from conftest import GameFactory, MetaFactory
 
-from chess_analyzer.models import Game, Result, Site
+from chess_analyzer.models import Game, Player, Result, Site
 
 
 def test_enums_match_external_formats() -> None:
@@ -86,3 +86,18 @@ def test_games_are_hashable_and_comparable(make_game: GameFactory) -> None:
     b = make_game()
     assert a == b
     assert len({a, b}) == 1
+
+
+def test_player_accounts() -> None:
+    """Un joueur a un compte par site renseigné, Lichess d'abord ; il en faut au moins un."""
+    both = Player(1, lichess="flo_li", chesscom="flo_cc")
+    assert both.accounts == [(Site.LICHESS, "flo_li"), (Site.CHESSCOM, "flo_cc")]
+    assert both.username(Site.CHESSCOM) == "flo_cc"
+    assert Player(2, chesscom="x").accounts == [(Site.CHESSCOM, "x")]
+    with pytest.raises(ValueError, match="au moins un pseudo"):
+        Player(3)
+
+
+def test_site_label() -> None:
+    """Nom affiché des sites (messages d'erreur)."""
+    assert [site.label for site in Site] == ["Lichess", "Chess.com"]

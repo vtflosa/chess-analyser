@@ -33,7 +33,7 @@ class UserNotFoundError(SourceError):
     """Le pseudo demandé n'existe pas sur le site."""
 
     def __init__(self, site: Site, username: str) -> None:
-        super().__init__(f"Joueur « {username} » introuvable sur {site}")
+        super().__init__(f"Joueur « {username} » introuvable sur {site.label}")
         self.site = site
         self.username = username
 
@@ -42,7 +42,7 @@ class RateLimitError(SourceError):
     """Le site a refusé la requête pour cause de débit trop élevé (HTTP 429)."""
 
     def __init__(self, site: Site, retry_after: float | None = None) -> None:
-        message = f"Trop de requêtes vers {site}"
+        message = f"Trop de requêtes vers {site.label}"
         if retry_after is not None:
             message += f", réessayer dans {retry_after:.0f} s"
         super().__init__(message)

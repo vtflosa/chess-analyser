@@ -43,9 +43,10 @@ export function onState(key, callback) {
   });
 }
 
-export const getAccounts = () => backend.get_accounts();
-export const listGames = (username, site, limit, offset) =>
-  backend.list_games(username, site, limit, offset);
+export const getPlayers = () => backend.get_players();
+export const savePlayer = (playerId, lichess, chesscom) => backend.save_player(playerId, lichess, chesscom);
+export const deletePlayer = (playerId) => backend.delete_player(playerId);
+export const listGames = (playerId, limit, offset) => backend.list_games(playerId, limit, offset);
 export const openGame = (site, gameId, username) => backend.open_game(site, gameId, username);
 export const sync = (accounts) => backend.sync(accounts);
 export const cancelSync = () => backend.cancel_sync();

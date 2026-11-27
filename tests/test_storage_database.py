@@ -12,6 +12,7 @@ from chess_analyzer.models import (
     Game,
     GameReport,
     MoveCategory,
+    Player,
     Result,
     SideReport,
     Site,
@@ -338,7 +339,7 @@ def test_report_deleted_with_game(db: GameDatabase, make_game: GameFactory) -> N
 def test_migration_from_version_1_keeps_games(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, games: list[Game]
 ) -> None:
-    """Une base créée en version 1 passe en version 2 sans perdre ses parties."""
+    """Une base créée en version 1 passe à la dernière version sans perdre ses parties."""
     from chess_analyzer.storage import database
 
     path = tmp_path / "games.sqlite"
@@ -350,10 +351,114 @@ def test_migration_from_version_1_keeps_games(
     monkeypatch.undo()
 
     with GameDatabase(path) as db:
-        assert db.schema_version == SCHEMA_VERSION == 2
+        assert db.schema_version == SCHEMA_VERSION
         assert db.count_games() == len(games)
         db.save_report_summary(Site.LICHESS, "l1", make_report())
         assert db.get_report_summary(Site.LICHESS, "l1") is not None
+
+
+def test_migration_to_players_groups_same_username(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version 2 → 3 : chaque compte synchronisé devient un joueur ; le même pseudo sur
+    les deux sites (sans casse) donne un seul joueur."""
+    from chess_analyzer.storage import database
+
+    path = tmp_path / "games.sqlite"
+    monkeypatch.setattr(database, "MIGRATIONS", database.MIGRATIONS[:2])
+    monkeypatch.setattr(database, "SCHEMA_VERSION", 2)
+    with GameDatabase(path) as old:
+        for site, name in [
+            (Site.LICHESS, "Pionnier"),
+            (Site.CHESSCOM, "pionnier"),
+            (Site.CHESSCOM, "autre"),
+            (Site.LICHESS, "solo"),
+        ]:
+            old.set_sync_state(SyncState(site, name, None, day(1)))
+    monkeypatch.undo()
+
+    with GameDatabase(path) as db:
+        assert db.schema_version == SCHEMA_VERSION == 3
+        players = {(p.lichess, p.chesscom) for p in db.list_players()}
+        assert players == {("Pionnier", "pionnier"), (None, "autre"), ("solo", None)}
+
+
+# --- Joueurs ----------------------------------------------------------------------------
+
+
+def test_save_player_creates_and_updates(db: GameDatabase) -> None:
+    """Un joueur a un pseudo Lichess et/ou Chess.com, éventuellement différents."""
+    flo = db.save_player("vtflosa", "  flo_cc ")
+    assert flo == Player(flo.player_id, "vtflosa", "flo_cc")
+    solo = db.save_player("", "alice")
+    assert solo.lichess is None
+    assert db.list_players() == [flo, solo]
+
+    renamed = db.save_player(None, "flo_cc", player_id=flo.player_id)
+    assert renamed == Player(flo.player_id, None, "flo_cc")
+    assert db.get_player(flo.player_id) == renamed
+    assert db.get_player(999) is None
+
+
+def test_save_player_rejects_invalid(db: GameDatabase) -> None:
+    """Aucun pseudo, pseudo déjà pris par un autre joueur (sans casse), joueur inconnu."""
+    flo = db.save_player("vtflosa", None)
+    with pytest.raises(ValueError, match="au moins un pseudo"):
+        db.save_player(" ", None)
+    with pytest.raises(ValueError, match="Lichess « VTFLOSA » est déjà"):
+        db.save_player("VTFLOSA", "autre")
+    with pytest.raises(LookupError):
+        db.save_player("x", None, player_id=999)
+    # garder son propre pseudo n'est pas un conflit
+    assert db.save_player("vtflosa", "cc", player_id=flo.player_id).chesscom == "cc"
+
+
+def test_list_games_by_accounts(db: GameDatabase, make_game: GameFactory) -> None:
+    """Les parties d'un joueur : celles de chacun de ses comptes, sur son propre site."""
+    db.add_games(
+        [
+            make_game(game_id="l1", date=day(1), white="flo_li", black="a"),
+            make_game(game_id="c1", site=Site.CHESSCOM, date=day(2), white="b", black="FLO_CC"),
+            # même pseudo, mais sur l'autre site : un autre joueur
+            make_game(game_id="c2", site=Site.CHESSCOM, date=day(3), white="flo_li", black="c"),
+            make_game(game_id="x1", date=day(4), white="alice", black="bob"),
+        ]
+    )
+    player = db.save_player("flo_li", "flo_cc")
+    assert [m.game_id for m in db.list_games(accounts=player.accounts)] == ["c1", "l1"]
+    assert db.count_games(accounts=player.accounts) == 2
+    assert db.list_games(accounts=[]) == []
+    assert db.count_games(accounts=[(Site.LICHESS, "alice")]) == 1
+
+
+def test_delete_player_cleans_database(db: GameDatabase, make_game: GameFactory) -> None:
+    """Retirer un compte supprime ses parties, leurs résumés et l'état de synchro ;
+    une partie contre un autre compte enregistré est gardée."""
+    db.add_games(
+        [
+            make_game(game_id="l1", date=day(1), white="flo_li", black="a"),
+            make_game(game_id="c1", site=Site.CHESSCOM, date=day(2), white="b", black="flo_cc"),
+            make_game(game_id="l2", date=day(3), white="flo_li", black="alice"),  # gardée
+            make_game(game_id="x1", date=day(4), white="alice", black="bob"),
+        ]
+    )
+    flo = db.save_player("flo_li", "flo_cc")
+    alice = db.save_player("alice", None)
+    db.save_report_summary(Site.LICHESS, "l1", make_report())
+    for site, name in flo.accounts:
+        db.set_sync_state(SyncState(site, name, day(3), day(5)))
+
+    assert db.delete_player(flo.player_id) == 2
+    assert [m.game_id for m in db.list_games()] == ["x1", "l2"]
+    assert db.get_report_summary(Site.LICHESS, "l1") is None
+    assert db.list_sync_states() == []
+    assert db.list_players() == [alice]
+    with pytest.raises(LookupError, match="introuvable"):
+        db.delete_player(flo.player_id)
+
+    # dernier compte : toutes ses parties partent
+    assert db.delete_player(alice.player_id) == 2
+    assert db.count_games() == 0
 
 
 # --- Résumés en lot, parties non analysées, occasions manquées --------------------------

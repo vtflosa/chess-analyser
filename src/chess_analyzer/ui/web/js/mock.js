@@ -13,19 +13,60 @@ function publish(key, value) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sameName = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
 
+// Un joueur factice par compte des données factices.
+const players = ACCOUNTS.map((a, i) => ({
+  player_id: i + 1,
+  lichess: a.site === "lichess" ? a.username : null,
+  chesscom: a.site === "chesscom" ? a.username : null,
+}));
+
+const accountsOf = (p) =>
+  [
+    ["lichess", p.lichess],
+    ["chesscom", p.chesscom],
+  ].filter(([, name]) => name);
+
+const playsIn = (g, accounts) =>
+  accounts.some(([site, name]) => g.site === site && (sameName(g.white, name) || sameName(g.black, name)));
+
+function playerDict(p) {
+  const accounts = accountsOf(p).map(([site, username]) => ({
+    site,
+    username,
+    last_game_date: null,
+    synced_at: null,
+    game_count: GAMES.filter((g) => playsIn(g, [[site, username]])).length,
+  }));
+  const game_count = GAMES.filter((g) => playsIn(g, accountsOf(p))).length;
+  return { ...p, accounts, game_count };
+}
+
 export const mockApi = {
   onState(key, callback) {
     (listeners[key] ??= []).push(callback);
   },
-  async get_accounts() {
-    return ACCOUNTS;
+  async get_players() {
+    return players.map(playerDict);
   },
-  async list_games(username, site, limit, offset) {
-    const games = GAMES.filter(
-      (g) =>
-        (!site || g.site === site) &&
-        (!username || sameName(g.white, username) || sameName(g.black, username)),
-    );
+  async save_player(playerId, lichess, chesscom) {
+    lichess = lichess?.trim() || null;
+    chesscom = chesscom?.trim() || null;
+    if (!lichess && !chesscom) throw new Error("Indique au moins un pseudo (Lichess ou Chess.com)");
+    let p = players.find((x) => x.player_id === playerId);
+    if (!p) players.push((p = { player_id: players.length + 1 }));
+    Object.assign(p, { lichess, chesscom });
+    return playerDict(p);
+  },
+  async delete_player(playerId) {
+    const i = players.findIndex((p) => p.player_id === playerId);
+    if (i < 0) throw new Error(`Compte introuvable : ${playerId}`);
+    const { game_count } = playerDict(players[i]);
+    players.splice(i, 1);
+    return { deleted_games: game_count }; // les données factices ne sont pas modifiées
+  },
+  async list_games(playerId, limit, offset) {
+    const player = players.find((p) => p.player_id === playerId);
+    const games = player ? GAMES.filter((g) => playsIn(g, accountsOf(player))) : GAMES;
     return { total: games.length, games: games.slice(offset, offset + limit) };
   },
   async open_game(site, gameId, username) {
