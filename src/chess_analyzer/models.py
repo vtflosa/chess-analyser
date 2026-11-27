@@ -467,6 +467,11 @@ class CoachRequest:
     style: CoachStyle = CoachStyle.COACH
     # Coup joué par l'adversaire du joueur à qui le coach parle (« ton adversaire… »).
     by_opponent: bool = False
+    # Les coups en clair (pièce, cases, pièce prise), pour que le LLM ne devine pas quelle
+    # pièce est sur une case : « le fou noir va de c8 en e6 et prend la tour blanche ».
+    played_text: str = ""
+    best_text: str = ""
+    reply_text: str = ""
 
 
 @dataclass(frozen=True, slots=True)

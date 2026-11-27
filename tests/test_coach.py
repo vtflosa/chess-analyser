@@ -15,7 +15,7 @@ from chess_analyzer.coach.llm_client import (
     ProviderError,
     clean_text,
 )
-from chess_analyzer.coach.prompt import build_messages, build_request, game_phase
+from chess_analyzer.coach.prompt import build_messages, build_request, describe_move, game_phase
 from chess_analyzer.config.secrets import MemoryKeyStore
 from chess_analyzer.models import (
     CoachModel,
@@ -93,6 +93,36 @@ def test_opponent_move_is_commented_from_the_opponent_side(
     assert "ton adversaire" not in mine_system
     short = build_messages(request_for(CoachStyle.SHORT, viewer="black"))[0]["content"]
     assert "« l'adversaire »" in short
+
+
+@pytest.mark.parametrize(
+    ("fen", "san", "expected"),
+    [
+        ("r1b1R3/p7/2p1R3/1p4k1/8/2P5/2P5/1K6 b - - 0 34", "Bxe6",
+         "le fou noir va de c8 en e6 et prend la tour blanche"),
+        ("r1b1R3/p7/2p1R3/1p4k1/8/2P5/2P5/1K6 b - - 0 34", "c5", "le pion noir va de c6 en c5"),
+        ("r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1", "exd6",
+         "le pion blanc va d'e5 en d6 et prend le pion noir en passant"),
+        ("r3k2r/8/8/3pP3/8/8/8/R3K2R w KQkq d6 0 1", "O-O-O", "les blancs font le grand roque"),
+        ("1n5k/P7/8/8/8/8/8/K7 w - - 0 1", "axb8=Q+",
+         "le pion blanc va d'a7 en b8 et prend le cavalier noir, et devient une dame (échec)"),
+    ],
+)  # fmt: skip
+def test_describe_move(fen: str, san: str, expected: str) -> None:
+    """Le coup en clair : le LLM n'a plus à deviner quelle pièce est sur une case."""
+    board = chess.Board(fen)
+    assert describe_move(board, board.parse_san(san)) == expected
+
+
+def test_facts_name_the_pieces(request_for: Callable[..., CoachRequest]) -> None:
+    """Coup joué, meilleur coup et réponse de l'adversaire décrits en clair dans les faits."""
+    r = request_for()
+    facts = build_messages(r)[1]["content"]
+    assert r.played_text.startswith("le pion blanc va d'a2 en a3")
+    assert "prend le cavalier noir" in r.best_text  # Nxe5
+    assert f"Le coup joué, en clair : {r.played_text}." in facts
+    assert f"Meilleur coup selon le moteur : Nxe5 ({r.best_text})." in facts
+    assert "Premier coup de cette réponse, en clair : " in facts
 
 
 def test_no_username_sent(request_for: Callable[..., CoachRequest]) -> None:

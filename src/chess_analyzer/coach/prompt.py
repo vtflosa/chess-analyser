@@ -55,6 +55,56 @@ Règles :
 - {style}"""
 
 
+# Nom et genre des pièces, pour décrire un coup en clair.
+_PIECES = {
+    chess.PAWN: ("pion", "m"),
+    chess.KNIGHT: ("cavalier", "m"),
+    chess.BISHOP: ("fou", "m"),
+    chess.ROOK: ("tour", "f"),
+    chess.QUEEN: ("dame", "f"),
+    chess.KING: ("roi", "m"),
+}
+
+
+def _piece(piece_type: chess.PieceType, color: chess.Color) -> str:
+    """« la tour blanche », « le fou noir »."""
+    name, gender = _PIECES[piece_type]
+    if gender == "f":
+        return f"la {name} {'blanche' if color == chess.WHITE else 'noire'}"
+    return f"le {name} {'blanc' if color == chess.WHITE else 'noir'}"
+
+
+def describe_move(board: chess.Board, move: chess.Move) -> str:
+    """Le coup en clair : pièce jouée, cases, pièce prise, roque, promotion, échec.
+
+    Ex. « le fou noir va de c8 en e6 et prend la tour blanche ». `board` : position avant.
+    """
+    piece = board.piece_at(move.from_square)
+    if piece is None:
+        return board.san(move)
+    color = piece.color
+    if board.is_castling(move):
+        side = "petit roque" if board.is_kingside_castling(move) else "grand roque"
+        text = f"{'les blancs' if color == chess.WHITE else 'les noirs'} font le {side}"
+    else:
+        origin = chess.square_name(move.from_square)
+        of = "d'" if origin[0] in "ae" else "de "  # « d'e5 », « de c8 »
+        text = (
+            f"{_piece(piece.piece_type, color)} va {of}{origin} "
+            f"en {chess.square_name(move.to_square)}"
+        )
+        if board.is_en_passant(move):
+            text += f" et prend {_piece(chess.PAWN, not color)} en passant"
+        elif (captured := board.piece_at(move.to_square)) is not None:
+            text += f" et prend {_piece(captured.piece_type, captured.color)}"
+        if move.promotion:
+            name, gender = _PIECES[move.promotion]
+            text += f", et devient {'une' if gender == 'f' else 'un'} {name}"
+    if board.gives_check(move):
+        text += " (échec)"
+    return text
+
+
 def game_phase(board: chess.Board) -> str:
     """« ouverture », « milieu de partie » ou « finale » (heuristique simple)."""
     material = sum(
@@ -113,6 +163,9 @@ def build_request(
         best_move=board.san(best),
         best_line=board.variation_san(pv),
         reply_line=after_board.variation_san(reply) if reply else "",
+        played_text=describe_move(board, chess.Move.from_uci(move.uci)),
+        best_text=describe_move(board, best),
+        reply_text=describe_move(after_board, reply[0]) if reply else "",
         eval_before=_eval_text(analysis, ply - 1, chess960),
         eval_after=_eval_text(analysis, ply, chess960),
         win_before=move.win_before,
@@ -172,13 +225,18 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
         f"Chances de gain {who} : {round(request.win_before)} % avant le coup, "
         f"{round(request.win_after)} % après."
     )
+    if request.played_text:
+        facts.append(f"Le coup joué, en clair : {request.played_text}.")
     if request.best_move == request.san:
         facts.append("Le coup joué est aussi le meilleur coup selon le moteur.")
     else:
-        facts.append(f"Meilleur coup selon le moteur : {request.best_move}.")
+        best = f" ({request.best_text})" if request.best_text else ""
+        facts.append(f"Meilleur coup selon le moteur : {request.best_move}{best}.")
     if request.reply_line:
         replier = "du joueur" if request.by_opponent else "de l'adversaire"
         facts.append(f"Meilleure réponse {replier} après le coup joué : {request.reply_line}.")
+        if request.reply_text:
+            facts.append(f"Premier coup de cette réponse, en clair : {request.reply_text}.")
     else:
         facts.append(f"La partie est terminée après ce coup ({request.eval_after}).")
     facts += [
