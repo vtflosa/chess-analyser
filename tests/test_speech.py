@@ -222,9 +222,18 @@ class Factory:
         return synth
 
 
-def test_speaker_uses_piper_by_default_and_converts_notation() -> None:
+PIPER = SpeechSettings(engine=SpeechEngine.PIPER)
+
+
+def test_speaker_uses_edge_by_default() -> None:
     factory = Factory()
-    audio = Speaker(SpeechSettings(), factory).speak("Après Qc3, c'est perdu.")
+    audio = Speaker(SpeechSettings(), factory).speak("Bonjour")
+    assert (audio.engine, audio.voice) == (SpeechEngine.EDGE, "fr-FR-DeniseNeural")
+
+
+def test_speaker_piper_converts_notation() -> None:
+    factory = Factory()
+    audio = Speaker(PIPER, factory).speak("Après Qc3, c'est perdu.")
     assert audio.engine is SpeechEngine.PIPER and audio.voice == "fr_FR-siwis-medium"
     assert audio.data == "Après dame c3, c'est perdu.".encode()
     assert audio.note is None
@@ -250,7 +259,7 @@ def test_speaker_falls_back_to_piper() -> None:
 def test_speaker_piper_failure() -> None:
     factory = Factory({SpeechEngine.PIPER: VoiceError("Téléchargement de la voix impossible")})
     with pytest.raises(SpeechError, match="Lecture impossible : Téléchargement"):
-        Speaker(SpeechSettings(), factory).speak("Bonjour")
+        Speaker(PIPER, factory).speak("Bonjour")
 
 
 def test_speaker_empty_text() -> None:
@@ -260,11 +269,11 @@ def test_speaker_empty_text() -> None:
 
 def test_speaker_reuses_synthesizers_and_follows_updates() -> None:
     factory = Factory()
-    speaker = Speaker(SpeechSettings(), factory)
+    speaker = Speaker(PIPER, factory)
     speaker.speak("un")
     speaker.speak("deux")
     assert factory.created[(SpeechEngine.PIPER, "fr_FR-siwis-medium")].texts == ["un", "deux"]
-    speaker.update(SpeechSettings(piper_voice="fr_FR-tom-medium"))
+    speaker.update(SpeechSettings(engine=SpeechEngine.PIPER, piper_voice="fr_FR-tom-medium"))
     assert speaker.speak("trois").voice == "fr_FR-tom-medium"
     assert len(factory.created) == 2
 

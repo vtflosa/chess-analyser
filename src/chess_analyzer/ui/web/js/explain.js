@@ -42,8 +42,13 @@ function coachBlock(comment, speech, download) {
     return `<div class="coach error">${escapeHtml(comment.text)}</div>${button}`;
   }
   const seconds = comment.duration_s.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+  // Commentaire standard (sans LLM) : pas de durée à afficher.
+  const source =
+    comment.provider === "standard"
+      ? escapeHtml(comment.provider_label)
+      : `${escapeHtml(comment.provider_label)} · ${seconds} s`;
   return `<div class="coach">${escapeHtml(comment.text)}
-    <div class="source">${escapeHtml(comment.provider_label)} · ${seconds} s</div>
+    <div class="source">${source}</div>
     ${comment.failures?.length ? `<div class="source failures">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
     ${speechBlock(speech, download)}</div>`;
 }

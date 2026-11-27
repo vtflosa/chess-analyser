@@ -15,6 +15,7 @@ dependencies = [
     "httpx",
     "keyring",
     "litellm",
+    "edge-tts",
     "piper-tts",
     "pywebview",
     "tomli-w",
@@ -22,7 +23,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "ruff", "responses", "respx"]
-# Voix en ligne de Microsoft (option de lecture à voix haute, repli sur Piper).
+# Ancienne option (edge-tts fait maintenant partie des dépendances) : gardée pour les
+# commandes `pip install -e ".[tts-online]"` déjà écrites.
 tts-online = ["edge-tts"]
 
 [project.scripts]
@@ -33,7 +35,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 # Interface web (HTML, CSS, JS, bibliothèques copiées) livrée avec le paquet.
-chess_analyzer = ["ui/web/**/*"]
+chess_analyzer = ["ui/web/**/*", "analysis/openings/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

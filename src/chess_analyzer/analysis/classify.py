@@ -27,6 +27,7 @@ import statistics
 import sys
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 
 import chess
 
@@ -364,6 +365,34 @@ def evaluate_move(
             board, move, before.best_move, max(0.0, win_before - win_after), previous
         ),
     )
+
+
+# Catégories remplacées par « coup théorique » dans le livre d'ouverture. Une erreur ou
+# une gaffe reste signalée même si la ligne a un nom (gambits douteux du livre).
+BOOK_REPLACES = frozenset(
+    {
+        MoveCategory.GREAT,
+        MoveCategory.BEST,
+        MoveCategory.EXCELLENT,
+        MoveCategory.GOOD,
+        MoveCategory.FORCED,
+        MoveCategory.INACCURACY,
+    }
+)
+
+
+def mark_book_moves(moves: Sequence[MoveEval], book_plies: int) -> list[MoveEval]:
+    """Classe « coup théorique » les `book_plies` premiers coups (voir `BOOK_REPLACES`).
+
+    La précision du coup ne change pas (formule de Lichess) ; la marque d'occasion
+    manquée est retirée, puisque le coup suit la théorie.
+    """
+    return [
+        replace(m, category=MoveCategory.BOOK, missed=None)
+        if i < book_plies and m.category in BOOK_REPLACES
+        else m
+        for i, m in enumerate(moves)
+    ]
 
 
 # --- Rapport de partie ------------------------------------------------------------------

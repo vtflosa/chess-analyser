@@ -34,6 +34,7 @@ chess-analyser/
 │   ├── app.py                # crée l'Api et la fenêtre pywebview (seul import de webview)
 │   ├── models.py             # dataclasses partagées
 │   ├── downloads.py          # téléchargement + vérification SHA-256 (Stockfish, voix)
+│   ├── translate.py          # français : noms d'ouvertures et fins de partie venus des sites
 │   ├── config/
 │   │   ├── settings.py       # paramètres TOML (style du coach, chaîne de modèles)
 │   │   └── secrets.py        # clés API dans le trousseau (keyring), fournisseurs
@@ -49,11 +50,14 @@ chess-analyser/
 │   │   ├── engine.py         # Stockfish via chess.engine, pool de moteurs
 │   │   ├── stockfish_install.py  # téléchargement de la version épinglée
 │   │   ├── classify.py       # win %, précision, catégories, rapport
+│   │   ├── book.py           # livre d'ouvertures (coups théoriques), lu depuis openings/book.tsv
+│   │   ├── openings/         # TSV de lichess-org/chess-openings (CC0) + book.tsv pré-calculé
 │   │   ├── arrows.py         # flèches des 2 meilleurs coups
 │   │   └── game_analyzer.py  # Game -> GameReport (parallèle)
 │   ├── coach/
 │   │   ├── prompt.py         # faits du moteur -> messages (consignes selon le style)
-│   │   └── llm_client.py     # Coach : chaîne de modèles + repli (litellm)
+│   │   ├── llm_client.py     # Coach : chaîne de modèles + repli (litellm)
+│   │   └── standard.py       # commentaires préparés (théorique, meilleur, excellent, bon) sans LLM
 │   ├── speech/
 │   │   ├── voices.py         # voix Piper épinglées (commit Hugging Face + SHA-256)
 │   │   ├── text.py           # notation restante -> français oral (Qc3 -> « dame c3 »)
@@ -71,6 +75,7 @@ chess-analyser/
 │           │                 # moves, navigation, format, api, mock, mock-data (généré)
 │           └── vendor/       # chessground, ECharts (versions épinglées, voir vendor/README.md)
 ├── tools/make_mock_data.py   # régénère js/mock-data.js (vraies analyses Stockfish des fixtures)
+├── tools/make_opening_book.py  # régénère analysis/openings/book.tsv depuis les TSV de Lichess
 └── tests/
     ├── fixtures/             # réponses JSON / NDJSON enregistrées
     └── test_*.py
@@ -100,7 +105,7 @@ chess-analyser/
 | Stockage | **SQLite** (`sqlite3` de la stdlib) + export PGN |
 | Concurrence | threads (appels pywebview, `ThreadPoolExecutor` pour le pool de moteurs) ; pas d'asyncio |
 | LLM | **litellm**, avec une liste de modèles et un fallback automatique |
-| Synthèse vocale | **Piper** (`piper-tts` 1.8, local, GPL-3) par défaut, **edge-tts** en option (`[tts-online]`), derrière la même interface |
+| Synthèse vocale | **edge-tts** (en ligne, Microsoft) par défaut, **Piper** (`piper-tts` 1.8, local, GPL-3) en repli automatique ou au choix, derrière la même interface |
 | Lecture audio | élément HTML5 `<audio>` sur un **data URI** (WAV/MP3 produit en mémoire par Python, pas de fichier temporaire) ; WebKitGTK passe par GStreamer |
 | Paramètres | fichier **TOML** (`~/.config/chess_analyzer/config.toml`, lecture `tomllib`, écriture `tomli-w`) |
 | Secrets | **keyring** (trousseau de Linux Mint) — jamais en clair, jamais dans le dépôt |
@@ -123,15 +128,14 @@ pip install --upgrade pip
 pip install -e ".[dev]"
 python -m chess_analyzer.analysis.stockfish_install   # Stockfish 19 vérifié, sans sudo
 python -m chess_analyzer.speech.voices   # voix Piper siwis (63 Mo, sinon téléchargée à la 1re lecture)
-pip install -e ".[tts-online]"           # facultatif : voix en ligne edge-tts
 python -m chess_analyzer                 # lancer l'application (--debug : inspecteur web, --db FICHIER)
 pytest                                   # lancer les tests (pytest -m "not engine and not piper" sans Stockfish ni voix)
 ```
 
 Dépendances (`pyproject.toml`, layout `src/`, setuptools, fichiers `ui/web/**` en `package-data`) :
 
-- **runtime actuel** : `berserk`, `chess`, `httpx`, `keyring`, `litellm`, `piper-tts`, `pywebview`, `tomli-w`
-- **optionnel `[tts-online]`** : `edge-tts` (voix en ligne de Microsoft)
+- **runtime actuel** : `berserk`, `chess`, `edge-tts`, `httpx`, `keyring`, `litellm`, `piper-tts`, `pywebview`, `tomli-w`
+- **`[tts-online]`** : ancienne option (edge-tts), gardée pour les commandes déjà écrites
 - **dev `[dev]`** : `pytest`, `ruff`, `responses`, `respx`
 
 Développer l'interface dans un navigateur, sans Python : `python -m http.server 8765 -d src/chess_analyzer/ui/web`. Hors pywebview, `js/api.js` bascule sur `js/mock.js` (bandeau « Données factices »). `js/mock-data.js` est **généré** par `game_view()` à partir des fixtures de tests (ne pas l'éditer à la main).
@@ -181,7 +185,7 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
     - **Prise manquée** : le meilleur coup gagnait ≥ 2 points de matériel (`material_won`, même échange simple que le sacrifice ; prendre la même pièce autrement ne compte pas) ;
     - **Occasion manquée** (« Miss » de Chess.com) : le coup adverse précédent était une erreur ou une gaffe ;
     - si les deux s'appliquent, on garde « prise manquée ». Constantes `MISSED_MIN_LOSS`, `MISSED_CAPTURE_MIN_GAIN`.
-  - Pas encore de catégorie « Livre » (ouvertures)
+  - **Coup théorique** (`MoveCategory.BOOK`, `analysis/book.py`) : livre = toutes les positions des 3 865 lignes de `lichess-org/chess-openings` (CC0, commit épinglé `SOURCE_COMMIT`, ≈ 8 000 positions, clé Zobrist). Rejouer les lignes prend 2,5 s → `openings/book.tsv` pré-calculé (`tools/make_opening_book.py`, relu en 11 ms ; un test vérifie qu'il est à jour). Un coup est théorique si tous les coups depuis la position de départ standard l'ont été (transpositions comprises). `mark_book_moves` remplace meilleur / excellent / bon / très bon / forcé / imprécision par « Coup théorique » (précision inchangée, marque manquée retirée) ; **erreur et gaffe restent signalées** (gambits douteux nommés). Liste des coups : couleur « livre », pas de symbole.
 
 ### coach/
 - Le prompt fournit **les faits du moteur** : coup joué, catégorie et marque manquée, meilleur coup, meilleure suite (6 demi-coups en SAN), **meilleure réponse de l'adversaire après le coup joué** (c'est elle qui montre pourquoi un coup est mauvais, ex. `5...Bb4` qui cloue la dame), évaluations avant/après, chances de gain, phase de jeu (finale si matériel hors pions ≤ 13 ; ouverture jusqu'au coup 12), Elo des deux joueurs, FEN. **Aucun pseudo** n'est envoyé. Le LLM **explique** ; il ne doit pas analyser lui-même ni inventer de variantes.
@@ -191,11 +195,12 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 - **Constaté le 27/11/2026** : `gemini-flash-latest` en 503 « high demand » de façon répétée (parfois délai de 30 s dépassé), `gemini-flash-lite-latest` répond en 0,6 s, `gemini-2.5-flash` n'est plus ouvert aux nouveaux utilisateurs ; Mistral renvoie 402 `billing_no_api_budget_configured` tant que le forfait gratuit « Experiment » n'est pas activé dans la console. `max_tokens` large (2048) : Gemini récents et gpt-oss « réfléchissent » sur ce budget.
 - litellm s'importe en **≈ 5 s** : import différé au premier commentaire (`LiteLLMClient`). `Coach` ne dépend pas de litellm (protocole `LLMClient`, `ProviderError(kind)`), testé avec un faux client ; la traduction des exceptions litellm est testée avec `monkeypatch` sur `litellm.completion`.
 - **Clés API** : trousseau GNOME via `keyring` (service `chess-analyzer`, nom = fournisseur), repli sur `GEMINI_API_KEY` / `MISTRAL_API_KEY` / `GROQ_API_KEY` / `ANTHROPIC_API_KEY` pour le développement. Saisies dans ⚙ Paramètres ; l'API ne renvoie **jamais** la clé, seulement `configured`. Les tests utilisent un backend keyring en mémoire, jamais le vrai trousseau.
+- **Commentaires standards** (`coach/standard.py`, choix de Florian) : coup théorique (avec le nom de l'ouverture du livre, en anglais), meilleur, excellent ou bon coup → texte préparé, instantané, sans LLM (`provider` = `standard`, « Commentaire standard », pas de durée affichée). Plusieurs formulations par catégorie (choisie selon le demi-coup), style respecté (`short` impersonnel, `detailed` + une phrase), notation convertie par `speakable`. Les autres catégories (brillant, très bon, forcé, fautes) passent par le LLM.
 - CLI : `python -m chess_analyzer.coach.llm_client --last <pseudo> --ply N [--style …] [--dry-run]`.
 
 ### speech/
 - Interface : `Synthesizer.synthesize(text) -> SpeechAudio` (octets en mémoire). `Speaker.speak(text)` passe le texte par `speakable`, choisit le moteur selon `[speech]`, et **se rabat sur Piper** si edge-tts échoue (`note` affichée). L'arrêt de la lecture se fait côté JS (`<audio>`).
-- **Choix de Florian** : Piper par défaut, voix **`fr_FR-siwis-medium`** (femme), `fr_FR-tom-medium` (homme) au choix ; **lecture automatique** dès que le commentaire arrive (désactivable), boutons ⏹ Stop / 🔊 Réécouter ; edge-tts en option (`fr-FR-DeniseNeural` / `fr-FR-HenriNeural`), qui envoie le texte du commentaire (sans pseudo) à Microsoft.
+- **Choix de Florian** : **edge-tts par défaut** (`fr-FR-DeniseNeural` / `fr-FR-HenriNeural`, envoie le texte du commentaire, sans pseudo, à Microsoft), repli automatique sur Piper (voix **`fr_FR-siwis-medium`** femme, `fr_FR-tom-medium` homme) ; **lecture automatique** dès que le commentaire arrive (désactivable), boutons ⏹ Stop / 🔊 Réécouter.
 - **Voix Piper épinglées** comme Stockfish : URL sur un **commit fixe** du dépôt Hugging Face `rhasspy/piper-voices` (`VOICES_COMMIT`), taille et SHA-256 par fichier (`.onnx` + `.onnx.json`), installées dans `~/.local/share/chess_analyzer/voices/<nom>/` (dossier temporaire puis renommage). Téléchargées à la première lecture (progression publiée dans `state.speech`) ou par la CLI `speech.voices`.
 - Mesures (i7-6700) : siwis chargement 0,5 s, synthèse **0,8 s pour 15 s** de parole (22 kHz, ≈ 40 Ko/s de WAV) ; tom 1,7 s (44 kHz, fichiers 2× plus gros) ; edge-tts ≈ 1,8 s (MP3 24 kHz, ≈ 20 Ko pour une phrase).
 - `PiperVoice` chargé une fois par voix et protégé par un verrou (appels pywebview sur plusieurs threads) ; import de `piper` différé.
@@ -210,10 +215,13 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
   - **⚙ Paramètres** (`<dialog>` sur l'accueil) : style du commentaire, lecture à voix haute (automatique ou non, moteur — edge-tts grisé s'il n'est pas installé —, voix avec « installée » / « 63 Mo à télécharger »), une ligne par fournisseur (état, champ masqué, Enregistrer/Effacer, adresse pour obtenir la clé).
 - **`AnalysisService`** (un thread, possède le pool de moteurs) : `analyse_now` (partie ouverte, prioritaire : interrompt l'arrière-plan à la position suivante, annule la demande prioritaire précédente) ; arrière-plan des parties sans résumé, plus récentes d'abord, pause, `wake()` après une synchro ; parties illisibles sautées pour la session ; sans Stockfish, message clair et l'arrière-plan s'arrête. Publie `background`, `summary`, `analysis` dans `window.state`. Démarré par `webview.start(service.start)`, arrêté à la fermeture.
 - `api.py` : `get_players` (comptes avec état de synchro et nombre de parties), `save_player(player_id, lichess, chesscom)` (création ou modification, sans téléchargement), `delete_player(player_id)` (→ `{deleted_games}`, vide les analyses et commentaires en cache), `list_games(player_id, limit, offset)` (avec `summary` de chaque partie), `open_game`, `analyse_game` (→ `analysis_view`, `None` si une autre partie a été ouverte ; garde les 5 dernières `GameAnalysis` pour le coach et **vide les commentaires** de la partie, car une réanalyse peut changer le meilleur coup), `comment(site, id, ply)` (cache par partie, demi-coup et style), `speak(site, id, ply)` (lit le commentaire en cache → `{audio: data URI, engine, voice, note}`, cache de 20 audios, un repli n'est pas gardé), `get_settings` (avec `speech` : moteurs, voix et leur état) / `set_coach_style` / `set_api_key` / `set_speech`, `set_background_paused`, `background_status`, `sync` (une seule à la fois, progression publiée dans `state.sync`), `cancel_sync`. Les exceptions deviennent des promesses rejetées côté JS ; messages en français. Les méthodes/attributs privés (`_…`) ne sont pas exposés par pywebview.
-- `game_view(game, username)` : position de départ (FEN, Chess960 respectés) + pour chaque demi-coup `ply`, `move_number`, `is_white`, `san`, `uci`, `fen`, `last_move`, `check`, `turn` ; orientation = couleur du compte ; `termination` (Lichess traduit, « Normal » masqué).
+- `game_view(game, username)` : position de départ (FEN, Chess960 respectés) + pour chaque demi-coup `ply`, `move_number`, `is_white`, `san`, `uci`, `fen`, `last_move`, `check`, `turn` ; orientation = couleur du compte ; `termination` traduite (`termination_fr`, « Normal » masqué).
+- **Tout en français** (`translate.py`) : fins de partie de Lichess et de Chess.com (« X won by checkmate » → « X gagne par échec et mat », « Game drawn by agreement » → « Nulle par accord mutuel »…) ; noms d'ouvertures (`opening_fr`) des deux formats (Lichess « French Defense: Exchange Variation », Chess.com « French Defense Exchange Variation 3...exd5 » sans apostrophes) : dictionnaire `PHRASES` (familles et expressions courantes) + règles (« X Variation » → « variante X », adjectifs accordés, « Accepted » → « accepté(e) »), noms propres gardés, coups de Chess.com conservés (« O O » → « O-O »). Traduction **à l'affichage** (`meta_to_dict`, commentaires standards) : la base garde les noms des sites. Vérifié sur les 138 noms de la base, les 3 865 du livre et **4 061 noms Chess.com** collectés le 27/11/2026 sur 24 mois de parties d'Hikaru (11 132 parties, outil temporaire non gardé ; l'API Chess.com refuse les archives de MagnusCarlsen : 404). Règles en plus : adjectifs de nationalité juste après le nom (« défense sicilienne fermée »), préfixes liés (« semi-classique », « anti-Colle »), adjectifs composés (« est-indienne »), expression connue détachée en fin de segment ; il reste surtout des noms propres (Najdorf, Pterodactyl, Grand Prix…).
 - `analysis_view(analysis)` : pour chaque position `win_white`, `eval`, `arrows` (`orig`, `dest`, `width`, `opacity`, `rank`), `best_line` ; pour chaque coup catégorie, symbole, précision, `missed`, meilleur coup en SAN, chances de gain, `best_gain`. Flèches chessground : brosses `best` (opaque) / `second` (60 %), `modifiers.lineWidth` = 15 × `width` (min 4).
 - Barre d'état : `status(message, isError, progress)` ; pendant l'analyse, barre de progression de gauche à droite (couleur des cases claires). Coordonnées de l'échiquier agrandies (≈ 1/28 de l'échiquier, en gras).
 - **Icône** : `webview.start(icon=…)` + `GLib.set_prgname("chess-analyzer")` (classe de fenêtre X11) ; un raccourci `.desktop` doit avoir `StartupWMClass=chess-analyzer` pour que la barre des tâches de Cinnamon l'associe à la fenêtre.
+- **Démarrage** : fenêtre agrandie (`maximized=True`) ; le dernier compte affiché est rétabli (`[ui] last_player` du TOML, `get_last_player` / `set_last_player`, oublié si le compte est retiré) et **mis à jour automatiquement**, comme à chaque changement de compte (« Tous les comptes » = tous). Un compte mis à jour il y a moins de 5 min est sauté (`AUTO_SYNC_MIN_INTERVAL_MS`, Lichess passe vite en 429) ; pendant une synchro, la suivante attend (`pendingSync`) ; ajouter un compte annule la synchro automatique en cours.
+- ⚙ Paramètres : adresses des clés API cliquables (`target="_blank"` → navigateur du système, `OPEN_EXTERNAL_LINKS_IN_BROWSER` de pywebview).
 - Navigation (écran de partie seulement) : ← → coup par coup, ↑/Début et ↓/Fin, **F** pour tourner l'échiquier, **Échap** pour revenir à la liste, clic dans la liste des coups ou sur le graphique.
 - Ne jamais lancer Stockfish, le réseau, le LLM ou la synthèse vocale autrement que via un appel `Api` (thread séparé).
 - Lecture automatique : WebKitGTK n'exige pas de geste utilisateur pour `audio.play()` (pywebview ne change pas `media-playback-requires-user-gesture`), donc la lecture peut démarrer après l'`await` du commentaire.
@@ -240,7 +248,7 @@ Le `.venv/`, les bases SQLite locales, les fichiers WAV générés et les voix P
 
 ## État actuel
 
-- **Étapes 1 à 5 terminées** (5a coach LLM, 5b lecture à voix haute ; ≈ 390 tests, `pytest -m "not engine and not piper"` sans Stockfish ni voix). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
+- **Étapes 1 à 5 terminées** (5a coach LLM, 5b lecture à voix haute ; ≈ 452 tests, `pytest -m "not engine and not piper"` sans Stockfish ni voix). Testé en réel avec **Pionnier** sur Lichess et Chess.com.
 - `sources/` : Lichess (berserk, filtre `perfType`, `since - 1 ms`) et Chess.com (httpx) avec CLI ; `InMemorySource` pour les tests.
 - `storage/` : `GameDatabase` (schéma v3 : `games`, `sync_state`, `reports`, `players` ; `get_report_summaries`, `unanalysed_games`, `save_player`) avec CLI `stats|list|export` ; `Synchronizer` avec CLI.
 - `analysis/` : installateur Stockfish 19, `StockfishEngine` + pool, `classify` (catégories + prises/occasions manquées), `arrows`, `GameAnalyzer` (profondeur 14, MultiPV 2, parallèle, `analyse_*_detailed` → `GameAnalysis`) avec CLI.

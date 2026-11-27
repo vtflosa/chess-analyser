@@ -38,7 +38,8 @@ from typing import Protocol
 import chess
 import chess.pgn
 
-from chess_analyzer.analysis.classify import build_report, evaluate_move
+from chess_analyzer.analysis.book import load_book
+from chess_analyzer.analysis.classify import build_report, evaluate_move, mark_book_moves
 from chess_analyzer.models import (
     Game,
     GameAnalysis,
@@ -175,6 +176,7 @@ class GameAnalyzer:
         for i, move in enumerate(moves):
             previous = evals[-1] if evals else None
             evals.append(evaluate_move(boards[i], move, analyses[i], analyses[i + 1], previous))
+        evals = mark_book_moves(evals, load_book().book_plies(boards[0], moves))
         report = build_report(evals, self._engines[0].name, depth)
         return GameAnalysis(report=report, positions=tuple(analyses))
 

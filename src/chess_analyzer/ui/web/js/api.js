@@ -44,6 +44,8 @@ export function onState(key, callback) {
 }
 
 export const getPlayers = () => backend.get_players();
+export const getLastPlayer = () => backend.get_last_player();
+export const setLastPlayer = (playerId) => backend.set_last_player(playerId);
 export const savePlayer = (playerId, lichess, chesscom) => backend.save_player(playerId, lichess, chesscom);
 export const deletePlayer = (playerId) => backend.delete_player(playerId);
 export const listGames = (playerId, limit, offset) => backend.list_games(playerId, limit, offset);

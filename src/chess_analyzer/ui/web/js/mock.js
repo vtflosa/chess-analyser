@@ -13,6 +13,8 @@ function publish(key, value) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const sameName = (a, b) => a && b && a.toLowerCase() === b.toLowerCase();
 
+let lastPlayer = null;
+
 // Un joueur factice par compte des données factices.
 const players = ACCOUNTS.map((a, i) => ({
   player_id: i + 1,
@@ -44,6 +46,12 @@ function playerDict(p) {
 export const mockApi = {
   onState(key, callback) {
     (listeners[key] ??= []).push(callback);
+  },
+  async get_last_player() {
+    return lastPlayer;
+  },
+  async set_last_player(playerId) {
+    lastPlayer = playerId;
   },
   async get_players() {
     return players.map(playerDict);

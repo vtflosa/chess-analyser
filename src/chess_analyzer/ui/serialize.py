@@ -17,6 +17,7 @@ from chess_analyzer.models import (
     SyncReport,
     SyncState,
 )
+from chess_analyzer.translate import opening_fr
 
 
 def _date(value: datetime | None) -> str | None:
@@ -36,7 +37,7 @@ def meta_to_dict(meta: GameMeta) -> dict[str, Any]:
         "time_control": meta.time_control,
         "result": str(meta.result),
         "eco": meta.eco,
-        "opening": meta.opening,
+        "opening": opening_fr(meta.opening),  # la base garde le nom anglais du site
     }
 
 

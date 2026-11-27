@@ -14,12 +14,14 @@ import os
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.coach.llm_client import Coach
 from chess_analyzer.coach.prompt import build_request
+from chess_analyzer.coach.standard import STANDARD_LABEL, STANDARD_PROVIDER, standard_comment_for
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
 from chess_analyzer.config.settings import Settings, load_settings, save_settings
 from chess_analyzer.models import (
@@ -122,6 +124,18 @@ class Api:
         with self._db() as db:
             return [_player_dict(db, p) for p in db.list_players()]
 
+    def get_last_player(self) -> int | None:
+        """Compte affiché à la dernière utilisation (`None` : tous les comptes)."""
+        return load_settings(self._settings_path).last_player
+
+    def set_last_player(self, player_id: int | None) -> None:
+        """Mémorise le compte affiché (fichier de paramètres), pour la prochaine ouverture."""
+        settings = load_settings(self._settings_path)
+        save_settings(
+            replace(settings, last_player=int(player_id) if player_id else None),
+            self._settings_path,
+        )
+
     def save_player(
         self, player_id: int | None, lichess: str | None, chesscom: str | None
     ) -> dict[str, Any]:
@@ -145,6 +159,8 @@ class Api:
         try:
             with self._db() as db:
                 deleted = db.delete_player(int(player_id))
+            if self.get_last_player() == int(player_id):
+                self.set_last_player(None)
         finally:
             self._sync_lock.release()
         with self._cache_lock:  # analyses et commentaires gardés pour des parties supprimées
@@ -218,9 +234,11 @@ class Api:
     # --- Coach ---------------------------------------------------------------------------
 
     def comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
-        """Commentaire du LLM sur le demi-coup `ply` d'une partie analysée (mis en cache)."""
-        if self._coach is None:
-            raise RuntimeError("Coach indisponible")
+        """Commentaire du demi-coup `ply` d'une partie analysée (mis en cache).
+
+        Coup théorique, meilleur, excellent ou bon coup : commentaire standard préparé
+        (`provider` = "standard", sans appel au LLM). Sinon, le coach LLM.
+        """
         key = (_parse_site(site), game_id)
         style = load_settings(self._settings_path).coach_style
         with self._cache_lock:
@@ -231,6 +249,21 @@ class Api:
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
+        standard = standard_comment_for(analysis, int(ply), style, chess960)
+        if standard is not None:
+            result: dict[str, Any] = {
+                "text": standard,
+                "provider": STANDARD_PROVIDER,
+                "provider_label": STANDARD_LABEL,
+                "model": "",
+                "duration_s": 0.0,
+                "failures": [],
+            }
+            with self._cache_lock:
+                self._comments[(*key, ply, style)] = result
+            return result
+        if self._coach is None:
+            raise RuntimeError("Coach indisponible")
         request = build_request(analysis, int(ply), meta, style, chess960)
         response = self._coach.comment(request)
         result = {

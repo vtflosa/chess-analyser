@@ -10,7 +10,9 @@ function cell(ply, analysis) {
   const miss = a?.missed
     ? `<span class="miss ${a.missed}" title="${escapeHtml(a.missed_label)}">${MISS_ICONS[a.missed]}</span>`
     : "";
-  return `<li class="move" data-ply="${ply.ply}">${escapeHtml(ply.san)}${sym}${miss}</li>`;
+  // Coup théorique : couleur à part, sans symbole (comme le livre de Chess.com).
+  const book = a?.category === "book" ? ` book" title="Coup théorique` : "";
+  return `<li class="move${book}" data-ply="${ply.ply}">${escapeHtml(ply.san)}${sym}${miss}</li>`;
 }
 
 export function createMoveList(element, onSelect) {

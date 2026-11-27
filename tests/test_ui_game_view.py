@@ -56,7 +56,7 @@ def test_chesscom_pgn_with_clocks(make_game: GameFactory) -> None:
     view = game_view(make_game(pgn=data["pgn"]))
     assert view["plies"][0]["san"] == "e4"
     assert len(view["plies"]) > 40
-    assert view["termination"] == "pionnier won by resignation"
+    assert view["termination"] == "pionnier gagne par abandon"  # traduit
 
 
 def test_view_is_json_serializable(make_game: GameFactory) -> None:

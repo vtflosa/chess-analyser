@@ -15,7 +15,7 @@ Exemple :
     ]
 
     [speech]
-    engine = "piper"                    # piper (local) | edge (en ligne, edge-tts)
+    engine = "edge"                     # edge (en ligne, edge-tts) | piper (local)
     piper_voice = "fr_FR-siwis-medium"
     edge_voice = "fr-FR-DeniseNeural"
     autoplay = true                     # lecture automatique du commentaire
@@ -59,7 +59,8 @@ class SpeechSettings:
     une erreur claire à la lecture, sans empêcher l'application de démarrer.
     """
 
-    engine: SpeechEngine = SpeechEngine.PIPER
+    # edge-tts par défaut (choix de Florian) ; repli automatique sur Piper en cas d'échec.
+    engine: SpeechEngine = SpeechEngine.EDGE
     piper_voice: str = DEFAULT_PIPER_VOICE
     edge_voice: str = DEFAULT_EDGE_VOICE
     autoplay: bool = True
@@ -72,6 +73,8 @@ class Settings:
     coach_style: CoachStyle = CoachStyle.COACH
     coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
     speech: SpeechSettings = field(default_factory=SpeechSettings)
+    # Compte affiché à la dernière utilisation (`None` : tous les comptes).
+    last_player: int | None = None
 
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
@@ -141,6 +144,14 @@ def load_settings(path: Path | None = None) -> Settings:
         coach_style=style,
         coach_models=_parse_models(coach.get("models")),
         speech=_parse_speech(data.get("speech")),
+        last_player=_parse_last_player(data.get("ui")),
+    )
+
+
+def _parse_last_player(value: Any) -> int | None:
+    player = value.get("last_player") if isinstance(value, dict) else None
+    return (
+        player if isinstance(player, int) and not isinstance(player, bool) and player > 0 else None
     )
 
 
@@ -160,6 +171,8 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
             "autoplay": settings.speech.autoplay,
         },
     }
+    if settings.last_player is not None:  # TOML n'a pas de valeur nulle
+        data["ui"] = {"last_player": settings.last_player}
     path.write_text(tomli_w.dumps(data), encoding="utf-8")
     return path
 

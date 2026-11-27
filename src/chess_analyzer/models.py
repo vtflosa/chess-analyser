@@ -230,7 +230,8 @@ class MoveCategory(StrEnum):
 
     Les catégories négatives suivent Lichess ; `BRILLIANT`, `GREAT`, `BEST`,
     `EXCELLENT`, `GOOD` et `FORCED` reprennent les notions de Chess.com
-    (heuristiques maison, voir `analysis/classify.py`).
+    (heuristiques maison, voir `analysis/classify.py`). `BOOK` : coup de la théorie
+    d'ouverture (livre de Lichess, voir `analysis/book.py`).
     """
 
     BRILLIANT = "brilliant"
@@ -238,6 +239,7 @@ class MoveCategory(StrEnum):
     BEST = "best"
     EXCELLENT = "excellent"
     GOOD = "good"
+    BOOK = "book"
     FORCED = "forced"
     INACCURACY = "inaccuracy"
     MISTAKE = "mistake"
@@ -260,6 +262,7 @@ _CATEGORY_LABELS = {
     MoveCategory.BEST: "Meilleur coup",
     MoveCategory.EXCELLENT: "Excellent",
     MoveCategory.GOOD: "Bon",
+    MoveCategory.BOOK: "Coup théorique",
     MoveCategory.FORCED: "Forcé",
     MoveCategory.INACCURACY: "Imprécision",
     MoveCategory.MISTAKE: "Erreur",

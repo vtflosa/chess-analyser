@@ -323,6 +323,7 @@ ol.moves .num {
 ol.moves .move { padding: 3px 8px; cursor: pointer; color: var(--text-strong); white-space: nowrap; }
 ol.moves .move:hover { background: var(--panel-2); }
 ol.moves .move.current { background: #263a50; }
+ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre ») */
 .sym { font-weight: 700; margin-left: 2px; }
 .sym.brilliant { color: var(--brilliant); }
 .sym.great { color: var(--great); }
@@ -401,7 +402,8 @@ ol.moves .move.current { background: #263a50; }
 }
 .provider-row .state { grid-column: 1 / 2; font-size: 0.8rem; }
 .provider-row .state.ok { color: #8ccf45; }
-.provider-row .url { grid-column: 2 / 5; font-size: 0.8rem; color: var(--muted); user-select: all; }
+.provider-row .url { grid-column: 2 / 5; font-size: 0.8rem; color: var(--accent); justify-self: start; }
+.provider-row .url:hover { text-decoration: underline; }
 
 /* Ordre d'essai des fournisseurs */
 .chain { list-style: none; margin: 0; padding: 0; }

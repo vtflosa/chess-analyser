@@ -80,6 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             width=1400,
             height=900,
             min_size=(1000, 650),
+            maximized=True,  # occupe tout l'écran (barre de titre et des tâches gardées)
             background_color="#161512",
         )
     )

@@ -52,7 +52,8 @@ export function createSettings({ status, onChange }) {
           <button type="button" data-action="save">Enregistrer</button>
           <button type="button" data-action="clear"${p.configured ? "" : " disabled"}>Effacer</button>
           <span class="state ${p.configured ? "ok" : "muted"}">${p.configured ? "✓ configurée" : "non configurée"}</span>
-          <span class="url">${escapeHtml(p.key_url)}</span>
+          <a class="url" href="${escapeHtml(p.key_url)}" target="_blank" rel="noopener"
+             title="Ouvrir dans le navigateur pour créer une clé">${escapeHtml(p.key_url)}</a>
         </div>`,
       )
       .join("");

@@ -12,7 +12,7 @@ import pytest
 from conftest import FakeEngine, GameFactory
 
 from chess_analyzer.config.secrets import MemoryKeyStore
-from chess_analyzer.config.settings import SpeechSettings
+from chess_analyzer.config.settings import Settings, SpeechSettings, save_settings
 from chess_analyzer.downloads import ProgressCallback
 from chess_analyzer.models import CoachStyle, Game, Site, SpeechAudio, SpeechEngine
 from chess_analyzer.sources import InMemorySource
@@ -141,6 +141,20 @@ def test_delete_player(api: Api, publish: Recorder) -> None:
         api._sync_lock.release()
 
 
+def test_last_player(db_path: Path, tmp_path: Path) -> None:
+    """Le dernier compte affiché est mémorisé, et oublié si le compte est retiré."""
+    api = Api(db_path, sources_factory=list, settings_path=tmp_path / "config.toml")
+    assert api.get_last_player() is None
+    player = api.save_player(None, "Pionnier", None)
+    api.set_last_player(player["player_id"])
+    assert api.get_last_player() == player["player_id"]
+    api.set_last_player(None)
+    assert api.get_last_player() is None
+    api.set_last_player(player["player_id"])
+    api.delete_player(player["player_id"])
+    assert api.get_last_player() is None
+
+
 def test_save_player_errors(api: Api) -> None:
     """Aucun pseudo ou pseudo déjà pris : message en français."""
     with pytest.raises(ValueError, match="au moins un pseudo"):
@@ -260,6 +274,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "get_players",
         "save_player",
         "delete_player",
+        "get_last_player",
+        "set_last_player",
         "list_games",
         "open_game",
         "sync",
@@ -378,6 +394,11 @@ def coach_api(
     monkeypatch: pytest.MonkeyPatch,
 ) -> Iterator[tuple[Api, FakeCoach, MemoryKeyStore]]:
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))  # aucune voix installée
+    # Le faux moteur classe tous les coups « meilleur » : sans ce remplacement, ils
+    # recevraient tous un commentaire standard et le coach ne serait jamais appelé.
+    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", lambda *a, **k: None)
+    # Piper explicitement (edge-tts, le défaut, demande le réseau) : tests hors ligne.
+    save_settings(Settings().with_speech(engine=SpeechEngine.PIPER), tmp_path / "config.toml")
     service = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=6)
     service.set_paused(True)
     coach, keys = FakeCoach(), MemoryKeyStore({"gemini": "cle-secrete-de-test"})
@@ -426,6 +447,22 @@ def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, Memory
     api.set_coach_style("short")
     api.comment("lichess", "l1", 3)
     assert coach.requests[-1].style is CoachStyle.SHORT  # autre style : nouvel appel
+
+
+def test_standard_comment_without_llm(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Coup théorique, meilleur ou bon coup : commentaire standard, sans appel au coach."""
+    from chess_analyzer.coach import standard
+
+    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    result = api.comment("lichess", "l1", 1)  # 1. e4 : coup théorique
+    assert result["provider"] == "standard"
+    assert result["provider_label"] == "Commentaire standard"
+    assert "théori" in result["text"]
+    assert coach.requests == []
 
 
 def test_reanalysis_drops_comments(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:

@@ -1,6 +1,7 @@
 """Tests des paramètres (TOML) et des clés API (trousseau), sans toucher au vrai trousseau."""
 
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 
 import keyring
@@ -77,10 +78,11 @@ def test_style_labels() -> None:
 
 
 def test_speech_defaults(tmp_path: Path) -> None:
-    """Par défaut : Piper, voix siwis, lecture automatique."""
+    """Par défaut : edge-tts (repli Piper siwis), lecture automatique."""
     speech = load_settings(tmp_path / "absent.toml").speech
     assert speech == SpeechSettings()
-    assert speech.engine is SpeechEngine.PIPER
+    assert speech.engine is SpeechEngine.EDGE
+    assert speech.edge_voice == "fr-FR-DeniseNeural"
     assert speech.piper_voice == "fr_FR-siwis-medium"
     assert speech.autoplay is True
 
@@ -184,3 +186,15 @@ def test_memory_store() -> None:
 def test_providers_have_key_urls() -> None:
     assert [p.id for p in PROVIDERS] == ["gemini", "mistral", "groq", "anthropic"]
     assert all(p.key_url.startswith("https://") for p in PROVIDERS)
+
+
+def test_last_player_round_trip(tmp_path: Path) -> None:
+    """Le dernier compte affiché est gardé dans `[ui]` ; absent ou invalide → `None`."""
+    path = tmp_path / "config.toml"
+    assert load_settings(path).last_player is None
+    save_settings(replace(Settings(), last_player=3), path)
+    assert load_settings(path).last_player == 3
+    save_settings(Settings(), path)
+    assert "[ui]" not in path.read_text(encoding="utf-8")
+    path.write_text('[ui]\nlast_player = "x"\n', encoding="utf-8")
+    assert load_settings(path).last_player is None

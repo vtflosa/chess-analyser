@@ -8,6 +8,9 @@ import { setupNavigation } from "./navigation.js";
 import { createSettings } from "./settings.js";
 
 const PAGE_SIZE = 100;
+// Mise à jour automatique (ouverture, changement de compte) : un compte mis à jour il y a
+// moins de 5 min est sauté, pour ne pas solliciter les sites (Lichess répond vite en 429).
+const AUTO_SYNC_MIN_INTERVAL_MS = 5 * 60 * 1000;
 const ADD_ACCOUNT = "__add__";
 const EDIT_ACCOUNT = "__edit__";
 
@@ -21,6 +24,7 @@ const state = {
   loaded: 0,
   total: 0,
   syncing: false,
+  pendingSync: null, // comptes à mettre à jour dès la fin de la synchro en cours
   background: null,
 };
 
@@ -175,8 +179,30 @@ $("account-select").addEventListener("change", async (event) => {
   closeAccountForm();
   state.filter = value ? Number(value) : null;
   renderAccounts();
+  api.setLastPlayer(state.filter).catch(() => {});
   await loadGames();
+  autoSync();
 });
+
+/** Comptes du compte affiché (tous les comptes si « Tous les comptes »). */
+function currentAccounts() {
+  const player = state.players.find((p) => p.player_id === state.filter);
+  return player ? player.accounts : state.accounts;
+}
+
+/** Met à jour les comptes affichés, sauf ceux mis à jour il y a moins de 5 min. */
+function autoSync(accounts = currentAccounts()) {
+  const now = Date.now();
+  const stale = accounts.filter(
+    (a) => !a.synced_at || now - Date.parse(a.synced_at) > AUTO_SYNC_MIN_INTERVAL_MS,
+  );
+  if (!stale.length) return;
+  if (state.syncing) {
+    state.pendingSync = accounts; // relancé à la fin de la synchro en cours
+    return;
+  }
+  runSync(syncTargets(stale));
+}
 
 $("account-cancel").addEventListener("click", closeAccountForm);
 
@@ -202,7 +228,9 @@ $("account-form").addEventListener("submit", async (event) => {
   $("account-submit").textContent = "Enregistrer";
   $("account-delete").hidden = false;
   state.filter = player.player_id;
+  api.setLastPlayer(state.filter).catch(() => {});
   await loadAccounts();
+  await stopSync(); // mise à jour automatique en cours : ce compte passe d'abord
   if (await runSync(syncTargets(player.accounts))) closeAccountForm();
   renderAccounts();
 });
@@ -224,8 +252,22 @@ $("load-more").addEventListener("click", () => loadGames({ append: true }));
 
 // --- Synchronisation ---------------------------------------------------------------------
 
+let syncIdle = []; // promesses en attente de la fin de la synchro
+
+/** Annule la synchro en cours (parties reçues gardées) et attend qu'elle soit finie. */
+function stopSync() {
+  if (!state.syncing) return Promise.resolve();
+  state.pendingSync = null;
+  api.cancelSync();
+  return new Promise((resolve) => syncIdle.push(resolve));
+}
+
 function setSyncing(running) {
   state.syncing = running;
+  if (!running) {
+    for (const resolve of syncIdle) resolve();
+    syncIdle = [];
+  }
   const button = $("sync-button");
   button.textContent = running ? "Annuler" : "Mettre à jour";
   button.classList.toggle("primary", !running);
@@ -264,6 +306,15 @@ async function runSync(accounts) {
     return false;
   } finally {
     setSyncing(false);
+    const pending = state.pendingSync;
+    state.pendingSync = null;
+    if (pending) {
+      // comptes à jour depuis : `autoSync` les saute
+      const fresh = state.accounts.filter((a) =>
+        pending.some((p) => p.site === a.site && sameName(p.username, a.username)),
+      );
+      setTimeout(() => autoSync(fresh), 0);
+    }
   }
 }
 
@@ -327,6 +378,11 @@ async function start() {
   $("mock-banner").hidden = real;
   try {
     await loadAccounts();
+    const last = await api.getLastPlayer();
+    if (state.players.some((p) => p.player_id === last)) {
+      state.filter = last;
+      renderAccounts();
+    }
     await loadGames();
     state.background = await api.backgroundStatus();
     renderBackground();
@@ -335,6 +391,7 @@ async function start() {
         ? "Prêt."
         : "Indique ton pseudo Lichess, Chess.com ou les deux pour commencer.",
     );
+    autoSync(); // parties du compte affiché, sans attendre « Mettre à jour »
   } catch (error) {
     status(errorText(error), true);
   }
