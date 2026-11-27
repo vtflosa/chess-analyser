@@ -9,6 +9,54 @@ const $ = (id) => document.getElementById(id);
 export function createSettings({ status, onChange }) {
   const dialog = $("settings-dialog");
   let chain = []; // modèles dans l'ordre d'essai
+  let shownSettings = null; // derniers paramètres affichés
+  let checks = null; // résultat du test des clés : [{ provider, model, ok, reason, … }]
+  let testing = false;
+
+  const seconds = (s) => `${s.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} s`;
+  const stateSpan = ({ cls, text, title = "" }) =>
+    `<span class="state ${cls}"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(text)}</span>`;
+
+  /** Statut d'un fournisseur : fonctionne, raison de l'échec (rouge), non configurée… */
+  function providerState(p) {
+    if (!p.configured) return { cls: "muted", text: "non configurée" };
+    if (!p.in_chain) return { cls: "muted", text: "✓ configurée (hors chaîne, non testée)" };
+    if (testing) return { cls: "testing", text: "test en cours…" };
+    const mine = (checks ?? []).filter((c) => c.provider === p.id);
+    if (!mine.length) return { cls: "ok", text: "✓ configurée" };
+    const ok = mine.find((c) => c.ok);
+    if (ok) return { cls: "ok", text: `✓ fonctionne (${seconds(ok.duration_s)})` };
+    return { cls: "error", text: mine[0].reason, title: mine[0].detail };
+  }
+
+  /** Statut d'un modèle de la chaîne (un fournisseur peut avoir un modèle en panne). */
+  function modelState(m, configured) {
+    if (!configured) return { cls: "muted", text: "sans clé : sauté" };
+    if (testing) return { cls: "testing", text: "test…" };
+    const c = (checks ?? []).find((x) => x.model === m.model);
+    if (!c) return { cls: "ok", text: "✓ clé" };
+    if (c.ok) return { cls: "ok", text: `✓ ${seconds(c.duration_s)}` };
+    return { cls: c.kind === "no_key" ? "muted" : "error", text: c.reason, title: c.detail };
+  }
+
+  /** Teste les clés (Python : un petit appel par modèle, gardé 10 min sauf `force`). */
+  async function runTest(force = false) {
+    testing = true;
+    if (shownSettings) render(shownSettings);
+    try {
+      const result = await api.testCoach(force);
+      checks = result?.results ?? null;
+    } catch (error) {
+      status(`Test des clés impossible : ${error?.message ?? error}`, true);
+    } finally {
+      testing = false;
+      if (shownSettings) render(shownSettings);
+    }
+    const failing = (checks ?? []).filter((c) => !c.ok && c.kind !== "no_key");
+    if (failing.length) {
+      status(`Clés à vérifier : ${failing.map((c) => `${c.model} : ${c.reason}`).join(" · ")}`, true);
+    }
+  }
 
   const option = (value, label, selected, disabled = false) =>
     `<option value="${escapeHtml(value)}"${selected ? " selected" : ""}${disabled ? " disabled" : ""}>${escapeHtml(label)}</option>`;
@@ -35,6 +83,7 @@ export function createSettings({ status, onChange }) {
   }
 
   function render(settings) {
+    shownSettings = settings;
     renderSpeech(settings.speech);
     $("style-select").innerHTML = settings.styles
       .map(
@@ -51,7 +100,7 @@ export function createSettings({ status, onChange }) {
           <input type="password" placeholder="${p.configured ? "Nouvelle clé (remplace l'ancienne)" : "Colle la clé ici"}" autocomplete="off">
           <button type="button" data-action="save">Enregistrer</button>
           <button type="button" data-action="clear"${p.configured ? "" : " disabled"}>Effacer</button>
-          <span class="state ${p.configured ? "ok" : "muted"}">${p.configured ? "✓ configurée" : "non configurée"}</span>
+          ${stateSpan(providerState(p))}
           <a class="url" href="${escapeHtml(p.key_url)}" target="_blank" rel="noopener"
              title="Ouvrir dans le navigateur pour créer une clé">${escapeHtml(p.key_url)}</a>
         </div>`,
@@ -68,9 +117,7 @@ export function createSettings({ status, onChange }) {
       .map((m, i) => {
         const p = byId[m.provider];
         const model = m.model.startsWith(`${m.provider}/`) ? m.model.slice(m.provider.length + 1) : m.model;
-        const state = p?.configured
-          ? `<span class="state ok">✓ clé</span>`
-          : `<span class="state muted">sans clé : sauté</span>`;
+        const state = stateSpan(modelState(m, p?.configured));
         return `
         <li data-index="${i}"${p?.configured ? "" : ' class="skipped"'}>
           <span class="rank">${i + 1}</span>
@@ -94,6 +141,7 @@ export function createSettings({ status, onChange }) {
       try {
         await refresh();
         dialog.showModal();
+        runTest(); // affichage tout de suite, statuts testés ensuite
       } catch (error) {
         status(error?.message ?? String(error), true);
       }
@@ -152,6 +200,8 @@ export function createSettings({ status, onChange }) {
     }
   });
 
+  $("retest-button").addEventListener("click", () => runTest(true));
+
   $("providers").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");
     if (!button) return;
@@ -164,6 +214,7 @@ export function createSettings({ status, onChange }) {
       const result = await api.setApiKey(row.dataset.provider, key);
       status(result.configured ? "Clé enregistrée dans le trousseau." : "Clé effacée.");
       await refresh();
+      runTest(); // la clé a changé : nouveau test
       onChange("coach");
     } catch (error) {
       status(error?.message ?? String(error), true);

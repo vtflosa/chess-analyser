@@ -32,6 +32,19 @@ STYLE_RULES = {
     ),
 }
 
+# Coup de l'adversaire : le commentaire en parle de son point de vue, jamais « ton coup ».
+OPPONENT_RULE = {
+    False: (
+        "Ce coup est celui de l'adversaire du joueur : parle de « ton adversaire » "
+        "(par exemple « ton adversaire fait une erreur, ça lui coûte… », « il aurait dû… ») "
+        "et jamais de « ton coup » ; dis aussi comment le joueur peut en profiter."
+    ),
+    True: (
+        "Ce coup est celui de l'adversaire du joueur : parle de « l'adversaire », jamais "
+        "du « coup du joueur »."
+    ),
+}
+
 SYSTEM_PROMPT = """Tu es un entraîneur d'échecs. Tu commentes un coup pour un joueur, et ton texte sera lu à voix haute par une synthèse vocale.
 
 Règles :
@@ -69,8 +82,13 @@ def build_request(
     meta: GameMeta,
     style: CoachStyle = CoachStyle.COACH,
     chess960: bool = False,
+    viewer: str | None = None,
 ) -> CoachRequest:
-    """Faits du moteur pour le demi-coup `ply` (1 = premier coup de la partie)."""
+    """Faits du moteur pour le demi-coup `ply` (1 = premier coup de la partie).
+
+    `viewer` : couleur (« white » / « black ») du joueur à qui le coach parle ; si le coup
+    est celui de l'autre camp, le commentaire parle de « ton adversaire ».
+    """
     if not 1 <= ply <= len(analysis.report.moves):
         raise ValueError(f"Demi-coup hors de la partie : {ply}")
     move = analysis.report.moves[ply - 1]
@@ -104,6 +122,7 @@ def build_request(
         phase=game_phase(board),
         fen=before.fen,
         style=style,
+        by_opponent=viewer is not None and (viewer == "white") != move.is_white,
     )
 
 
@@ -121,23 +140,36 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
     """Messages pour le LLM : consignes (système) puis faits du moteur (utilisateur)."""
     side = "blancs" if request.is_white else "noirs"
     number = f"{request.move_number}{'.' if request.is_white else '...'}"
-    facts = [
-        f"Coup commenté : {number} {request.san} (joué par les {side}).",
-        f"Phase de jeu : {request.phase}.",
-        (
-            f"Niveau du joueur : {_elo(request.player_elo)} ; "
-            f"adversaire : {_elo(request.opponent_elo)}."
-        ),
-        f"Catégorie selon le moteur : {request.category}.",
-    ]
+    if request.by_opponent:
+        facts = [
+            f"Coup commenté : {number} {request.san} (joué par les {side}).",
+            "Ce coup a été joué par l'ADVERSAIRE du joueur à qui tu parles, pas par lui.",
+            f"Phase de jeu : {request.phase}.",
+            (
+                f"Niveau du joueur à qui tu parles : {_elo(request.opponent_elo)} ; "
+                f"son adversaire (auteur du coup) : {_elo(request.player_elo)}."
+            ),
+            f"Catégorie selon le moteur : {request.category}.",
+        ]
+    else:
+        facts = [
+            f"Coup commenté : {number} {request.san} (joué par les {side}).",
+            f"Phase de jeu : {request.phase}.",
+            (
+                f"Niveau du joueur : {_elo(request.player_elo)} ; "
+                f"adversaire : {_elo(request.opponent_elo)}."
+            ),
+            f"Catégorie selon le moteur : {request.category}.",
+        ]
     if request.missed:
         facts.append(f"Remarque : {request.missed}, {_MISSED_NOTES.get(request.missed, '')}.")
     facts.append(
         f"Évaluation avant le coup : {request.eval_before} ; après le coup : "
         f"{request.eval_after} (en pions, du point de vue des blancs ; #N = mat en N coups)."
     )
+    who = "de l'adversaire (auteur du coup)" if request.by_opponent else "du joueur"
     facts.append(
-        f"Chances de gain du joueur : {round(request.win_before)} % avant le coup, "
+        f"Chances de gain {who} : {round(request.win_before)} % avant le coup, "
         f"{round(request.win_after)} % après."
     )
     if request.best_move == request.san:
@@ -145,9 +177,8 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
     else:
         facts.append(f"Meilleur coup selon le moteur : {request.best_move}.")
     if request.reply_line:
-        facts.append(
-            f"Meilleure réponse de l'adversaire après le coup joué : {request.reply_line}."
-        )
+        replier = "du joueur" if request.by_opponent else "de l'adversaire"
+        facts.append(f"Meilleure réponse {replier} après le coup joué : {request.reply_line}.")
     else:
         facts.append(f"La partie est terminée après ce coup ({request.eval_after}).")
     facts += [
@@ -155,7 +186,10 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
         f"Position avant le coup (FEN) : {request.fen}.",
         "Commente ce coup.",
     ]
+    style = STYLE_RULES[request.style]
+    if request.by_opponent:
+        style += " " + OPPONENT_RULE[request.style is CoachStyle.SHORT]
     return [
-        {"role": "system", "content": SYSTEM_PROMPT.format(style=STYLE_RULES[request.style])},
+        {"role": "system", "content": SYSTEM_PROMPT.format(style=style)},
         {"role": "user", "content": "\n".join(facts)},
     ]

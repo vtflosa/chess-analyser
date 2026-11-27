@@ -409,6 +409,10 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
 }
 .provider-row .state { grid-column: 1 / 2; font-size: 0.8rem; }
 .provider-row .state.ok { color: #8ccf45; }
+.state.error { color: #ff8080; }
+.state.testing { color: var(--muted); font-style: italic; }
+.settings-dialog h3.with-action { display: flex; align-items: center; justify-content: space-between; }
+.settings-dialog h3.with-action button { font-size: 0.8rem; font-weight: normal; padding: 2px 8px; }
 .provider-row .url { grid-column: 2 / 5; font-size: 0.8rem; color: var(--accent); justify-self: start; }
 .provider-row .url:hover { text-decoration: underline; }
 

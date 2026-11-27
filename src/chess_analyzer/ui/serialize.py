@@ -9,6 +9,7 @@ from typing import Any
 from chess_analyzer.models import (
     GameMeta,
     MissKind,
+    ModelCheck,
     MoveCategory,
     Player,
     ReportSummary,
@@ -76,6 +77,19 @@ def sync_report_to_dict(report: SyncReport) -> dict[str, Any]:
         "added": report.added,
         "completed": report.completed,
         "error": report.error,
+    }
+
+
+def check_to_dict(check: ModelCheck) -> dict[str, Any]:
+    """Test d'un modèle du coach (⚙ Paramètres)."""
+    return {
+        "provider": check.provider,
+        "model": check.model,
+        "ok": check.ok,
+        "kind": check.kind,
+        "reason": check.reason,
+        "detail": check.detail,
+        "duration_s": check.duration_s,
     }
 
 

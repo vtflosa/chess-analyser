@@ -22,9 +22,20 @@ from collections.abc import Sequence
 from typing import Any, Protocol
 
 from chess_analyzer.config.secrets import KeyStore, provider
-from chess_analyzer.models import CoachModel, CoachRequest, CoachResponse, CoachStyle
+from chess_analyzer.models import (
+    CoachModel,
+    CoachRequest,
+    CoachResponse,
+    CoachStyle,
+    ModelCheck,
+)
 
 DEFAULT_TIMEOUT_S = 30.0
+# Test des clés (⚙ Paramètres) : un modèle qui marche répond en moins d'une seconde ; au-delà
+# de 4 s il est déclaré « délai dépassé » (choix de Florian), les autres s'affichent quand même.
+CHECK_TIMEOUT_S = 4.0
+CHECK_PROMPT = [{"role": "user", "content": "Réponds juste : OK"}]
+CHECK_DETAIL_MAX = 300
 # Large : certains modèles (Gemini récents, gpt-oss) « réfléchissent » sur ce budget.
 MAX_TOKENS = 2048
 TEMPERATURE = 0.4
@@ -60,6 +71,11 @@ class LLMClient(Protocol):
     def complete(
         self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
     ) -> str: ...
+
+
+def preload() -> None:
+    """Importe litellm (≈ 4 s) à l'avance, dans un thread au démarrage de l'application."""
+    import litellm  # noqa: F401
 
 
 class LiteLLMClient:
@@ -167,6 +183,64 @@ class Coach:
                 "Aucune clé API configurée pour le coach : ajoute-en une dans ⚙ Paramètres."
             )
         raise CoachError("Commentaire impossible — " + " · ".join(failures))
+
+    def check(self, timeout: float = CHECK_TIMEOUT_S) -> list[ModelCheck]:
+        """Teste chaque modèle de la chaîne (en parallèle) : répond-il avec sa clé ?
+
+        Un modèle sans clé n'est pas appelé (`no_key`). Le message d'erreur du fournisseur
+        est gardé (tronqué) sans jamais contenir la clé.
+        """
+        from concurrent.futures import ThreadPoolExecutor, wait
+
+        if self._client is None:
+            self._client = LiteLLMClient()
+        client = self._client
+
+        def one(m: CoachModel) -> ModelCheck:
+            key = self._keys.get(m.provider)
+            if not key:
+                return ModelCheck(m.provider, m.model, False, "no_key", "sans clé : sauté")
+            started = time.monotonic()
+            try:
+                text = client.complete(CHECK_PROMPT, m.model, key, timeout)
+            except ProviderError as exc:
+                detail = str(exc).replace(key, "<clé>")[:CHECK_DETAIL_MAX]
+                reason = KIND_LABELS.get(exc.kind, exc.kind)
+                return ModelCheck(m.provider, m.model, False, exc.kind, reason, detail)
+            except Exception as exc:  # noqa: BLE001 — erreur inattendue : affichée, pas levée
+                detail = str(exc).replace(key, "<clé>")[:CHECK_DETAIL_MAX]
+                return ModelCheck(m.provider, m.model, False, "other", KIND_LABELS["other"], detail)
+            duration = round(time.monotonic() - started, 2)
+            if not text.strip():
+                return ModelCheck(m.provider, m.model, False, "empty", KIND_LABELS["empty"])
+            return ModelCheck(m.provider, m.model, True, None, "fonctionne", "", duration)
+
+        models = list(self.models)
+        if not models:
+            return []
+        if isinstance(client, LiteLLMClient):
+            import litellm  # noqa: F401 — import (≈ 4 s) avant de lancer le chronomètre
+
+        # Échéance stricte : litellm ne respecte pas toujours `timeout` (vu : 31 s pour 10).
+        # Un modèle sans réponse à temps est déclaré « délai dépassé » ; son appel se
+        # termine seul en arrière-plan.
+        pool = ThreadPoolExecutor(max_workers=len(models))
+        futures = [pool.submit(one, m) for m in models]
+        done, _ = wait(futures, timeout=timeout)
+        pool.shutdown(wait=False, cancel_futures=True)
+        return [
+            f.result()
+            if f in done
+            else ModelCheck(
+                m.provider,
+                m.model,
+                False,
+                "timeout",
+                KIND_LABELS["timeout"],
+                f"Pas de réponse en {timeout:.0f} s",
+            )
+            for f, m in zip(futures, models, strict=True)
+        ]
 
 
 def _label(provider_id: str) -> str:

@@ -133,6 +133,17 @@ export const mockApi = {
     mockSettings.coach_style = style;
     return mockSettings;
   },
+  async test_coach() {
+    await sleep(800);
+    return {
+      checked_at: new Date().toISOString(),
+      results: mockSettings.models.map((m) =>
+        m.provider === "groq"
+          ? { ...m, ok: false, kind: "no_key", reason: "sans clé : sauté", detail: "", duration_s: 0 }
+          : { ...m, ok: true, kind: null, reason: "fonctionne", detail: "", duration_s: 0.6 },
+      ),
+    };
+  },
   async set_coach_models(models) {
     const byModel = Object.fromEntries(mockSettings.models.map((m) => [m.model, m]));
     mockSettings.models = models.map((m) => byModel[m]);

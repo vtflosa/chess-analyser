@@ -6,6 +6,7 @@ import chess
 import pytest
 
 from chess_analyzer.coach.standard import (
+    OPPONENT_PHRASES,
     PHRASES,
     all_standard_texts,
     standard_comment,
@@ -58,9 +59,9 @@ def test_three_random_phrases_per_category() -> None:
 
 
 def test_all_standard_texts() -> None:
-    """Les 12 phrases (pour pré-générer leur audio), simples et sans le moteur."""
+    """Les 24 phrases (pour pré-générer leur audio), simples et sans le moteur."""
     texts = all_standard_texts()
-    assert len(texts) == len(set(texts)) == 12
+    assert len(texts) == len(set(texts)) == 24
     assert all(speakable(t) == t for t in texts)  # le texte lu est celui affiché
     assert not any("stockfish" in t.lower() or "moteur" in t.lower() for t in texts)
 
@@ -74,3 +75,27 @@ def test_standard_comment_for() -> None:
     assert standard_comment_for(analysis, 1) is not None
     with pytest.raises(ValueError, match="hors de la partie"):
         standard_comment_for(analysis, 2)
+
+
+def test_opponent_moves_use_opponent_phrases() -> None:
+    """Coup de l'adversaire : « Ton adversaire… », jamais « tu » pour lui."""
+    import re
+
+    rng = random.Random(3)
+    for category, phrases in OPPONENT_PHRASES.items():
+        assert len(set(phrases)) == 3
+        seen = {standard_comment(move(category), rng, by_opponent=True) for _ in range(60)}
+        assert seen == set(phrases)
+    for text in (t for p in OPPONENT_PHRASES.values() for t in p):
+        assert not re.search(r"\b[Tt]u\b", text), text
+
+
+def test_standard_comment_for_viewer() -> None:
+    """Le coup 1 est blanc : vu des noirs, c'est celui de l'adversaire."""
+    side = SideReport(None, None, {}, {})
+    report = GameReport(
+        moves=(move(MoveCategory.BOOK, ply=1),), white=side, black=side, engine_name="SF", depth=14
+    )
+    analysis = GameAnalysis(report=report, positions=())
+    assert standard_comment_for(analysis, 1, viewer="black") in OPPONENT_PHRASES[MoveCategory.BOOK]
+    assert standard_comment_for(analysis, 1, viewer="white") in PHRASES[MoveCategory.BOOK]

@@ -52,8 +52,8 @@ def request_for(make_game: GameFactory) -> Callable[..., CoachRequest]:
     )
     analysis = GameAnalyzer(Engine()).analyse_game_detailed(game)
 
-    def build(style: CoachStyle = CoachStyle.COACH) -> CoachRequest:
-        return build_request(analysis, 1, game.meta, style)
+    def build(style: CoachStyle = CoachStyle.COACH, viewer: str | None = None) -> CoachRequest:
+        return build_request(analysis, 1, game.meta, style, viewer=viewer)
 
     return build
 
@@ -74,6 +74,25 @@ def test_request_contains_engine_facts(request_for: Callable[..., CoachRequest])
     text = "\n".join(m["content"] for m in build_messages(r))
     for fact in ("1. a3", "Nxe5", "1...Nxf3", "+3.00", "Elo 1200", "Prise manquée", "ouverture"):
         assert fact in text, fact
+
+
+def test_opponent_move_is_commented_from_the_opponent_side(
+    request_for: Callable[..., CoachRequest],
+) -> None:
+    """Coup de l'adversaire (le joueur a les noirs, 1. a3 est blanc) : « ton adversaire »."""
+    mine = request_for(viewer="white")
+    theirs = request_for(viewer="black")
+    assert not mine.by_opponent and theirs.by_opponent
+    assert not request_for().by_opponent  # sans couleur : comme avant
+    system, facts = (m["content"] for m in build_messages(theirs))
+    assert "ton adversaire" in system and "jamais de « ton coup »" in system
+    assert "ADVERSAIRE du joueur à qui tu parles" in facts
+    assert "Niveau du joueur à qui tu parles : Elo 1150" in facts
+    assert "Meilleure réponse du joueur après le coup joué" in facts
+    mine_system = build_messages(mine)[0]["content"]
+    assert "ton adversaire" not in mine_system
+    short = build_messages(request_for(CoachStyle.SHORT, viewer="black"))[0]["content"]
+    assert "« l'adversaire »" in short
 
 
 def test_no_username_sent(request_for: Callable[..., CoachRequest]) -> None:
@@ -183,6 +202,43 @@ def test_clean_text() -> None:
     assert clean_text("  Texte   simple.  ") == "Texte simple."
 
 
+def test_check_tests_each_model_in_parallel() -> None:
+    """Test des clés : un appel par modèle (sauf sans clé), raison en français, clé masquée."""
+    client = FakeClient(
+        {
+            "g": ProviderError("auth", "API key kg not valid"),
+            "q": "OK",
+        }
+    )
+    keys = MemoryKeyStore({"gemini": "kg", "groq": "kq"})
+    checks = Coach(MODELS, keys, client).check(timeout=2)
+    assert [(c.provider, c.ok, c.kind, c.reason) for c in checks] == [
+        ("gemini", False, "auth", "clé refusée"),
+        ("anthropic", False, "no_key", "sans clé : sauté"),
+        ("groq", True, None, "fonctionne"),
+    ]
+    assert "kg" not in checks[0].detail and "<clé>" in checks[0].detail
+    assert sorted(model for model, _ in client.calls) == ["g", "q"]  # pas d'appel sans clé
+
+
+def test_check_runs_models_concurrently() -> None:
+    """Les modèles sont testés en même temps : la durée totale est celle du plus lent."""
+    import time
+
+    class SlowClient(FakeClient):
+        def complete(
+            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        ) -> str:
+            time.sleep(0.3)
+            return "OK"
+
+    keys = MemoryKeyStore({"gemini": "a", "anthropic": "b", "groq": "c"})
+    started = time.monotonic()
+    checks = Coach(MODELS, keys, SlowClient({})).check()
+    assert all(c.ok for c in checks)
+    assert time.monotonic() - started < 0.8
+
+
 # --- Traduction des erreurs de litellm ----------------------------------------------------
 
 
@@ -249,3 +305,27 @@ def test_litellm_success_and_parameters(monkeypatch: pytest.MonkeyPatch) -> None
         12.0,
         0,
     )
+
+
+def test_check_has_a_hard_deadline() -> None:
+    """Un modèle qui ne répond pas à temps est « délai dépassé », sans attendre son appel."""
+    import threading
+    import time
+
+    release = threading.Event()
+
+    class HangingClient(FakeClient):
+        def complete(
+            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        ) -> str:
+            if model == "g":
+                release.wait(5)  # ignore le délai demandé, comme litellm parfois
+            return "OK"
+
+    keys = MemoryKeyStore({"gemini": "a", "groq": "c"})
+    started = time.monotonic()
+    checks = Coach(MODELS, keys, HangingClient({})).check(timeout=0.2)
+    release.set()
+    assert time.monotonic() - started < 2
+    assert (checks[0].kind, checks[0].reason) == ("timeout", "délai dépassé")
+    assert checks[2].ok

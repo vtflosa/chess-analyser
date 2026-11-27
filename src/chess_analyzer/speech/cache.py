@@ -3,7 +3,7 @@
 Dossier `$XDG_DATA_HOME/chess_analyzer/speech/` (`~/.local/share/…` sous Linux Mint) :
 
 - `standard/<moteur>-<voix>/` : phrases des commentaires standards (`coach/standard.py`,
-  12 par voix), pré-générées au démarrage et gardées (≈ 0,5 Mo par voix edge-tts) ; une
+  24 par voix), pré-générées au démarrage et gardées (≈ 1 Mo par voix edge-tts) ; une
   phrase qui n'existe plus (texte modifié) est effacée par `prune_standard` ;
 - `comments/` : les autres audios (commentaires du coach), gardés pour les réécouter
   sans refaire la synthèse ; au-delà de `MAX_COMMENT_BYTES`, les moins récemment lus

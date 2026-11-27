@@ -93,7 +93,7 @@ export function createGameScreen({ status }) {
       state.speech.set(ply, { status: "loading" });
       if (state.ply === ply) renderExplain();
       try {
-        const result = await api.speak(meta.site, meta.game_id, ply);
+        const result = await api.speak(meta.site, meta.game_id, ply, viewerColor());
         if (token !== state.token) return;
         entry = { status: "ready", audio: result.audio, note: result.note };
       } catch (error) {
@@ -123,11 +123,13 @@ export function createGameScreen({ status }) {
     }
   }
 
+  /** Couleur du joueur à qui le coach parle : celle du compte, sinon celle d'en bas. */
+  const viewerColor = () => state.myColor ?? state.orientation;
+
   /** Après l'analyse : préparation (Python, tâche de fond) des fautes du joueur. */
   async function prepareComments(meta, token) {
     try {
-      const color = state.myColor ?? state.orientation;
-      const { plies } = await api.prepareComments(meta.site, meta.game_id, color);
+      const { plies } = await api.prepareComments(meta.site, meta.game_id, viewerColor());
       if (token !== state.token) return;
       state.prepared = new Set(plies);
       renderExplain();
@@ -169,7 +171,7 @@ export function createGameScreen({ status }) {
     state.speech.delete(ply);
     renderExplain();
     try {
-      const result = await api.comment(meta.site, meta.game_id, ply);
+      const result = await api.comment(meta.site, meta.game_id, ply, viewerColor());
       if (token !== state.token) return;
       state.comments.set(ply, { status: "done", ...result });
     } catch (error) {

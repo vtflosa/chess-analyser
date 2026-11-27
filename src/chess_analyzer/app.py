@@ -5,6 +5,7 @@
 """
 
 import argparse
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -39,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
     GLib.set_prgname(PROGRAM_NAME)  # avant l'initialisation de GTK par pywebview
 
     from chess_analyzer.coach.llm_client import Coach
+    from chess_analyzer.coach.llm_client import preload as preload_llm
     from chess_analyzer.config.secrets import KeyringStore
     from chess_analyzer.config.settings import default_settings_path, load_settings
     from chess_analyzer.speech.cache import AudioCache
@@ -89,6 +91,8 @@ def main(argv: list[str] | None = None) -> int:
 
     def on_start() -> None:
         service.start()
+        # litellm s'importe en ≈ 4 s : à l'avance, pour le test des clés et le 1er commentaire.
+        threading.Thread(target=preload_llm, name="import-litellm", daemon=True).start()
         api.prepare_standard_audio()  # phrases standards gardées sur disque
 
     webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))

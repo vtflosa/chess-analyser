@@ -13,9 +13,11 @@ import base64
 import os
 import sys
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -50,6 +52,7 @@ from chess_analyzer.ui.comment_preparer import CommentPreparer
 from chess_analyzer.ui.game_view import analysis_view, game_view
 from chess_analyzer.ui.serialize import (
     account_to_dict,
+    check_to_dict,
     meta_to_dict,
     player_to_dict,
     summary_to_dict,
@@ -61,12 +64,15 @@ Publish = Callable[[str, Any], None]
 KEPT_ANALYSES = 5
 # Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
 KEPT_AUDIO = 40
+# Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
+COACH_CHECK_TTL_S = 600
 # Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian).
 PREPARED_CATEGORIES = frozenset(
     {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER}
 )
 EDGE_INSTALL_HINT = 'pip install -e ".[tts-online]"'
 SourcesFactory = Callable[[], Sequence[GameSource]]
+CommentKey = tuple[Site, str, int, CoachStyle, str | None]
 
 
 def default_sources() -> list[GameSource]:
@@ -116,7 +122,10 @@ class Api:
         self._analyses: OrderedDict[tuple[Site, str], tuple[GameAnalysis, GameMeta, bool]] = (
             OrderedDict()
         )
-        self._comments: dict[tuple[Site, str, int, CoachStyle], dict[str, Any]] = {}
+        # (site, id, demi-coup, style, couleur du joueur à qui l'on parle) -> commentaire
+        self._comments: dict[CommentKey, dict[str, Any]] = {}
+        # Couleur du joueur de chaque partie préparée (`prepare_comments`).
+        self._viewers: dict[tuple[Site, str], str] = {}
         self._speaker = speaker
         self._speech_lock = threading.Lock()  # une synthèse à la fois
         self._prepare_lock = threading.Lock()
@@ -132,7 +141,9 @@ class Api:
         self._preparer = CommentPreparer(self._comment, self._background_audio, self._publish)
         # Un verrou par commentaire : la tâche de fond et une demande de l'utilisateur ne
         # demandent jamais deux fois le même commentaire au LLM.
-        self._comment_locks: dict[tuple[Site, str, int, CoachStyle], threading.Lock] = {}
+        self._comment_locks: dict[CommentKey, threading.Lock] = {}
+        self._check_lock = threading.Lock()
+        self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
 
     def _db(self) -> GameDatabase:
         return GameDatabase(self._db_path)
@@ -254,37 +265,50 @@ class Api:
 
     # --- Coach ---------------------------------------------------------------------------
 
-    def comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
-        """Commentaire du demi-coup `ply` (demande de l'utilisateur : passe avant la tâche de fond)."""
-        with self._preparer.priority():
-            return self._comment(site, game_id, int(ply))
+    def comment(
+        self, site: str, game_id: str, ply: int, viewer: str | None = None
+    ) -> dict[str, Any]:
+        """Commentaire du demi-coup `ply` (demande de l'utilisateur : passe avant la tâche de fond).
 
-    def _comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
-        """Un seul calcul à la fois par commentaire (tâche de fond ou utilisateur)."""
+        `viewer` : couleur (« white » / « black ») du joueur à qui le coach parle ; un coup de
+        l'autre camp est commenté du point de vue de « ton adversaire ».
+        """
+        with self._preparer.priority():
+            return self._comment(site, game_id, int(ply), viewer)
+
+    def _comment_key(self, site: str, game_id: str, ply: int, viewer: str | None) -> CommentKey:
+        parsed = _parse_site(site)
+        if viewer not in ("white", "black"):
+            viewer = self._viewers.get((parsed, game_id))  # partie préparée
         style = load_settings(self._settings_path).coach_style
-        key = (_parse_site(site), game_id, int(ply), style)
+        return (parsed, game_id, int(ply), style, viewer)
+
+    def _comment(
+        self, site: str, game_id: str, ply: int, viewer: str | None = None
+    ) -> dict[str, Any]:
+        """Un seul calcul à la fois par commentaire (tâche de fond ou utilisateur)."""
+        key = self._comment_key(site, game_id, ply, viewer)
         with self._cache_lock:
             lock = self._comment_locks.setdefault(key, threading.Lock())
         with lock:  # si la tâche de fond le génère déjà, on attend son résultat (en cache)
-            return self._compute_comment(site, game_id, int(ply))
+            return self._compute_comment(key)
 
-    def _compute_comment(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
-        """Commentaire du demi-coup `ply` d'une partie analysée (mis en cache).
+    def _compute_comment(self, key: CommentKey) -> dict[str, Any]:
+        """Commentaire d'un demi-coup d'une partie analysée (mis en cache).
 
         Coup théorique, meilleur, excellent ou bon coup : commentaire standard préparé
         (`provider` = "standard", sans appel au LLM). Sinon, le coach LLM.
         """
-        key = (_parse_site(site), game_id)
-        style = load_settings(self._settings_path).coach_style
+        parsed_site, game_id, ply, style, viewer = key
         with self._cache_lock:
-            cached = self._comments.get((*key, ply, style))
-            kept = self._analyses.get(key)
+            cached = self._comments.get(key)
+            kept = self._analyses.get((parsed_site, game_id))
         if cached:
             return cached
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
-        standard = standard_comment_for(analysis, int(ply))  # phrase au hasard
+        standard = standard_comment_for(analysis, ply, viewer=viewer)  # phrase au hasard
         if standard is not None:
             result: dict[str, Any] = {
                 "text": standard,
@@ -295,11 +319,11 @@ class Api:
                 "failures": [],
             }
             with self._cache_lock:
-                self._comments[(*key, ply, style)] = result
+                self._comments[key] = result
             return result
         if self._coach is None:
             raise RuntimeError("Coach indisponible")
-        request = build_request(analysis, int(ply), meta, style, chess960)
+        request = build_request(analysis, ply, meta, style, chess960, viewer)
         response = self._coach.comment(request)
         result = {
             "text": response.text,
@@ -310,15 +334,15 @@ class Api:
             "failures": list(response.failures),
         }
         with self._cache_lock:
-            self._comments[(*key, ply, style)] = result
+            self._comments[key] = result
         return result
 
     # --- Lecture à voix haute --------------------------------------------------------------
 
-    def speak(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+    def speak(self, site: str, game_id: str, ply: int, viewer: str | None = None) -> dict[str, Any]:
         """Audio du commentaire (demande de l'utilisateur : passe avant la tâche de fond)."""
         with self._preparer.priority():
-            return self._speak(site, game_id, int(ply))
+            return self._speak(site, game_id, int(ply), viewer)
 
     def prepare_comments(self, site: str, game_id: str, color: str) -> dict[str, Any]:
         """Prépare en tâche de fond commentaires et voix des fautes du camp `color`.
@@ -340,6 +364,8 @@ class Api:
             for m in kept[0].report.moves
             if m.is_white == (color == "white") and m.category in PREPARED_CATEGORIES
         ]
+        with self._cache_lock:
+            self._viewers[(_parse_site(site), game_id)] = color
         self._preparer.start(site, game_id, plies)
         return {"plies": plies}
 
@@ -356,7 +382,9 @@ class Api:
             return  # pas de téléchargement de 63 Mo en tâche de fond
         self._speak(site, game_id, ply)
 
-    def _speak(self, site: str, game_id: str, ply: int) -> dict[str, Any]:
+    def _speak(
+        self, site: str, game_id: str, ply: int, viewer: str | None = None
+    ) -> dict[str, Any]:
         """Audio du commentaire déjà obtenu pour ce demi-coup : `{audio, engine, voice, note}`.
 
         `audio` est un data URI (`data:audio/wav;base64,…`) lu par un `<audio>` en JS. Le
@@ -366,10 +394,9 @@ class Api:
         if self._speaker is None:
             raise RuntimeError("Lecture à voix haute indisponible")
         settings = load_settings(self._settings_path)
+        key = self._comment_key(site, game_id, ply, viewer)
         with self._cache_lock:
-            comment = self._comments.get(
-                (_parse_site(site), game_id, int(ply), settings.coach_style)
-            )
+            comment = self._comments.get(key)
         if comment is None:
             raise LookupError("Aucun commentaire à lire pour ce coup.")
         speech = settings.speech
@@ -540,6 +567,26 @@ class Api:
         save_settings(load_settings(self._settings_path).with_style(parsed), self._settings_path)
         return self.get_settings()
 
+    def test_coach(self, force: bool = False) -> dict[str, Any] | None:
+        """Teste chaque modèle de la chaîne avec sa clé : `{checked_at, results}`.
+
+        Un petit appel par modèle, en parallèle (≈ 10 s au plus). Résultat gardé
+        `COACH_CHECK_TTL_S` secondes, sauf `force` ; vidé quand une clé ou l'ordre change.
+        `None` sans coach. Les clés ne sont jamais renvoyées.
+        """
+        if self._coach is None:
+            return None
+        with self._check_lock:  # un seul test à la fois ; les appels suivants lisent le cache
+            now = time.monotonic()
+            if not force and self._check and now - self._check[0] < COACH_CHECK_TTL_S:
+                return self._check[1]
+            result = {
+                "checked_at": datetime.now(UTC).isoformat(),
+                "results": [check_to_dict(c) for c in self._coach.check()],
+            }
+            self._check = (time.monotonic(), result)
+            return result
+
     def set_coach_models(self, models: Sequence[str]) -> dict[str, Any]:
         """Change l'ordre d'essai de la chaîne : `models` = les modèles actuels, réordonnés.
 
@@ -552,6 +599,7 @@ class Api:
         save_settings(settings, self._settings_path)
         if self._coach is not None:
             self._coach.models = settings.coach_models
+        self._check = None  # autre chaîne : à retester
         return self.get_settings()
 
     def set_api_key(self, provider_id: str, key: str) -> dict[str, Any]:
@@ -560,6 +608,7 @@ class Api:
             raise RuntimeError("Trousseau indisponible")
         provider(provider_id)  # ValueError si fournisseur inconnu
         self._keys.set(provider_id, key or "")
+        self._check = None  # clé changée : à retester
         return {"provider": provider_id, "configured": self._keys.has(provider_id)}
 
     def set_background_paused(self, paused: bool) -> dict[str, Any]:

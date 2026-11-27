@@ -294,6 +294,7 @@ def test_private_helpers_are_not_exposed() -> None:
         "prepare_standard_audio",
         "prepare_comments",
         "stop_comments",
+        "test_coach",
     }
 
 
@@ -356,6 +357,16 @@ class FakeCoach:
 
     def __init__(self) -> None:
         self.requests: list[Any] = []
+        self.checks = 0
+
+    def check(self) -> list[Any]:
+        from chess_analyzer.models import ModelCheck
+
+        self.checks += 1
+        return [
+            ModelCheck("gemini", "gemini/a", True, None, "fonctionne", "", 0.6),
+            ModelCheck("groq", "groq/b", False, "auth", "clé refusée", "Invalid API Key"),
+        ]
 
     def comment(self, request: Any) -> Any:
         from chess_analyzer.models import CoachResponse
@@ -636,7 +647,7 @@ def test_standard_audio_prepared_and_kept(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Changer de voix pré-génère les 12 phrases standards ; ensuite, plus de synthèse."""
+    """Changer de voix pré-génère les 24 phrases standards ; ensuite, plus de synthèse."""
     # (le faux edge-tts de ces tests est toujours hors ligne)
     from chess_analyzer.coach import standard
     from chess_analyzer.speech.cache import AudioCache
@@ -650,7 +661,7 @@ def test_standard_audio_prepared_and_kept(
     api.set_speech({"piper_voice": "fr_FR-tom-medium"})
     wait_prepared(api)
     standard_dir = tmp_path / "audio" / "standard" / "piper-fr_FR-tom-medium"
-    assert len(list(standard_dir.iterdir())) == 12
+    assert len(list(standard_dir.iterdir())) == 24
 
     monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
     api.analyse_game("lichess", "l1")
@@ -755,3 +766,36 @@ def test_stop_comments(
     release.set()
     time.sleep(0.3)
     assert len(coach.requests) == 1  # seul le commentaire déjà lancé est allé au bout
+
+
+def test_test_coach_is_cached_and_reset_by_key_change(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Test des clés : gardé 10 min, refait avec `force` ou quand une clé change."""
+    api, coach, _ = coach_api
+    result = api.test_coach()
+    assert result is not None
+    assert [(r["provider"], r["ok"], r["reason"]) for r in result["results"]] == [
+        ("gemini", True, "fonctionne"),
+        ("groq", False, "clé refusée"),
+    ]
+    assert "cle-secrete-de-test" not in json.dumps(result)
+    api.test_coach()
+    assert coach.checks == 1  # cache
+    api.test_coach(force=True)
+    assert coach.checks == 2
+    api.set_api_key("groq", "nouvelle")
+    api.test_coach()
+    assert coach.checks == 3  # clé changée : nouveau test
+
+
+def test_comment_from_the_viewer_side(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Le même coup vu par chaque camp : deux commentaires, « ton adversaire » pour l'autre."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 1, "white")  # 1. e4 : coup du joueur
+    api.comment("lichess", "l1", 1, "black")  # même coup, vu des noirs : celui de l'adversaire
+    assert [r.by_opponent for r in coach.requests] == [False, True]
+    api.comment("lichess", "l1", 1, "black")
+    assert len(coach.requests) == 2  # en cache, par camp
+    assert api.speak("lichess", "l1", 1, "black")["audio"].startswith("data:")

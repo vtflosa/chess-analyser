@@ -465,6 +465,8 @@ class CoachRequest:
     phase: str
     fen: str
     style: CoachStyle = CoachStyle.COACH
+    # Coup joué par l'adversaire du joueur à qui le coach parle (« ton adversaire… »).
+    by_opponent: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -480,6 +482,24 @@ class CoachResponse:
     model: str
     duration_s: float
     failures: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ModelCheck:
+    """Test d'un modèle de la chaîne du coach (petit appel « Réponds juste : OK »).
+
+    `kind` : `None` si le modèle répond, sinon la cause (`auth`, `rate_limit`, `billing`,
+    `unavailable`, `timeout`…, ou `no_key`) ; `reason` la dit en français ; `detail` est le
+    message du fournisseur (tronqué, sans la clé).
+    """
+
+    provider: str
+    model: str
+    ok: bool
+    kind: str | None
+    reason: str
+    detail: str = ""
+    duration_s: float = 0.0
 
 
 class SpeechEngine(StrEnum):

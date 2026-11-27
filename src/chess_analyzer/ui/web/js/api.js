@@ -55,12 +55,14 @@ export const cancelSync = () => backend.cancel_sync();
 export const analyseGame = (site, gameId) => backend.analyse_game(site, gameId);
 export const setBackgroundPaused = (paused) => backend.set_background_paused(paused);
 export const backgroundStatus = () => backend.background_status();
-export const comment = (site, gameId, ply) => backend.comment(site, gameId, ply);
+// `viewer` : couleur du joueur à qui le coach parle (un coup de l'autre camp = « ton adversaire »).
+export const comment = (site, gameId, ply, viewer) => backend.comment(site, gameId, ply, viewer);
 export const getSettings = () => backend.get_settings();
 export const setCoachStyle = (style) => backend.set_coach_style(style);
 export const prepareComments = (site, gameId, color) => backend.prepare_comments(site, gameId, color);
 export const stopComments = () => backend.stop_comments();
+export const testCoach = (force) => backend.test_coach(force);
 export const setCoachModels = (models) => backend.set_coach_models(models);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
-export const speak = (site, gameId, ply) => backend.speak(site, gameId, ply);
+export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, ply, viewer);
 export const setSpeech = (changes) => backend.set_speech(changes);
