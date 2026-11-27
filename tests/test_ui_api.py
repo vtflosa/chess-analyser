@@ -290,6 +290,7 @@ def test_private_helpers_are_not_exposed() -> None:
         "set_api_key",
         "speak",
         "set_speech",
+        "prepare_standard_audio",
     }
 
 
@@ -613,3 +614,43 @@ def test_speech_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_p
 def test_speak_without_speaker(api: Api) -> None:
     with pytest.raises(RuntimeError, match="indisponible"):
         api.speak("lichess", "l1", 1)
+
+
+def wait_prepared(api: Api) -> None:
+    """Attend la fin de la pré-génération des phrases standards (thread de l'API)."""
+    import time
+
+    for _ in range(200):
+        if api._prepare_thread is None:
+            return
+        time.sleep(0.01)
+    raise AssertionError("pré-génération trop longue")
+
+
+def test_standard_audio_prepared_and_kept(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    synths: list[FakeSynth],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changer de voix pré-génère les 26 phrases standards ; ensuite, plus de synthèse."""
+    # (le faux edge-tts de ces tests est toujours hors ligne)
+    from chess_analyzer.coach import standard
+    from chess_analyzer.speech.cache import AudioCache
+
+    api, _, _ = coach_api
+    assert api.prepare_standard_audio() is False  # pas de cache audio
+    assert api._speaker is not None
+    api._speaker.cache = AudioCache(tmp_path / "audio")
+    # edge-tts est « hors ligne » dans ces tests : voix Piper, supposée installée
+    monkeypatch.setattr("chess_analyzer.speech.tts.installed_voice", lambda voice: tmp_path)
+    api.set_speech({"piper_voice": "fr_FR-tom-medium"})
+    wait_prepared(api)
+    assert len(list((tmp_path / "audio" / "standard").iterdir())) == 26
+
+    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
+    api.analyse_game("lichess", "l1")
+    assert api.comment("lichess", "l1", 1)["provider"] == "standard"
+    before = sum(len(s.texts) for s in synths)
+    assert api.speak("lichess", "l1", 1)["voice"] == "fr_FR-tom-medium"
+    assert sum(len(s.texts) for s in synths) == before  # lu depuis le disque

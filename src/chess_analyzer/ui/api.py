@@ -11,6 +11,7 @@ messages sont en français.
 
 import base64
 import os
+import sys
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Sequence
@@ -21,7 +22,12 @@ from typing import Any
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.coach.llm_client import Coach
 from chess_analyzer.coach.prompt import build_request
-from chess_analyzer.coach.standard import STANDARD_LABEL, STANDARD_PROVIDER, standard_comment_for
+from chess_analyzer.coach.standard import (
+    STANDARD_LABEL,
+    STANDARD_PROVIDER,
+    all_standard_texts,
+    standard_comment_for,
+)
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
 from chess_analyzer.config.settings import Settings, load_settings, save_settings
 from chess_analyzer.models import (
@@ -107,6 +113,9 @@ class Api:
         self._comments: dict[tuple[Site, str, int, CoachStyle], dict[str, Any]] = {}
         self._speaker = speaker
         self._speech_lock = threading.Lock()  # une synthèse à la fois
+        self._prepare_lock = threading.Lock()
+        self._prepare_thread: threading.Thread | None = None
+        self._prepare_again = False
         # (texte, moteur, voix) -> réponse de `speak`
         self._audio: OrderedDict[tuple[str, SpeechEngine, str], dict[str, Any]] = OrderedDict()
         self._sources_factory = sources_factory
@@ -249,7 +258,7 @@ class Api:
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
-        standard = standard_comment_for(analysis, int(ply), style, chess960)
+        standard = standard_comment_for(analysis, int(ply), style)
         if standard is not None:
             result: dict[str, Any] = {
                 "text": standard,
@@ -307,7 +316,9 @@ class Api:
             self._speaker.update(speech)
             self._speaker.on_download = self._download_progress(speech.piper_voice)
             try:
-                audio = self._speaker.speak(comment["text"])
+                # Phrase standard : audio gardé pour toujours sur disque.
+                keep = comment.get("provider") == STANDARD_PROVIDER
+                audio = self._speaker.speak(comment["text"], keep=keep)
             finally:
                 self._publish("speech", {"status": "idle"})
             encoded = base64.b64encode(audio.data).decode("ascii")
@@ -415,7 +426,43 @@ class Api:
             parsed["autoplay"] = bool(changes["autoplay"])
         settings = load_settings(self._settings_path).with_speech(**parsed)
         save_settings(settings, self._settings_path)
+        if {"engine", "piper_voice", "edge_voice"} & set(parsed):
+            self.prepare_standard_audio()  # phrases standards dans la nouvelle voix
         return self.get_settings()
+
+    def prepare_standard_audio(self) -> bool:
+        """Pré-génère en arrière-plan l'audio des phrases standards (voix choisie).
+
+        Les audios sont gardés sur disque : ensuite, un commentaire standard se lit tout de
+        suite, même hors ligne. Renvoie `False` sans cache audio. Appelé au démarrage et
+        après un changement de voix ; un nouvel appel pendant la préparation la relance
+        ensuite avec les paramètres à jour.
+        """
+        if self._speaker is None or self._speaker.cache is None:
+            return False
+        with self._prepare_lock:
+            if self._prepare_thread is not None:
+                self._prepare_again = True
+                return True
+            self._prepare_thread = threading.Thread(
+                target=self._prepare_loop, name="audio-standard", daemon=True
+            )
+            self._prepare_thread.start()
+        return True
+
+    def _prepare_loop(self) -> None:
+        assert self._speaker is not None
+        while True:
+            speech = load_settings(self._settings_path).speech
+            try:
+                self._speaker.prepare(all_standard_texts(), speech, lock=self._speech_lock)
+            except Exception as exc:  # noqa: BLE001 — tâche de fond : la lecture à la demande reste possible
+                print(f"Audio des phrases standards : {exc}", file=sys.stderr)
+            with self._prepare_lock:
+                if not self._prepare_again:
+                    self._prepare_thread = None
+                    return
+                self._prepare_again = False
 
     def set_coach_style(self, style: str) -> dict[str, Any]:
         """Change le style du commentaire (enregistré dans le fichier de paramètres)."""

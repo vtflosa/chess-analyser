@@ -41,6 +41,7 @@ def main(argv: list[str] | None = None) -> int:
     from chess_analyzer.coach.llm_client import Coach
     from chess_analyzer.config.secrets import KeyringStore
     from chess_analyzer.config.settings import default_settings_path, load_settings
+    from chess_analyzer.speech.cache import AudioCache
     from chess_analyzer.speech.tts import Speaker
     from chess_analyzer.ui.analysis_service import AnalysisService
     from chess_analyzer.ui.api import Api
@@ -62,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
     coach = Coach(settings.coach_models, keys)
     # Synthèse vocale : Piper (voix téléchargée au premier usage) ou edge-tts ; les
     # paramètres sont relus à chaque lecture par l'API.
-    speaker = Speaker(settings.speech)
+    speaker = Speaker(settings.speech, cache=AudioCache())
     api = Api(
         args.db,
         publish=publish,
@@ -85,6 +86,11 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     windows[0].events.closed += service.shutdown
-    webview.start(service.start, debug=args.debug, http_server=True, icon=str(ICON))
+
+    def on_start() -> None:
+        service.start()
+        api.prepare_standard_audio()  # phrases standards gardées sur disque
+
+    webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))
     service.shutdown()
     return 0

@@ -8,8 +8,10 @@ avec une `note` qui l'explique. Le texte passe d'abord par `speakable` (notation
 - Piper : la voix est téléchargée au premier usage (`speech/voices.py`, empreinte
   vérifiée), puis chargée une seule fois (≈ 0,5 s) et gardée en mémoire. Synthèse
   ≈ 0,8 s pour 15 s de parole (i7-6700, voix siwis).
-- edge-tts : voix neuronales de Microsoft, gratuites, sans clé ; le texte du commentaire
-  (sans pseudo) est envoyé à Microsoft. Paquet optionnel : `pip install -e ".[tts-online]"`.
+- edge-tts (par défaut) : voix neuronales de Microsoft, gratuites, sans clé ; le texte du
+  commentaire (sans pseudo) est envoyé à Microsoft.
+- Cache disque (`speech/cache.py`) : un texte déjà lu avec la même voix n'est pas
+  resynthétisé ; les phrases des commentaires standards sont pré-générées (`prepare`).
 
 Test manuel :
 
@@ -24,6 +26,7 @@ import tempfile
 import threading
 import wave
 from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, Protocol
@@ -31,6 +34,7 @@ from typing import Any, Protocol
 from chess_analyzer.config.settings import SpeechSettings
 from chess_analyzer.downloads import ProgressCallback
 from chess_analyzer.models import SpeechAudio, SpeechEngine
+from chess_analyzer.speech.cache import AudioCache
 from chess_analyzer.speech.text import speakable
 from chess_analyzer.speech.voices import VoiceError, install_voice, installed_voice, voice_info
 
@@ -146,10 +150,12 @@ class Speaker:
         settings: SpeechSettings,
         factory: SynthesizerFactory = default_factory,
         on_download: ProgressCallback | None = None,
+        cache: AudioCache | None = None,
     ) -> None:
         self.settings = settings
         self._factory = factory
         self.on_download = on_download
+        self.cache = cache
         self._synthesizers: dict[tuple[SpeechEngine, str], Synthesizer] = {}
         self._lock = threading.Lock()
 
@@ -168,25 +174,90 @@ class Speaker:
         if self.on_download:
             self.on_download(received, total)
 
-    def speak(self, text: str) -> SpeechAudio:
-        """Audio du texte ; `SpeechError` si aucun moteur n'a pu le produire."""
+    def speak(self, text: str, keep: bool = False) -> SpeechAudio:
+        """Audio du texte ; `SpeechError` si aucun moteur n'a pu le produire.
+
+        Avec un cache : un texte déjà lu avec la même voix est relu depuis le disque ;
+        `keep` le garde pour toujours (phrase standard), sinon il peut être effacé.
+        """
         text = speakable(text).strip()
         if not text:
             raise SpeechError("Rien à lire")
         settings = self.settings
+        engine, voice = _voice_of(settings)
+        if self.cache and (cached := self.cache.get(engine, voice, text)):
+            return cached
         note = None
-        if settings.engine is SpeechEngine.EDGE:
+        if engine is SpeechEngine.EDGE:
             try:
-                return self._synthesizer(SpeechEngine.EDGE, settings.edge_voice).synthesize(text)
+                audio = self._synthesizer(SpeechEngine.EDGE, voice).synthesize(text)
             except SpeechError as exc:
                 note = f"Voix en ligne indisponible ({exc}) : voix locale utilisée"
-        try:
-            audio = self._synthesizer(SpeechEngine.PIPER, settings.piper_voice).synthesize(text)
-        except (VoiceError, SpeechError) as exc:
-            raise SpeechError(f"Lecture impossible : {exc}") from exc
+            else:
+                self._store(text, audio, keep)
+                return audio
+        if self.cache and (
+            cached := self.cache.get(SpeechEngine.PIPER, settings.piper_voice, text)
+        ):
+            audio = cached
+        else:
+            try:
+                audio = self._synthesizer(SpeechEngine.PIPER, settings.piper_voice).synthesize(text)
+            except (VoiceError, SpeechError) as exc:
+                raise SpeechError(f"Lecture impossible : {exc}") from exc
+            self._store(text, audio, keep)
         if note:
             return SpeechAudio(audio.data, audio.mime_type, audio.engine, audio.voice, note)
         return audio
+
+    def _store(self, text: str, audio: SpeechAudio, keep: bool) -> None:
+        if self.cache:
+            try:
+                self.cache.put(text, audio, keep)
+            except OSError:
+                pass  # disque plein ou en lecture seule : la lecture continue sans cache
+
+    def prepare(
+        self,
+        texts: list[str],
+        settings: SpeechSettings,
+        should_stop: Callable[[], bool] = lambda: False,
+        lock: AbstractContextManager[Any] | None = None,
+    ) -> int:
+        """Pré-génère l'audio des `texts` absents du cache (phrases standards, gardées).
+
+        Seulement avec le moteur choisi, sans repli ; une voix Piper non installée n'est
+        pas téléchargée pour ça (elle le sera à la première lecture). S'arrête à la
+        première erreur (pas de réseau…). `lock` est pris pour chaque phrase, pour laisser
+        passer une lecture demandée entre-temps. Renvoie le nombre d'audios générés.
+        """
+        if self.cache is None:
+            return 0
+        engine, voice = _voice_of(settings)
+        if engine is SpeechEngine.PIPER and installed_voice(voice) is None:
+            return 0
+        made = 0
+        for raw in texts:
+            if should_stop():
+                break
+            text = speakable(raw).strip()
+            if not text or self.cache.get(engine, voice, text):
+                continue
+            with lock or nullcontext():
+                try:
+                    audio = self._synthesizer(engine, voice).synthesize(text)
+                except (VoiceError, SpeechError):
+                    break
+            self._store(text, audio, keep=True)
+            made += 1
+        return made
+
+
+def _voice_of(settings: SpeechSettings) -> tuple[SpeechEngine, str]:
+    """Moteur et voix choisis dans les paramètres."""
+    if settings.engine is SpeechEngine.EDGE:
+        return SpeechEngine.EDGE, settings.edge_voice
+    return SpeechEngine.PIPER, settings.piper_voice
 
 
 def main(argv: list[str] | None = None) -> int:

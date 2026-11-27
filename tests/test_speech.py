@@ -206,7 +206,8 @@ class FakeSynth:
         self.texts.append(text)
         if self.error:
             raise self.error
-        return SpeechAudio(text.encode(), "audio/test", self.engine, self.voice)
+        mime = "audio/mpeg" if self.engine is SpeechEngine.EDGE else "audio/wav"
+        return SpeechAudio(text.encode(), mime, self.engine, self.voice)
 
 
 class Factory:
@@ -355,3 +356,91 @@ def test_real_piper(monkeypatch: pytest.MonkeyPatch) -> None:
     with wave.open(io.BytesIO(audio.data)) as wav:
         duration = wav.getnframes() / wav.getframerate()
     assert 1.0 < duration < 6.0
+
+
+# --- Cache disque des audios ------------------------------------------------------------
+
+
+def test_audio_cache_round_trip(tmp_path: Path) -> None:
+    """Un audio gardé se relit (moteur, voix, texte) ; les phrases standards à part."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    audio = SpeechAudio(b"mp3", "audio/mpeg", SpeechEngine.EDGE, "fr-FR-DeniseNeural")
+    assert cache.get(SpeechEngine.EDGE, "fr-FR-DeniseNeural", "Bonjour") is None
+    cache.put("Bonjour", audio, keep=True)
+    again = cache.get(SpeechEngine.EDGE, "fr-FR-DeniseNeural", "Bonjour")
+    assert again == audio
+    assert cache.get(SpeechEngine.EDGE, "fr-FR-HenriNeural", "Bonjour") is None  # autre voix
+    assert len(list((tmp_path / "standard").glob("*.mp3"))) == 1
+    assert not list(tmp_path.rglob("*.part"))  # pas de fichier temporaire oublié
+
+
+def test_audio_cache_prunes_comments_but_keeps_standard(tmp_path: Path) -> None:
+    """Au-delà de la taille maximale, les commentaires les moins récemment lus partent."""
+    import os
+
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path, max_bytes=250)
+    cache.put("standard", SpeechAudio(b"s" * 200, "audio/wav", SpeechEngine.PIPER, "v"), keep=True)
+    for i in range(3):
+        cache.put(f"c{i}", SpeechAudio(b"x" * 100, "audio/wav", SpeechEngine.PIPER, "v"))
+        for path in (tmp_path / "comments").iterdir():  # dates distinctes
+            os.utime(path, (path.stat().st_mtime - 10, path.stat().st_mtime - 10))
+    assert cache.get(SpeechEngine.PIPER, "v", "c0") is None  # le plus ancien
+    assert cache.get(SpeechEngine.PIPER, "v", "c2") is not None
+    assert cache.get(SpeechEngine.PIPER, "v", "standard") is not None  # jamais effacé
+
+
+def test_speaker_reads_from_disk_cache(tmp_path: Path) -> None:
+    """Un texte déjà lu n'est pas resynthétisé, même par un autre `Speaker` (session suivante)."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    factory = Factory()
+    Speaker(SpeechSettings(), factory, cache=AudioCache(tmp_path)).speak("Bon coup.", keep=True)
+    second = Factory()
+    audio = Speaker(SpeechSettings(), second, cache=AudioCache(tmp_path)).speak("Bon coup.")
+    assert audio.data == b"Bon coup."
+    assert second.created == {}  # aucun synthétiseur créé
+
+
+def test_speaker_fallback_is_cached_as_piper(tmp_path: Path) -> None:
+    """Repli sur Piper : l'audio Piper est gardé sous Piper, edge-tts sera réessayé."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    factory = Factory({SpeechEngine.EDGE: SpeechError("pas de réseau")})
+    audio = Speaker(SpeechSettings(), factory, cache=cache).speak("Bonjour")
+    assert audio.note is not None
+    assert cache.get(SpeechEngine.EDGE, "fr-FR-DeniseNeural", "Bonjour") is None
+    assert cache.get(SpeechEngine.PIPER, "fr_FR-siwis-medium", "Bonjour") is not None
+
+
+def test_prepare_generates_missing_phrases_once(tmp_path: Path) -> None:
+    """Pré-génération : seulement les phrases absentes ; arrêt à la première erreur."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    factory = Factory()
+    speaker = Speaker(SpeechSettings(), factory, cache=cache)
+    assert speaker.prepare(["Un.", "Deux.", "Un."], SpeechSettings()) == 2
+    assert speaker.prepare(["Un.", "Deux.", "Trois."], SpeechSettings()) == 1
+    assert len(list((tmp_path / "standard").iterdir())) == 3
+
+    failing = Speaker(SpeechSettings(), Factory({SpeechEngine.EDGE: SpeechError("hors ligne")}),
+                      cache=AudioCache(tmp_path / "x"))  # fmt: skip
+    assert failing.prepare(["A.", "B."], SpeechSettings()) == 0
+
+
+def test_prepare_does_not_download_a_piper_voice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Voix Piper absente : rien n'est préparé (elle se télécharge à la première lecture)."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
+    factory = Factory()
+    speaker = Speaker(PIPER, factory, cache=AudioCache(tmp_path / "cache"))
+    assert speaker.prepare(["Un."], PIPER) == 0
+    assert factory.created == {}
