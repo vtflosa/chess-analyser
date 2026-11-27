@@ -10,6 +10,7 @@ Exemple :
     style = "coach"   # coach | short | detailed
     models = [
       { provider = "gemini", model = "gemini/gemini-flash-latest" },
+      { provider = "gemini", model = "gemini/gemini-flash-lite-latest" },
       { provider = "mistral", model = "mistral/mistral-small-latest" },
     ]
 
@@ -28,6 +29,7 @@ Test manuel :
 
 import os
 import tomllib
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -39,6 +41,8 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 # Chaîne par défaut (gratuite) : on passe au suivant sur 429, clé absente ou panne.
 DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
     CoachModel("gemini", "gemini/gemini-flash-latest"),
+    # Plus léger, même clé : prend le relais quand gemini-flash est surchargé (503).
+    CoachModel("gemini", "gemini/gemini-flash-lite-latest"),
     CoachModel("mistral", "mistral/mistral-small-latest"),
     CoachModel("groq", "groq/openai/gpt-oss-120b"),
 )
@@ -72,6 +76,10 @@ class Settings:
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
         return replace(self, coach_style=style)
+
+    def with_models(self, models: Sequence[CoachModel]) -> "Settings":
+        """Copie avec une autre chaîne de modèles (ordre d'essai)."""
+        return replace(self, coach_models=tuple(models))
 
     def with_speech(self, **changes: Any) -> "Settings":
         """Copie avec des paramètres de lecture modifiés (`engine`, `piper_voice`…)."""

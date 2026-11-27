@@ -30,7 +30,10 @@ function speechBlock(speech, download) {
   return `<div class="speech">${listen("Réécouter")}</div>${note}`;
 }
 
-/** `comment` : { status: "loading" | "done" | "error", text, provider_label, duration_s } ou null. */
+/**
+ * `comment` : { status: "loading" | "done" | "error", text, provider_label, duration_s,
+ * failures } ou null ; `failures` = fournisseurs essayés avant, en échec, et pourquoi.
+ */
 function coachBlock(comment, speech, download) {
   const button = `<button type="button" data-action="comment" title="Explication du coup par le coach (LLM)">💬 Commentaire</button>`;
   if (!comment) return button;
@@ -41,6 +44,7 @@ function coachBlock(comment, speech, download) {
   const seconds = comment.duration_s.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
   return `<div class="coach">${escapeHtml(comment.text)}
     <div class="source">${escapeHtml(comment.provider_label)} · ${seconds} s</div>
+    ${comment.failures?.length ? `<div class="source failures">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
     ${speechBlock(speech, download)}</div>`;
 }
 

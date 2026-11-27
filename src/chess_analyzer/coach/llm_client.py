@@ -36,6 +36,7 @@ KIND_LABELS = {
     "unavailable": "service indisponible",
     "connection": "connexion impossible",
     "bad_request": "requête refusée",
+    "billing": "abonnement ou crédit requis",
     "empty": "réponse vide",
     "other": "erreur",
 }
@@ -90,6 +91,10 @@ class LiteLLMClient:
                 max_tokens=MAX_TOKENS,
             )
         except Exception as exc:
+            # 402 : clé valide mais compte sans forfait ni crédit (ex. Mistral sans
+            # abonnement, « billing_no_api_budget_configured »).
+            if getattr(exc, "status_code", None) == 402:
+                raise ProviderError("billing", str(exc)) from exc
             for exc_type, kind in errors:
                 if isinstance(exc, exc_type):
                     raise ProviderError(kind, str(exc)) from exc
@@ -154,7 +159,9 @@ class Coach:
             if not text:
                 failures.append(f"{_label(m.provider)} : {KIND_LABELS['empty']}")
                 continue
-            return CoachResponse(text, m.provider, m.model, round(time.monotonic() - started, 2))
+            return CoachResponse(
+                text, m.provider, m.model, round(time.monotonic() - started, 2), tuple(failures)
+            )
         if tried == 0:
             raise CoachError(
                 "Aucune clé API configurée pour le coach : ajoute-en une dans ⚙ Paramètres."

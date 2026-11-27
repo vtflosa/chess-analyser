@@ -403,6 +403,23 @@ ol.moves .move.current { background: #263a50; }
 .provider-row .state.ok { color: #8ccf45; }
 .provider-row .url { grid-column: 2 / 5; font-size: 0.8rem; color: var(--muted); user-select: all; }
 
+/* Ordre d'essai des fournisseurs */
+.chain { list-style: none; margin: 0; padding: 0; }
+.chain li {
+  display: grid;
+  grid-template-columns: 22px 150px 1fr auto auto auto;
+  gap: 8px;
+  align-items: center;
+  padding: 5px 0;
+  border-bottom: 1px solid var(--border);
+}
+.chain li.skipped .name, .chain li.skipped .model { color: var(--muted); }
+.chain .rank { color: var(--muted); text-align: right; }
+.chain .model { font-size: 0.8rem; color: var(--muted); font-family: monospace; }
+.chain .state { font-size: 0.8rem; }
+.chain .state.ok { color: #8ccf45; }
+.chain button { width: 32px; padding: 2px 0; }
+
 /* --- Commentaire du coach ---------------------------------------------------------- */
 .coach {
   margin-top: 10px;
@@ -413,6 +430,7 @@ ol.moves .move.current { background: #263a50; }
   line-height: 1.5;
 }
 .coach .source { margin-top: 6px; font-size: 0.78rem; color: var(--muted); }
+.coach .source.failures { margin-top: 2px; font-style: italic; }
 .coach.error { color: #ff8080; }
 .coach.loading { color: var(--muted); font-style: italic; }
 .coach .speech { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

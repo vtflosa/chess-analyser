@@ -138,12 +138,19 @@
     </section>
     <section>
       <h3>Clés API du coach</h3>
-      <p class="muted small" id="chain-text"></p>
       <div id="providers"></div>
       <p class="muted small">
         Les clés sont enregistrées dans le trousseau du système (GNOME Keyring). Elles ne sont
         jamais réaffichées ni écrites dans un fichier.
       </p>
+    </section>
+    <section>
+      <h3>Ordre d'essai des fournisseurs</h3>
+      <p class="muted small">
+        Le coach essaie les fournisseurs dans cet ordre : un fournisseur sans clé est sauté, une
+        erreur (quota, service surchargé, abonnement requis…) fait passer au suivant.
+      </p>
+      <ol id="chain" class="chain"></ol>
     </section>
   </dialog>
 

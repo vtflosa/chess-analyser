@@ -466,12 +466,17 @@ class CoachRequest:
 
 @dataclass(frozen=True, slots=True)
 class CoachResponse:
-    """Commentaire renvoyé par le LLM, avec le modèle qui l'a produit."""
+    """Commentaire renvoyé par le LLM, avec le modèle qui l'a produit.
+
+    `failures` : fournisseurs essayés avant, en échec, et pourquoi
+    (« Gemini (Google) : service indisponible »).
+    """
 
     text: str
     provider: str
     model: str
     duration_s: float
+    failures: tuple[str, ...] = ()
 
 
 class SpeechEngine(StrEnum):

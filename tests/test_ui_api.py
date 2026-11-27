@@ -270,6 +270,7 @@ def test_private_helpers_are_not_exposed() -> None:
         "comment",
         "get_settings",
         "set_coach_style",
+        "set_coach_models",
         "set_api_key",
         "speak",
         "set_speech",
@@ -416,6 +417,7 @@ def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, Memory
         "provider_label": "Gemini (Google)",
         "model": "gemini/test",
         "duration_s": 0.5,
+        "failures": [],
     }
     assert coach.requests[0].san == "Bc4"
     assert coach.requests[0].style is CoachStyle.COACH
@@ -473,6 +475,24 @@ def test_set_coach_style_is_saved(
     assert 'style = "detailed"' in (tmp_path / "config.toml").read_text(encoding="utf-8")
     with pytest.raises(ValueError, match="Style inconnu"):
         api.set_coach_style("bavard")
+
+
+def test_set_coach_models_reorders_chain(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path
+) -> None:
+    """L'ordre d'essai est enregistré et appliqué tout de suite au coach."""
+    api, coach, _ = coach_api
+    models = [m["model"] for m in api.get_settings()["models"]]
+    reordered = [models[1], models[0], *models[2:]]
+    settings = api.set_coach_models(reordered)
+    assert [m["model"] for m in settings["models"]] == reordered
+    assert [m.model for m in coach.models] == reordered  # type: ignore[attr-defined]
+    saved = (tmp_path / "config.toml").read_text(encoding="utf-8")
+    assert saved.index(reordered[0]) < saved.index(reordered[1])
+    with pytest.raises(ValueError, match="Ordre invalide"):
+        api.set_coach_models(reordered[:-1])
+    with pytest.raises(ValueError, match="Ordre invalide"):
+        api.set_coach_models([*reordered[:-1], "openai/gpt-4o"])
 
 
 # --- Lecture à voix haute -----------------------------------------------------------------

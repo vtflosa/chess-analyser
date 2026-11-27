@@ -28,11 +28,16 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 
 def test_defaults_when_file_missing(tmp_path: Path) -> None:
-    """Sans fichier : style coach et chaîne Gemini → Mistral → Groq."""
+    """Sans fichier : style coach et chaîne Gemini (flash puis flash-lite) → Mistral → Groq."""
     settings = load_settings(tmp_path / "absent.toml")
     assert settings == Settings()
     assert settings.coach_style is CoachStyle.COACH
-    assert [m.provider for m in settings.coach_models] == ["gemini", "mistral", "groq"]
+    assert [m.model for m in settings.coach_models] == [
+        "gemini/gemini-flash-latest",
+        "gemini/gemini-flash-lite-latest",
+        "mistral/mistral-small-latest",
+        "groq/openai/gpt-oss-120b",
+    ]
 
 
 def test_round_trip(tmp_path: Path) -> None:

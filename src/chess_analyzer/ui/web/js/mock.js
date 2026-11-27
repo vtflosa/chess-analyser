@@ -111,6 +111,7 @@ export const mockApi = {
       provider_label: "Gemini (Google)",
       model: "gemini/gemini-flash-latest",
       duration_s: 0.7,
+      failures: [],
     };
   },
   async get_settings() {
@@ -118,6 +119,11 @@ export const mockApi = {
   },
   async set_coach_style(style) {
     mockSettings.coach_style = style;
+    return mockSettings;
+  },
+  async set_coach_models(models) {
+    const byModel = Object.fromEntries(mockSettings.models.map((m) => [m.model, m]));
+    mockSettings.models = models.map((m) => byModel[m]);
     return mockSettings;
   },
   async set_api_key(provider, key) {
@@ -167,6 +173,7 @@ const mockSettings = {
   ],
   models: [
     { provider: "gemini", model: "gemini/gemini-flash-latest" },
+    { provider: "gemini", model: "gemini/gemini-flash-lite-latest" },
     { provider: "mistral", model: "mistral/mistral-small-latest" },
     { provider: "groq", model: "groq/openai/gpt-oss-120b" },
   ],

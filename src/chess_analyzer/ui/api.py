@@ -239,6 +239,7 @@ class Api:
             "provider_label": provider(response.provider).label,
             "model": response.model,
             "duration_s": response.duration_s,
+            "failures": list(response.failures),
         }
         with self._cache_lock:
             self._comments[(*key, ply, style)] = result
@@ -390,6 +391,20 @@ class Api:
         except ValueError as exc:
             raise ValueError(f"Style inconnu : {style}") from exc
         save_settings(load_settings(self._settings_path).with_style(parsed), self._settings_path)
+        return self.get_settings()
+
+    def set_coach_models(self, models: Sequence[str]) -> dict[str, Any]:
+        """Change l'ordre d'essai de la chaîne : `models` = les modèles actuels, réordonnés.
+
+        Enregistré dans le fichier de paramètres et appliqué tout de suite au coach.
+        """
+        chain = {m.model: m for m in load_settings(self._settings_path).coach_models}
+        if sorted(models) != sorted(chain):
+            raise ValueError("Ordre invalide : il faut tous les modèles de la chaîne, une fois")
+        settings = load_settings(self._settings_path).with_models([chain[m] for m in models])
+        save_settings(settings, self._settings_path)
+        if self._coach is not None:
+            self._coach.models = settings.coach_models
         return self.get_settings()
 
     def set_api_key(self, provider_id: str, key: str) -> dict[str, Any]:

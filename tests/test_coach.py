@@ -138,6 +138,7 @@ def test_first_model_answers(request_for: Callable[..., CoachRequest]) -> None:
     keys = MemoryKeyStore({"gemini": "kg", "mistral": "km", "groq": "kq"})
     response = Coach(MODELS, keys, client).comment(request_for())
     assert (response.text, response.provider, response.model) == ("Bien joué.", "gemini", "g")
+    assert response.failures == ()
     assert client.calls == [("g", "kg")]
 
 
@@ -148,6 +149,8 @@ def test_fallback_on_rate_limit_and_missing_key(request_for: Callable[..., Coach
     response = Coach(MODELS, keys, client).comment(request_for())
     assert response.provider == "groq"
     assert [model for model, _ in client.calls] == ["g", "q"]
+    # l'échec de Gemini est rapporté (un fournisseur sans clé n'est pas un échec)
+    assert response.failures == ("Gemini (Google) : quota dépassé",)
 
 
 def test_all_failing(request_for: Callable[..., CoachRequest]) -> None:
@@ -195,6 +198,11 @@ def test_clean_text() -> None:
         ),
         (lambda l: l.APIConnectionError("réseau", llm_provider="gemini", model="g"), "connection"),
         (lambda l: l.BadRequestError("400", model="g", llm_provider="gemini"), "bad_request"),
+        # clé valide, compte sans forfait (Mistral : billing_no_api_budget_configured)
+        (
+            lambda l: l.APIError(402, "subscription", llm_provider="mistral", model="m"),
+            "billing",
+        ),
     ],
 )
 def test_litellm_errors_are_translated(
