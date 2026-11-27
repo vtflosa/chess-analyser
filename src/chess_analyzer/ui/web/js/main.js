@@ -26,10 +26,13 @@ const state = {
 
 // --- Barre d'état ----------------------------------------------------------------------
 
-function status(message, isError = false) {
-  const el = $("status");
-  el.textContent = message;
-  el.classList.toggle("error", isError);
+/** Message de la barre d'état ; `progress` (0 à 1) remplit la barre de gauche à droite. */
+function status(message, isError = false, progress = null) {
+  $("status-text").textContent = message;
+  $("status").classList.toggle("error", isError);
+  const bar = $("status-progress");
+  bar.hidden = progress === null;
+  if (progress !== null) bar.style.width = `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
 }
 
 const errorText = (error) => error?.message ?? String(error);

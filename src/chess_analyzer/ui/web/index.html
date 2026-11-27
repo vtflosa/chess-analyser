@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Analyseur d'échecs</title>
+  <link rel="icon" href="img/icon.png">
   <link rel="stylesheet" href="vendor/chessground/chessground.base.css">
   <link rel="stylesheet" href="vendor/chessground/chessground.brown.css">
   <link rel="stylesheet" href="vendor/chessground/chessground.cburnett.css">
@@ -37,7 +38,7 @@
         <span id="bg-text" class="muted"></span>
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
       </div>
-      <button id="settings-button" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
+      <button id="settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
     <div class="home-body">
@@ -73,11 +74,11 @@
     <header class="topbar game-topbar">
       <button id="back-button" type="button" title="Retour à la liste (Échap)">← Parties</button>
       <div id="game-title" class="game-title"></div>
+      <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
     <div class="game-layout">
       <aside class="panel left-panel">
-        <div id="sides" class="sides"></div>
         <div id="chart" class="chart"></div>
         <div class="chart-legend small">
           <span><i class="dot inaccuracy"></i>Imprécision</span>
@@ -86,6 +87,7 @@
           <span><i class="dot missed_capture"></i>Prise manquée</span>
           <span><i class="dot missed_opportunity"></i>Occasion manquée</span>
         </div>
+        <div id="sides" class="sides"></div>
       </aside>
 
       <section class="center">
@@ -145,7 +147,10 @@
     </section>
   </dialog>
 
-  <footer id="status" class="status" role="status"></footer>
+  <footer id="status" class="status" role="status">
+    <div id="status-progress" class="status-progress" hidden></div>
+    <span id="status-text"></span>
+  </footer>
   <script type="module" src="js/main.js"></script>
 </body>
 </html>

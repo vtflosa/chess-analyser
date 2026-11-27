@@ -12,6 +12,10 @@ from chess_analyzer import __version__
 
 WEB_DIR = Path(__file__).parent / "ui" / "web"
 TITLE = "Analyseur d'échecs"
+# Icône de la fenêtre (barre des applications) et nom du programme : sous X11, il donne
+# la classe de fenêtre (WM_CLASS), à reprendre dans `StartupWMClass` d'un raccourci .desktop.
+ICON = WEB_DIR / "img" / "icon.png"
+PROGRAM_NAME = "chess-analyzer"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -30,6 +34,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     import webview
+    from gi.repository import GLib
+
+    GLib.set_prgname(PROGRAM_NAME)  # avant l'initialisation de GTK par pywebview
 
     from chess_analyzer.coach.llm_client import Coach
     from chess_analyzer.config.secrets import KeyringStore
@@ -77,6 +84,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     windows[0].events.closed += service.shutdown
-    webview.start(service.start, debug=args.debug, http_server=True)
+    webview.start(service.start, debug=args.debug, http_server=True, icon=str(ICON))
     service.shutdown()
     return 0

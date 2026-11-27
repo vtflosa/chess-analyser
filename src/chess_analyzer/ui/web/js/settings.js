@@ -63,14 +63,17 @@ export function createSettings({ status, onChange }) {
     render(await api.getSettings());
   }
 
-  $("settings-button").addEventListener("click", async () => {
-    try {
-      await refresh();
-      dialog.showModal();
-    } catch (error) {
-      status(error?.message ?? String(error), true);
-    }
-  });
+  // Bouton ⚙ de l'accueil et de l'écran de partie.
+  for (const button of document.querySelectorAll(".settings-open")) {
+    button.addEventListener("click", async () => {
+      try {
+        await refresh();
+        dialog.showModal();
+      } catch (error) {
+        status(error?.message ?? String(error), true);
+      }
+    });
+  }
 
   $("style-select").addEventListener("change", async (event) => {
     try {

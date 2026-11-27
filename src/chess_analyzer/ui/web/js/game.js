@@ -261,7 +261,7 @@ export function createGameScreen({ status }) {
     onProgress(value) {
       const m = state.view?.meta;
       if (!m || value.site !== m.site || value.game_id !== m.game_id || !state.analysing) return;
-      status(`Analyse : ${value.done}/${value.total} positions…`);
+      status(`Analyse : ${value.done}/${value.total} positions…`, false, value.total ? value.done / value.total : 0);
     },
     /** À appeler quand l'écran devient visible (tailles recalculées). */
     shown() {
