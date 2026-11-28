@@ -70,3 +70,4 @@ export const setCoachModels = (models) => backend.set_coach_models(models);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
 export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, ply, viewer);
 export const setSpeech = (changes) => backend.set_speech(changes);
+export const setSound = (changes) => backend.set_sound(changes);

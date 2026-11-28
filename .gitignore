@@ -20,6 +20,8 @@ dist/
 *.sqlite3
 *.db
 *.wav
+# sauf le son des pièces, livré avec l'interface (tools/make_move_sound.py)
+!src/chess_analyzer/ui/web/sound/move.wav
 voices/
 
 

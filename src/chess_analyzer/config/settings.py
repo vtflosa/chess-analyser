@@ -19,6 +19,10 @@ Exemple :
     edge_voice = "fr-FR-DeniseNeural"
     autoplay = true                     # lecture automatique du commentaire
 
+    [sound]
+    move = true                         # petit son « poc » à chaque coup affiché
+    volume = 50                         # 0 à 100
+
 Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
 
 Test manuel :
@@ -65,6 +69,18 @@ class SpeechSettings:
     autoplay: bool = True
 
 
+# Volume par défaut du son des coups (0 à 100).
+DEFAULT_MOVE_VOLUME = 50
+
+
+@dataclass(frozen=True, slots=True)
+class SoundSettings:
+    """Son des pièces : un « poc » à chaque coup affiché (joué à la main ou en lecture)."""
+
+    move: bool = True
+    volume: int = DEFAULT_MOVE_VOLUME  # 0 à 100
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Paramètres modifiables par l'utilisateur."""
@@ -72,6 +88,7 @@ class Settings:
     coach_style: CoachStyle = CoachStyle.COACH
     coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
     speech: SpeechSettings = field(default_factory=SpeechSettings)
+    sound: SoundSettings = field(default_factory=SoundSettings)
     # Compte affiché à la dernière utilisation (`None` : tous les comptes).
     last_player: int | None = None
 
@@ -86,6 +103,10 @@ class Settings:
     def with_speech(self, **changes: Any) -> "Settings":
         """Copie avec des paramètres de lecture modifiés (`engine`, `piper_voice`…)."""
         return replace(self, speech=replace(self.speech, **changes))
+
+    def with_sound(self, **changes: Any) -> "Settings":
+        """Copie avec le son des pièces modifié (`move`, `volume`)."""
+        return replace(self, sound=replace(self.sound, **changes))
 
 
 def default_settings_path() -> Path:
@@ -128,6 +149,18 @@ def _parse_speech(value: Any) -> SpeechSettings:
     )
 
 
+def _parse_sound(value: Any) -> SoundSettings:
+    if not isinstance(value, dict):
+        return SoundSettings()
+    move = value.get("move")
+    volume = value.get("volume")
+    valid_volume = isinstance(volume, int) and not isinstance(volume, bool) and 0 <= volume <= 100
+    return SoundSettings(
+        move=move if isinstance(move, bool) else True,
+        volume=volume if valid_volume else DEFAULT_MOVE_VOLUME,
+    )
+
+
 def load_settings(path: Path | None = None) -> Settings:
     """Lit les paramètres ; valeurs par défaut pour tout ce qui manque ou est invalide."""
     path = path or default_settings_path()
@@ -144,6 +177,7 @@ def load_settings(path: Path | None = None) -> Settings:
         coach_style=style,
         coach_models=_parse_models(coach.get("models")),
         speech=_parse_speech(data.get("speech")),
+        sound=_parse_sound(data.get("sound")),
         last_player=_parse_last_player(data.get("ui")),
     )
 
@@ -170,6 +204,7 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
             "edge_voice": settings.speech.edge_voice,
             "autoplay": settings.speech.autoplay,
         },
+        "sound": {"move": settings.sound.move, "volume": settings.sound.volume},
     }
     if settings.last_player is not None:  # TOML n'a pas de valeur nulle
         data["ui"] = {"last_player": settings.last_player}
@@ -190,6 +225,8 @@ def main() -> int:
     voice = sp.piper_voice if sp.engine == SpeechEngine.PIPER else sp.edge_voice
     autoplay = "automatique" if sp.autoplay else "au clic"
     print(f"Lecture à voix haute : {sp.engine.label}, voix {voice}, {autoplay}")
+    sound = f"volume {settings.sound.volume}" if settings.sound.move else "coupé"
+    print(f"Son des pièces : {sound}")
     return 0
 
 

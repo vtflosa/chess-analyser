@@ -177,6 +177,10 @@ export const mockApi = {
     Object.assign(mockSettings.speech, changes);
     return mockSettings;
   },
+  async set_sound(changes) {
+    Object.assign(mockSettings.sound, changes);
+    return mockSettings;
+  },
 };
 
 /** WAV silencieux (8 kHz, 8 bits) en data URI : la lecture se teste sans son. */
@@ -219,6 +223,7 @@ const mockSettings = {
     { id: "groq", label: "Groq", key_url: "https://console.groq.com/keys", configured: false, in_chain: true },
     { id: "anthropic", label: "Claude (Anthropic)", key_url: "https://console.anthropic.com/settings/keys", configured: false, in_chain: false },
   ],
+  sound: { move: true, volume: 50 },
   speech: {
     engine: "piper",
     engines: [

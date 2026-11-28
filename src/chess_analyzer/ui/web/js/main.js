@@ -6,6 +6,7 @@ import { createGameScreen } from "./game.js";
 import { createHome } from "./home.js";
 import { setupNavigation } from "./navigation.js";
 import { createSettings } from "./settings.js";
+import { configureSound } from "./sound.js";
 
 const PAGE_SIZE = 100;
 // Mise à jour automatique (ouverture, changement de compte) : un compte mis à jour il y a
@@ -394,6 +395,7 @@ async function start() {
   $("mock-banner").hidden = real;
   try {
     await loadAccounts();
+    api.getSettings().then((s) => configureSound(s.sound)).catch(() => {}); // son des pièces
     const last = await api.getLastPlayer();
     if (state.players.some((p) => p.player_id === last)) {
       state.filter = last;

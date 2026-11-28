@@ -298,6 +298,7 @@ def test_private_helpers_are_not_exposed() -> None:
         "start_position",
         "explore_move",
         "analyse_position",
+        "set_sound",
     }
 
 
@@ -678,6 +679,19 @@ def test_speech_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_p
     ]:
         with pytest.raises(ValueError, match=match):
             api.set_speech(bad)
+
+
+def test_sound_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Son des pièces : renvoyé avec les paramètres, volume borné, clés inconnues refusées."""
+    api, _, _ = coach_api
+    assert api.get_settings()["sound"] == {"move": True, "volume": 50}
+    assert api.set_sound({"move": False})["sound"] == {"move": False, "volume": 50}
+    assert api.set_sound({"volume": 140})["sound"]["volume"] == 100
+    assert api.set_sound({"volume": 32.6})["sound"]["volume"] == 33
+    with pytest.raises(ValueError, match="Volume invalide"):
+        api.set_sound({"volume": "fort"})
+    with pytest.raises(ValueError, match="inconnu"):
+        api.set_sound({"pitch": 2})
 
 
 def test_speak_without_speaker(api: Api) -> None:

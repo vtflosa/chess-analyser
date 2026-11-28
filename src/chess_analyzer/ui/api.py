@@ -530,6 +530,7 @@ class Api:
                 for p in PROVIDERS
             ],
             "speech": self._speech_settings(settings),
+            "sound": {"move": settings.sound.move, "volume": settings.sound.volume},
         }
 
     @staticmethod
@@ -588,6 +589,23 @@ class Api:
         save_settings(settings, self._settings_path)
         if {"engine", "piper_voice", "edge_voice"} & set(parsed):
             self.prepare_standard_audio()  # phrases standards dans la nouvelle voix
+        return self.get_settings()
+
+    def set_sound(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change le son des pièces : `move` (oui / non), `volume` (0 à 100)."""
+        unknown = set(changes) - {"move", "volume"}
+        if unknown:
+            raise ValueError(f"Paramètre inconnu : {', '.join(sorted(unknown))}")
+        parsed: dict[str, Any] = {}
+        if "move" in changes:
+            parsed["move"] = bool(changes["move"])
+        if "volume" in changes:
+            volume = changes["volume"]
+            if isinstance(volume, bool) or not isinstance(volume, int | float):
+                raise ValueError(f"Volume invalide : {volume}")
+            parsed["volume"] = max(0, min(100, round(volume)))
+        settings = load_settings(self._settings_path).with_sound(**parsed)
+        save_settings(settings, self._settings_path)
         return self.get_settings()
 
     def prepare_standard_audio(self) -> bool:

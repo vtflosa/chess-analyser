@@ -146,6 +146,15 @@
       <p class="muted small" id="speech-text"></p>
     </section>
     <section>
+      <h3>Son des pièces</h3>
+      <label class="check-row"><input type="checkbox" id="move-sound-check"> Petit son à chaque coup (lecture de la partie et coups joués à la main)</label>
+      <div class="speech-grid">
+        <label for="move-volume">Volume</label>
+        <div class="volume-row"><input type="range" id="move-volume" min="0" max="100" step="5"
+             aria-label="Volume du son des pièces"><span id="move-volume-text" class="muted small"></span></div>
+      </div>
+    </section>
+    <section>
       <h3 class="with-action">Clés API du coach
         <button id="retest-button" type="button" title="Tester à nouveau chaque clé (un petit appel par modèle)">↻ Retester</button>
       </h3>

@@ -3,6 +3,7 @@
 
 import * as api from "./api.js";
 import { escapeHtml } from "./format.js";
+import { configureSound, playMove } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -82,9 +83,18 @@ export function createSettings({ status, onChange }) {
           }`;
   }
 
+  function renderSound(sound) {
+    configureSound(sound);
+    $("move-sound-check").checked = sound.move;
+    $("move-volume").value = sound.volume;
+    $("move-volume").disabled = !sound.move;
+    $("move-volume-text").textContent = `${sound.volume} %`;
+  }
+
   function render(settings) {
     shownSettings = settings;
     renderSpeech(settings.speech);
+    renderSound(settings.sound);
     $("style-select").innerHTML = settings.styles
       .map(
         (s) =>
@@ -167,6 +177,32 @@ export function createSettings({ status, onChange }) {
       status(error?.message ?? String(error), true);
     }
   }
+
+  async function saveSound(changes, message) {
+    try {
+      render(await api.setSound(changes));
+      status(message);
+      playMove(); // aperçu du réglage
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
+  }
+
+  $("move-sound-check").addEventListener("change", (event) => {
+    const on = event.target.checked;
+    saveSound({ move: on }, on ? "Son des pièces activé." : "Son des pièces coupé.");
+  });
+
+  // Pendant le glissement : volume appliqué tout de suite (texte mis à jour) ; enregistré au lâcher.
+  $("move-volume").addEventListener("input", (event) => {
+    const volume = Number(event.target.value);
+    configureSound({ move: true, volume });
+    $("move-volume-text").textContent = `${volume} %`;
+  });
+
+  $("move-volume").addEventListener("change", (event) => {
+    saveSound({ volume: Number(event.target.value) }, "Volume du son des pièces enregistré.");
+  });
 
   $("autoplay-check").addEventListener("change", (event) => {
     const on = event.target.checked;

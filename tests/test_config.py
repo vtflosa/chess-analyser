@@ -18,6 +18,7 @@ from chess_analyzer.config.secrets import (
 from chess_analyzer.config.settings import (
     DEFAULT_COACH_MODELS,
     Settings,
+    SoundSettings,
     SpeechSettings,
     default_settings_path,
     load_settings,
@@ -208,3 +209,13 @@ def test_removed_provider_is_ignored(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     assert [m.provider for m in load_settings(path).coach_models] == ["groq"]
+
+
+def test_sound_settings(tmp_path: Path) -> None:
+    """Son des pièces : activé à 50 par défaut, gardé dans `[sound]`, valeurs invalides ignorées."""
+    path = tmp_path / "config.toml"
+    assert load_settings(path).sound == SoundSettings(move=True, volume=50)
+    save_settings(Settings().with_sound(move=False, volume=20), path)
+    assert load_settings(path).sound == SoundSettings(move=False, volume=20)
+    path.write_text('[sound]\nmove = "oui"\nvolume = 300\n', encoding="utf-8")
+    assert load_settings(path).sound == SoundSettings()

@@ -10,6 +10,7 @@ import { renderExplanation } from "./explain.js";
 import { accuracyClass, escapeHtml, longDate, percent, siteLabel, timeControl } from "./format.js";
 import { accountColor } from "./home.js";
 import { createMoveList } from "./moves.js";
+import { playMove as playMoveSound } from "./sound.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -51,6 +52,7 @@ export function createGameScreen({ status }) {
     // Variante explorée : { base: demi-coup de la partie, moves: [position + analysis], index }
     // (index 0 = position de la partie, index i = après le i-ème coup de la variante).
     variation: null,
+    shownFen: null, // dernière position dessinée (son du coup quand elle change)
   };
 
   // En arrivant sur une de ses fautes : commentaire affiché et lu, après un court arrêt sur
@@ -235,6 +237,10 @@ export function createGameScreen({ status }) {
   /** Échiquier, pièces déplaçables, flèches et barre d'évaluation de la position affichée. */
   function refreshBoard() {
     const shown = displayed();
+    // « Poc » à chaque coup affiché : lecture (← →, clics) ou coup joué à la main. Pas à
+    // l'ouverture d'une partie (`shownFen` remis à zéro), ni en tournant l'échiquier.
+    if (state.shownFen !== null && shown.fen !== state.shownFen) playMoveSound();
+    state.shownFen = shown.fen;
     board.show(shown, state.orientation);
     // Toujours interactif : attraper une pièce suffit pour explorer une variante.
     board.setMovable(shown.turn, shown.dests);
@@ -316,6 +322,7 @@ export function createGameScreen({ status }) {
     state.freeAnalysis = null;
     state.variation = null;
     state.ply = 0;
+    state.shownFen = null;
     state.comments.clear();
     state.speech.clear();
     state.prepared = new Set();
