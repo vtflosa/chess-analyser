@@ -1,7 +1,9 @@
 """Préparation d'une partie pour l'affichage : toutes les positions calculées en Python.
 
-Le JavaScript reçoit, pour chaque demi-coup, la FEN obtenue, le coup en SAN et les cases
-du dernier coup : il n'a aucune règle d'échecs à connaître.
+Le JavaScript reçoit, pour chaque demi-coup, la FEN obtenue, le coup en SAN, les cases
+du dernier coup et les cases atteignables par chaque pièce (`dests`, pour l'échiquier
+d'analyse) : il n'a aucune règle d'échecs à connaître. Un coup joué à la main est validé
+ici (`explore_move`).
 """
 
 from typing import Any
@@ -11,9 +13,103 @@ import chess
 from chess_analyzer.analysis.arrows import best_move_arrows
 from chess_analyzer.analysis.classify import material_won, terminal_win_percent, win_percent
 from chess_analyzer.analysis.game_analyzer import read_pgn
-from chess_analyzer.models import Game, GameAnalysis
+from chess_analyzer.models import Game, GameAnalysis, PositionAnalysis
 from chess_analyzer.translate import termination_fr
 from chess_analyzer.ui.serialize import meta_to_dict, side_to_dict
+
+
+def legal_dests(board: chess.Board) -> dict[str, list[str]]:
+    """Cases d'arrivée légales de chaque pièce du camp au trait : `{"g1": ["f3", "h3"], …}`.
+
+    Calculées par python-chess : une pièce clouée ou un coup qui laisse le roi en échec n'y
+    figurent pas. Le roque est donné « roi de deux cases » (e1 → g1) hors Chess960.
+    """
+    dests: dict[str, list[str]] = {}
+    for move in board.legal_moves:
+        target = chess.square_name(move.to_square)
+        squares = dests.setdefault(chess.square_name(move.from_square), [])
+        if target not in squares:  # promotions : une seule case pour les 4 pièces
+            squares.append(target)
+    return dests
+
+
+def board_state(board: chess.Board) -> dict[str, Any]:
+    """Position à afficher : FEN, échec, trait et cases atteignables (`legal_dests`)."""
+    return {
+        "fen": board.fen(),
+        "check": board.is_check(),
+        "turn": "white" if board.turn == chess.WHITE else "black",
+        "dests": legal_dests(board),
+    }
+
+
+def ply_dict(board: chess.Board, move: chess.Move, ply: int) -> dict[str, Any]:
+    """Joue `move` sur `board` et décrit le demi-coup n° `ply` et la position obtenue."""
+    is_white = board.turn == chess.WHITE
+    move_number = board.fullmove_number
+    san = board.san(move)
+    board.push(move)
+    return {
+        "ply": ply,
+        "move_number": move_number,
+        "is_white": is_white,
+        "san": san,
+        "uci": move.uci(),
+        "last_move": [chess.square_name(move.from_square), chess.square_name(move.to_square)],
+    } | board_state(board)
+
+
+def explore_move(fen: str, uci: str, chess960: bool = False) -> dict[str, Any]:
+    """Coup joué à la main sur l'échiquier d'analyse : la position obtenue (`ply_dict`).
+
+    Un pion qui atteint la dernière rangée sans pièce choisie devient une dame. Coup
+    illégal (règles, pièce clouée, roi laissé en échec) : `ValueError` en français.
+    """
+    try:
+        board = chess.Board(fen, chess960=chess960)
+    except ValueError as exc:
+        raise ValueError(f"Position invalide : {fen}") from exc
+    try:
+        move = chess.Move.from_uci(uci)
+    except ValueError as exc:
+        raise ValueError(f"Coup impossible : {uci}") from exc
+    piece = board.piece_at(move.from_square)
+    last_rank = chess.square_rank(move.to_square) in (0, 7)
+    if piece and piece.piece_type == chess.PAWN and last_rank and not move.promotion:
+        uci += "q"
+    try:
+        move = board.parse_uci(uci)  # accepte aussi le roque « roi sur la tour »
+    except ValueError as exc:  # IllegalMoveError, InvalidMoveError
+        raise ValueError(f"Coup impossible : {uci[:4]}") from exc
+    return ply_dict(board, move, board.ply() + 1)
+
+
+def position_view(position: PositionAnalysis, chess960: bool = False) -> dict[str, Any]:
+    """Analyse d'une position prête à afficher : `win_white`, `eval`, `best_line`, `arrows`."""
+    board = chess.Board(position.fen, chess960=chess960)
+    if position.score is not None:
+        win_white = win_percent(position.score, chess.WHITE)
+        text = position.score.to_text()
+        best_line = board.variation_san([chess.Move.from_uci(u) for u in position.lines[0].pv[:6]])
+    else:
+        win_white = terminal_win_percent(board, chess.WHITE)
+        text = board.result(claim_draw=False).replace("1/2-1/2", "½-½")
+        best_line = ""
+    return {
+        "win_white": round(win_white, 2),
+        "eval": text,
+        "best_line": best_line,
+        "arrows": [
+            {
+                "orig": arrow.uci[:2],
+                "dest": arrow.uci[2:4],
+                "width": arrow.width,
+                "opacity": arrow.opacity,
+                "rank": arrow.rank,
+            }
+            for arrow in best_move_arrows(position)
+        ],
+    }
 
 
 def game_view(game: Game, username: str | None = None) -> dict[str, Any]:
@@ -24,33 +120,8 @@ def game_view(game: Game, username: str | None = None) -> dict[str, Any]:
     """
     parsed = read_pgn(game.pgn)
     board = parsed.board()
-    start = {
-        "fen": board.fen(),
-        "check": board.is_check(),
-        "turn": "white" if board.turn == chess.WHITE else "black",
-    }
-    plies: list[dict[str, Any]] = []
-    for move in parsed.mainline_moves():
-        is_white = board.turn == chess.WHITE
-        move_number = board.fullmove_number
-        san = board.san(move)
-        board.push(move)
-        plies.append(
-            {
-                "ply": len(plies) + 1,
-                "move_number": move_number,
-                "is_white": is_white,
-                "san": san,
-                "uci": move.uci(),
-                "fen": board.fen(),
-                "last_move": [
-                    chess.square_name(move.from_square),
-                    chess.square_name(move.to_square),
-                ],
-                "check": board.is_check(),
-                "turn": "white" if board.turn == chess.WHITE else "black",
-            }
-        )
+    start = board_state(board)
+    plies = [ply_dict(board, move, ply) for ply, move in enumerate(parsed.mainline_moves(), 1)]
     color = game.meta.color_of(username) if username else None
     return {
         "meta": meta_to_dict(game.meta),
@@ -71,36 +142,7 @@ def analysis_view(analysis: GameAnalysis, chess960: bool = False) -> dict[str, A
       meilleur coup en SAN, chances de gain avant/après (du point de vue du joueur) ;
     - `white` / `black` : bilan de chaque camp.
     """
-    positions = []
-    for position in analysis.positions:
-        board = chess.Board(position.fen, chess960=chess960)
-        if position.score is not None:
-            win_white = win_percent(position.score, chess.WHITE)
-            text = position.score.to_text()
-            best_line = board.variation_san(
-                [chess.Move.from_uci(u) for u in position.lines[0].pv[:6]]
-            )
-        else:
-            win_white = terminal_win_percent(board, chess.WHITE)
-            text = board.result(claim_draw=False).replace("1/2-1/2", "½-½")
-            best_line = ""
-        positions.append(
-            {
-                "win_white": round(win_white, 2),
-                "eval": text,
-                "best_line": best_line,
-                "arrows": [
-                    {
-                        "orig": arrow.uci[:2],
-                        "dest": arrow.uci[2:4],
-                        "width": arrow.width,
-                        "opacity": arrow.opacity,
-                        "rank": arrow.rank,
-                    }
-                    for arrow in best_move_arrows(position)
-                ],
-            }
-        )
+    positions = [position_view(p, chess960) for p in analysis.positions]
 
     moves = []
     for m in analysis.report.moves:

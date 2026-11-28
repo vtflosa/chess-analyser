@@ -54,10 +54,72 @@ function coachBlock(comment, speech, download, ready = false) {
     ${speechBlock(speech, download)}</div>`;
 }
 
+/** « 12. Nf3 », « 12... Nc6 » d'un demi-coup (de la partie ou de la variante). */
+const moveLabel = (p) => `${p.move_number}${p.is_white ? "." : "..."} ${p.san}`;
+
+/**
+ * Variante explorée sur l'échiquier d'analyse : coups cliquables (`data-var-index`), le
+ * coup affiché en surbrillance. `baseLabel` : position de la partie d'où elle part.
+ */
+function variationBlock(variation, baseLabel) {
+  const steps = variation.moves.map((m, i) => {
+    const number = m.is_white ? `${m.move_number}. ` : i === 0 ? `${m.move_number}... ` : "";
+    const current = i + 1 === variation.index ? " current" : "";
+    return `<span class="var-move${current}" data-var-index="${i + 1}">${number}${escapeHtml(m.san)}</span>`;
+  });
+  const base = variation.index === 0 ? " current" : "";
+  return `<div class="variation">
+    <div class="var-head">Variante depuis <span class="var-move var-base${base}" data-var-index="0"
+      title="Revenir à la position de la partie">${escapeHtml(baseLabel)}</span>
+      <span class="muted small">(← → pour la parcourir, Échap pour revenir à la partie)</span></div>
+    <div class="var-moves">${steps.join(" ")}</div>
+  </div>`;
+}
+
+/** Position de la variante affichée : évaluation et meilleure suite (Stockfish). */
+function exploredBlock(entry) {
+  const parts = [`<div class="title">${escapeHtml(moveLabel(entry))} <span class="muted small">(variante)</span></div>`];
+  const a = entry.analysis;
+  if (!a) parts.push(`<div class="line">Analyse de la position…</div>`);
+  else {
+    parts.push(`<div class="line">Évaluation : ${escapeHtml(a.eval)} · chances de gain des blancs : ${Math.round(a.win_white)} %</div>`);
+    if (a.best_line) parts.push(`<div class="line">Meilleure suite : ${escapeHtml(a.best_line)}</div>`);
+  }
+  return parts.join("");
+}
+
 export function renderExplanation(
   element,
-  { ply, plies, analysis, analysing, comment = null, speech = null, download = null, ready = false },
+  {
+    ply,
+    plies,
+    analysis,
+    analysing,
+    comment = null,
+    speech = null,
+    download = null,
+    ready = false,
+    variation = null,
+  },
 ) {
+  if (variation?.moves.length) {
+    const baseLabel = variation.base === 0 ? "la position de départ" : moveLabel(plies[variation.base - 1]);
+    const head = variationBlock(variation, baseLabel);
+    if (variation.index > 0) {
+      // Le commentaire du coup de la partie reste lisible pour rejouer la suite qu'il explique.
+      const kept =
+        comment?.status === "done"
+          ? `<div class="coach"><div class="source">Commentaire de ${escapeHtml(baseLabel)}</div>${escapeHtml(comment.text)}</div>`
+          : "";
+      element.innerHTML = head + exploredBlock(variation.moves[variation.index - 1]) + kept;
+      return;
+    }
+    element.innerHTML = head;
+    const rest = document.createElement("div");
+    renderExplanation(rest, { ply, plies, analysis, analysing, comment, speech, download, ready });
+    element.append(...rest.childNodes);
+    return;
+  }
   if (!analysis) {
     element.innerHTML = `<div class="line">${analysing ? "Analyse en cours…" : "Analyse indisponible."}</div>`;
     return;

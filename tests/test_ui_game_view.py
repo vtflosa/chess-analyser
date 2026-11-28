@@ -4,9 +4,11 @@ import json
 from pathlib import Path
 
 import chess
+import pytest
 from conftest import GameFactory
 
-from chess_analyzer.ui.game_view import game_view
+from chess_analyzer.models import EngineLine, PositionAnalysis, Score
+from chess_analyzer.ui.game_view import explore_move, game_view, legal_dests, position_view
 
 SCHOLAR = '[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
 CHESSCOM = Path(__file__).parent / "fixtures" / "chesscom" / "games_2026_11.json"
@@ -25,7 +27,11 @@ def test_scholars_mate(make_game: GameFactory) -> None:
     assert plies[0]["check"] is False
     assert [p["turn"] for p in plies][:2] == ["black", "white"]  # trait après le coup
     assert chess.Board(plies[-1]["fen"]).is_checkmate()
-    assert view["start"] == {"fen": chess.STARTING_FEN, "check": False, "turn": "white"}
+    start = view["start"]
+    assert (start["fen"], start["check"], start["turn"]) == (chess.STARTING_FEN, False, "white")
+    assert sum(len(d) for d in start["dests"].values()) == 20
+    assert start["dests"]["g1"] == ["h3", "f3"]
+    assert plies[-1]["dests"] == {}  # mat : plus aucun coup
     assert view["chess960"] is False
 
 
@@ -113,3 +119,72 @@ def test_analysis_view_arrows_and_markers() -> None:
     assert move["symbol"] in ("?", "??")
     assert view["white"]["missed"]["missed_capture"] == 1
     json.dumps(view)
+
+
+# --- Échiquier d'analyse -------------------------------------------------------------------
+
+# Cavalier blanc d3 cloué par la tour noire d8 sur le roi d1.
+PINNED = "3r3k/8/8/8/8/3N4/8/3K4 w - - 0 1"
+
+
+def test_pinned_piece_has_no_destination() -> None:
+    """Pièce clouée : aucune case ; le roi ne peut pas aller sur une case attaquée."""
+    dests = legal_dests(chess.Board(PINNED))
+    assert "d3" not in dests
+    assert sorted(dests["d1"]) == ["c1", "c2", "d2", "e1", "e2"]  # d2 couvert par le cavalier
+
+
+def test_only_moves_that_parry_check() -> None:
+    """Roi en échec (tour a1) : seules les parades, le cavalier qui prend ou s'interpose."""
+    dests = legal_dests(chess.Board("7k/8/8/8/8/1N6/3PPP2/r3K3 w - - 0 1"))
+    assert {sq: sorted(d) for sq, d in dests.items()} == {"b3": ["a1", "c1"]}
+
+
+def test_explore_move_legal_and_illegal() -> None:
+    """Coup légal : nouvelle position ; illégal ou pièce clouée : refusé en français."""
+    ply = explore_move(chess.STARTING_FEN, "e2e4")
+    assert (ply["san"], ply["ply"], ply["move_number"], ply["is_white"]) == ("e4", 1, 1, True)
+    assert ply["turn"] == "black" and ply["last_move"] == ["e2", "e4"]
+    assert ply["fen"].startswith("rnbqkbnr/pppppppp/8/8/4P3/")
+    assert "e7" in ply["dests"]
+    with pytest.raises(ValueError, match="Coup impossible"):
+        explore_move(chess.STARTING_FEN, "e2e5")
+    with pytest.raises(ValueError, match="Coup impossible"):
+        explore_move(PINNED, "d3e5")
+    with pytest.raises(ValueError, match="Coup impossible"):
+        explore_move(chess.STARTING_FEN, "zz")
+    with pytest.raises(ValueError, match="Position invalide"):
+        explore_move("pas une fen", "e2e4")
+
+
+def test_explore_move_promotion_and_castling() -> None:
+    """Promotion en dame par défaut ; roque « deux cases » ou « roi sur la tour »."""
+    ply = explore_move("8/4P2k/8/8/8/8/8/K7 w - - 0 1", "e7e8")
+    assert ply["san"] == "e8=Q" and ply["uci"] == "e7e8q"
+    assert explore_move("8/4P2k/8/8/8/8/8/K7 w - - 0 1", "e7e8n")["san"] == "e8=N"
+    castle = "r3k2r/8/8/8/8/8/8/R3K2R w KQkq - 0 1"
+    for uci in ("e1g1", "e1h1"):
+        ply = explore_move(castle, uci)
+        assert ply["san"] == "O-O"
+        assert ply["fen"].startswith("r3k2r/8/8/8/8/8/8/R4RK1 b")
+    dests = legal_dests(chess.Board(castle))
+    assert "g1" in dests["e1"] and "c1" in dests["e1"]
+    assert dests["e1"].count("g1") == 1
+
+
+def test_explore_move_number_from_fen() -> None:
+    """Numéro de coup et demi-coup déduits de la FEN (coup 12 des noirs : 24e demi-coup)."""
+    fen = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 12"
+    ply = explore_move(fen, "e7e5")
+    assert (ply["move_number"], ply["is_white"], ply["ply"]) == (12, False, 24)
+
+
+def test_position_view() -> None:
+    """Flèches et meilleure suite d'une position ; position matée : résultat, sans flèche."""
+    line = EngineLine(1, Score(cp=30), ("e2e4", "e7e5"), 16)
+    view = position_view(PositionAnalysis(chess.STARTING_FEN, 16, "test", (line,)))
+    assert view["eval"] == "+0.30" and view["best_line"] == "1. e4 e5"
+    assert view["arrows"][0]["orig"] == "e2" and view["arrows"][0]["dest"] == "e4"
+    mate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
+    view = position_view(PositionAnalysis(mate, 0, "test", ()))
+    assert (view["eval"], view["arrows"], view["win_white"]) == ("0-1", [], 0.0)

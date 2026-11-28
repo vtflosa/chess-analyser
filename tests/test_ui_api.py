@@ -295,6 +295,9 @@ def test_private_helpers_are_not_exposed() -> None:
         "prepare_comments",
         "stop_comments",
         "test_coach",
+        "start_position",
+        "explore_move",
+        "analyse_position",
     }
 
 
@@ -340,6 +343,22 @@ def test_background_controls(analysed_api: Api) -> None:
     assert status["total"] == 3
     background = analysed_api.background_status()
     assert background is not None and background["done"] == 0
+
+
+def test_analysis_board(analysed_api: Api) -> None:
+    """Échiquier d'analyse : départ, coup joué à la main, analyse de la position (en cache)."""
+    start = analysed_api.start_position()
+    assert start["turn"] == "white" and len(start["dests"]) == 10
+    ply = analysed_api.explore_move(start["fen"], "g1f3")
+    assert ply["san"] == "Nf3" and ply["turn"] == "black"
+    with pytest.raises(ValueError, match="Coup impossible"):
+        analysed_api.explore_move(start["fen"], "e1e2")
+    view = analysed_api.analyse_position(ply["fen"])
+    assert view is not None
+    assert view["fen"] == ply["fen"] and len(view["arrows"]) == 1
+    assert {"win_white", "eval", "best_line"} <= set(view)
+    assert analysed_api.analyse_position(ply["fen"]) is view  # cache
+    json.dumps(view)
 
 
 def test_analysis_unavailable(api: Api) -> None:
@@ -490,6 +509,42 @@ def test_reanalysis_drops_comments(coach_api: tuple[Api, FakeCoach, MemoryKeySto
     assert len(coach.requests) == 2
 
 
+def test_comment_of_an_old_analysis_is_not_cached(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Partie réanalysée pendant l'appel au LLM : le commentaire n'est pas gardé en cache."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    original = coach.comment
+
+    def reanalysed_meanwhile(request: Any) -> Any:
+        coach.comment = original  # type: ignore[method-assign]
+        api.analyse_game("lichess", "l1")
+        return original(request)
+
+    coach.comment = reanalysed_meanwhile  # type: ignore[method-assign]
+    assert api.comment("lichess", "l1", 3)["text"] == "Commentaire de Bc4."
+    assert api._comments == {}
+    api.comment("lichess", "l1", 3)
+    assert len(coach.requests) == 2  # recalculé avec la nouvelle analyse
+
+
+def test_caches_of_forgotten_games_are_dropped(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Commentaires, verrous et couleur d'une partie sortie des analyses gardées : oubliés."""
+    monkeypatch.setattr("chess_analyzer.ui.api.KEPT_ANALYSES", 1)
+    api, _, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.prepare_comments("lichess", "l1", "white")
+    api.stop_comments()
+    api.comment("lichess", "l1", 3)
+    assert api._comments and api._comment_locks and api._viewers
+    api.analyse_game("lichess", "l2")
+    assert not any(k[1] == "l1" for k in [*api._comments, *api._comment_locks])
+    assert ("lichess", "l1") not in api._viewers
+
+
 def test_comment_requires_analysis(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
     api, _, _ = coach_api
     with pytest.raises(LookupError, match="rouvre"):
@@ -609,7 +664,7 @@ def test_speech_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_p
     assert speech["piper_voices"][0]["installed"] is False
     assert speech["piper_voices"][0]["size_mb"] == 63
     assert {e["value"] for e in speech["engines"]} == {"piper", "edge"}
-    assert "tts-online" in speech["edge_install_hint"]
+    assert "pip install" in speech["edge_install_hint"]
 
     speech = api.set_speech({"piper_voice": "fr_FR-tom-medium", "autoplay": False})["speech"]
     assert (speech["piper_voice"], speech["autoplay"]) == ("fr_FR-tom-medium", False)

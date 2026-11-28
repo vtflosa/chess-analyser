@@ -11,12 +11,14 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import chess
+
 from chess_analyzer.analysis.engine import open_engines
 from chess_analyzer.analysis.game_analyzer import GameAnalyzer, read_pgn
 from chess_analyzer.models import ReportSummary
 from chess_analyzer.sources.chesscom import game_from_json as from_chesscom
 from chess_analyzer.sources.lichess import game_from_json as from_lichess
-from chess_analyzer.ui.game_view import analysis_view, game_view
+from chess_analyzer.ui.game_view import analysis_view, board_state, game_view
 from chess_analyzer.ui.serialize import meta_to_dict, summary_to_dict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -65,7 +67,8 @@ def main() -> None:
         f"export const ACCOUNTS = {json.dumps(accounts, ensure_ascii=False)};\n"
         f"export const GAMES = {json.dumps(rows, ensure_ascii=False)};\n"
         f"export const VIEWS = {json.dumps(views, ensure_ascii=False)};\n"
-        f"export const ANALYSES = {json.dumps(analyses, ensure_ascii=False)};\n",
+        f"export const ANALYSES = {json.dumps(analyses, ensure_ascii=False)};\n"
+        f"export const START = {json.dumps(board_state(chess.Board()))};\n",
         encoding="utf-8",
     )
     print(f"{OUT.relative_to(ROOT)} : {OUT.stat().st_size // 1024} Ko")

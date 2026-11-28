@@ -1,7 +1,7 @@
 // Faux backend pour développer l'interface dans un navigateur (python -m http.server).
 // Les données viennent de mock-data.js (tools/make_mock_data.py : vraies analyses Stockfish).
 
-import { ACCOUNTS, ANALYSES, GAMES, VIEWS } from "./mock-data.js";
+import { ACCOUNTS, ANALYSES, GAMES, START, VIEWS } from "./mock-data.js";
 
 const listeners = {};
 const background = { running: false, paused: false, done: GAMES.length, total: GAMES.length, error: null };
@@ -111,6 +111,21 @@ export const mockApi = {
     return { cancelled: false, reports };
   },
   async cancel_sync() {},
+  // Échiquier d'analyse : pas de règles d'échecs en JS, donc pas de coup joué à la main ici.
+  async start_position() {
+    return START;
+  },
+  async explore_move() {
+    throw new Error("Échiquier d'analyse indisponible hors de l'application (données factices).");
+  },
+  async analyse_position(fen) {
+    for (const [key, view] of Object.entries(VIEWS)) {
+      const fens = [view.start.fen, ...view.plies.map((p) => p.fen)];
+      const i = fens.indexOf(fen);
+      if (i >= 0) return { fen, ...ANALYSES[key].positions[i] };
+    }
+    return { fen, win_white: 50, eval: "+0.20", best_line: "1. e4", arrows: [{ orig: "e2", dest: "e4", width: 1, opacity: 1, rank: 1 }] };
+  },
   async prepare_comments() {
     return { plies: [] }; // pas de préparation en tâche de fond dans le navigateur
   },
@@ -210,7 +225,7 @@ const mockSettings = {
       { value: "piper", label: "Piper (local, hors ligne)", available: true },
       { value: "edge", label: "edge-tts (en ligne, Microsoft)", available: false },
     ],
-    edge_install_hint: 'pip install -e ".[tts-online]"',
+    edge_install_hint: 'pip install -e "."',
     piper_voice: "fr_FR-siwis-medium",
     piper_voices: [
       { name: "fr_FR-siwis-medium", label: "Siwis (femme)", installed: true, size_mb: 63 },

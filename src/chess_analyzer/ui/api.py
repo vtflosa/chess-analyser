@@ -21,6 +21,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import chess
+
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.coach.llm_client import Coach
 from chess_analyzer.coach.prompt import build_request
@@ -49,7 +51,13 @@ from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.comment_preparer import CommentPreparer
-from chess_analyzer.ui.game_view import analysis_view, game_view
+from chess_analyzer.ui.game_view import (
+    analysis_view,
+    board_state,
+    explore_move,
+    game_view,
+    position_view,
+)
 from chess_analyzer.ui.serialize import (
     account_to_dict,
     check_to_dict,
@@ -64,13 +72,16 @@ Publish = Callable[[str, Any], None]
 KEPT_ANALYSES = 5
 # Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
 KEPT_AUDIO = 40
+# Positions de l'échiquier d'analyse gardées en mémoire (par FEN), pour y revenir sans attendre.
+KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
 COACH_CHECK_TTL_S = 600
 # Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian).
 PREPARED_CATEGORIES = frozenset(
     {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER}
 )
-EDGE_INSTALL_HINT = 'pip install -e ".[tts-online]"'
+# edge-tts fait partie des dépendances : réinstaller le paquet s'il manque.
+EDGE_INSTALL_HINT = 'pip install -e "."'
 SourcesFactory = Callable[[], Sequence[GameSource]]
 CommentKey = tuple[Site, str, int, CoachStyle, str | None]
 
@@ -144,6 +155,8 @@ class Api:
         self._comment_locks: dict[CommentKey, threading.Lock] = {}
         self._check_lock = threading.Lock()
         self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
+        # (FEN, Chess960) -> analyse affichable d'une position de l'échiquier d'analyse
+        self._positions: OrderedDict[tuple[str, bool], dict[str, Any]] = OrderedDict()
 
     def _db(self) -> GameDatabase:
         return GameDatabase(self._db_path)
@@ -197,6 +210,8 @@ class Api:
         with self._cache_lock:  # analyses et commentaires gardés pour des parties supprimées
             self._analyses.clear()
             self._comments.clear()
+            self._comment_locks.clear()
+            self._viewers.clear()
         if self._analysis is not None:
             self._publish("background", self._analysis.status())
         return {"deleted_games": deleted}
@@ -256,12 +271,61 @@ class Api:
             self._analyses[(parsed_site, game_id)] = (analysis, game.meta, chess960)
             self._analyses.move_to_end((parsed_site, game_id))
             while len(self._analyses) > KEPT_ANALYSES:
-                self._analyses.popitem(last=False)
+                evicted, _ = self._analyses.popitem(last=False)
+                self._forget_game(*evicted)
+                self._viewers.pop(evicted, None)
             # Nouvelle analyse : les commentaires précédents peuvent la contredire (le
             # pool de moteurs n'est pas déterministe sur les coups limites).
-            for comment_key in [k for k in self._comments if k[:2] == (parsed_site, game_id)]:
-                del self._comments[comment_key]
+            self._forget_game(parsed_site, game_id)
         return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960)
+
+    def _forget_game(self, site: Site, game_id: str) -> None:
+        """Oublie les commentaires d'une partie et leurs verrous (sous `_cache_lock`).
+
+        Un commentaire en cours de calcul pour l'ancienne analyse ne sera pas mis en cache
+        (voir `_compute_comment`) : retirer son verrou ne risque pas de doublon en cache.
+        """
+        for key in [k for k in self._comments if k[:2] == (site, game_id)]:
+            del self._comments[key]
+        for key in [k for k in self._comment_locks if k[:2] == (site, game_id)]:
+            del self._comment_locks[key]
+
+    # --- Échiquier d'analyse ------------------------------------------------------------
+
+    def start_position(self) -> dict[str, Any]:
+        """Position de départ de l'échiquier libre : `{fen, check, turn, dests}`."""
+        return board_state(chess.Board())
+
+    def explore_move(self, fen: str, uci: str, chess960: bool = False) -> dict[str, Any]:
+        """Coup joué à la main : la position obtenue (mêmes champs qu'un demi-coup de partie).
+
+        Coup illégal (règles, pièce clouée, roi laissé en échec) : `ValueError` en français.
+        """
+        return explore_move(fen, uci, bool(chess960))
+
+    def analyse_position(self, fen: str, chess960: bool = False) -> dict[str, Any] | None:
+        """Deux meilleurs coups d'une position : `{fen, win_white, eval, best_line, arrows}`.
+
+        `None` si une autre position a été demandée entre-temps (réponse périmée).
+        """
+        if self._analysis is None:
+            raise RuntimeError("Analyse indisponible")
+        key = (fen, bool(chess960))
+        with self._cache_lock:
+            cached = self._positions.get(key)
+            if cached is not None:
+                self._positions.move_to_end(key)
+                return cached
+        try:
+            position = self._analysis.analyse_position(fen)
+        except AnalysisCancelled:
+            return None
+        result = {"fen": fen} | position_view(position, bool(chess960))
+        with self._cache_lock:
+            self._positions[key] = result
+            while len(self._positions) > KEPT_POSITIONS:
+                self._positions.popitem(last=False)
+        return result
 
     # --- Coach ---------------------------------------------------------------------------
 
@@ -318,23 +382,25 @@ class Api:
                 "duration_s": 0.0,
                 "failures": [],
             }
-            with self._cache_lock:
-                self._comments[key] = result
-            return result
-        if self._coach is None:
-            raise RuntimeError("Coach indisponible")
-        request = build_request(analysis, ply, meta, style, chess960, viewer)
-        response = self._coach.comment(request)
-        result = {
-            "text": response.text,
-            "provider": response.provider,
-            "provider_label": provider(response.provider).label,
-            "model": response.model,
-            "duration_s": response.duration_s,
-            "failures": list(response.failures),
-        }
+        else:
+            if self._coach is None:
+                raise RuntimeError("Coach indisponible")
+            request = build_request(analysis, ply, meta, style, chess960, viewer)
+            response = self._coach.comment(request)
+            result = {
+                "text": response.text,
+                "provider": response.provider,
+                "provider_label": provider(response.provider).label,
+                "model": response.model,
+                "duration_s": response.duration_s,
+                "failures": list(response.failures),
+            }
         with self._cache_lock:
-            self._comments[key] = result
+            # Partie réanalysée pendant l'appel au LLM : ce commentaire porte sur l'ancienne
+            # analyse, il est renvoyé mais pas gardé.
+            current = self._analyses.get((parsed_site, game_id))
+            if current is not None and current[0] is analysis:
+                self._comments[key] = result
         return result
 
     # --- Lecture à voix haute --------------------------------------------------------------

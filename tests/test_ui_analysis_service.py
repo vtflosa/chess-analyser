@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import chess
 import pytest
 from conftest import FakeEngine, GameFactory
 
@@ -14,7 +15,7 @@ from chess_analyzer.analysis.engine import EngineError, EngineNotFoundError
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled
 from chess_analyzer.models import Site
 from chess_analyzer.storage.database import GameDatabase
-from chess_analyzer.ui.analysis_service import AnalysisService
+from chess_analyzer.ui.analysis_service import EXPLORE_DEPTH, AnalysisService
 
 # 12 demi-coups (aller-retour des cavaliers, sans quintuple répétition).
 SHUFFLE = '[Result "*"]\n\n1. Nf3 Nf6 2. Ng1 Ng8 3. Nf3 Nf6 4. Ng1 Ng8 5. Nc3 Nc6 6. Nb1 Nb8 *\n'
@@ -210,6 +211,57 @@ def test_missing_game(service_factory: Callable[..., Any]) -> None:
     service.set_paused(True)
     with pytest.raises(LookupError, match="introuvable"):
         service.analyse_now(Site.LICHESS, "absente")
+
+
+# --- Échiquier d'analyse -----------------------------------------------------------------
+
+
+def test_analyse_position(service_factory: Callable[..., Any]) -> None:
+    """Une position seule, à la profondeur de l'échiquier d'analyse, même en pause."""
+    service, engines = service_factory()
+    service.set_paused(True)
+    position = service.analyse_position(chess.STARTING_FEN)
+    assert position.fen == chess.STARTING_FEN
+    assert position.depth == EXPLORE_DEPTH
+    assert sum(e.calls for e in engines) == 1
+
+
+def test_newer_position_replaces_waiting_one(service_factory: Callable[..., Any]) -> None:
+    """Une position pas encore commencée est remplacée par la suivante (AnalysisCancelled)."""
+    service, _ = service_factory([FakeEngine(delay=0.03)])
+    service.set_paused(True)
+    results: dict[str, Any] = {}
+
+    def run(name: str, fen: str) -> None:
+        try:
+            results[name] = service.analyse_position(fen)
+        except AnalysisCancelled as exc:
+            results[name] = exc
+
+    # La partie ouverte occupe le moteur : les positions attendent leur tour.
+    game = threading.Thread(target=lambda: service.analyse_now(Site.LICHESS, "g1"))
+    game.start()
+    time.sleep(0.05)
+    first = threading.Thread(target=run, args=("first", chess.STARTING_FEN))
+    first.start()
+    time.sleep(0.05)
+    after_e4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+    run("second", after_e4)
+    first.join(5)
+    game.join(5)
+    assert isinstance(results["first"], AnalysisCancelled)
+    assert results["second"].fen == after_e4
+
+
+def test_position_interrupts_background(db_path: Path, service_factory: Callable[..., Any]) -> None:
+    """L'arrière-plan cède la place à une position, puis reprend."""
+    service, _ = service_factory([FakeEngine(delay=0.03)])
+    service.start()
+    wait_until(lambda: service.status()["running"])
+    started = time.monotonic()
+    service.analyse_position(chess.STARTING_FEN)
+    assert time.monotonic() - started < 1
+    wait_until(lambda: analysed(db_path) == 4)
 
 
 # --- Erreurs et arrêt -------------------------------------------------------------------

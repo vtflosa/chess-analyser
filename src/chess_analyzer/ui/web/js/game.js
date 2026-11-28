@@ -1,4 +1,6 @@
 // Écran de partie : échiquier, barre d'évaluation, graphique, coups, explication et lecture.
+// L'échiquier est toujours interactif (cases et coups validés par Python) : jouer un coup crée
+// une variante depuis la position affichée ; échiquier libre depuis le départ (accueil).
 
 import * as api from "./api.js";
 import { createBoard } from "./board.js";
@@ -22,7 +24,7 @@ const SIDE_CHIPS = [
 ];
 
 export function createGameScreen({ status }) {
-  const board = createBoard($("board"));
+  const board = createBoard($("board"), (uci) => playMove(uci));
   const evalBar = createEvalBar($("evalbar"));
   const chart = createChart($("chart"), (ply) => goTo(ply));
   const moveList = createMoveList($("moves"), (ply) => goTo(ply));
@@ -44,6 +46,11 @@ export function createGameScreen({ status }) {
     autoTimer: null,
     visit: 0, // +1 à chaque arrivée sur un coup (goTo)
     handledVisit: -1, // arrivée déjà traitée (commentaire affiché / lu une seule fois)
+    free: false, // échiquier libre (sans partie), depuis la position de départ
+    freeAnalysis: null, // analyse de la position de départ de l'échiquier libre
+    // Variante explorée : { base: demi-coup de la partie, moves: [position + analysis], index }
+    // (index 0 = position de la partie, index i = après le i-ème coup de la variante).
+    variation: null,
   };
 
   // En arrivant sur une de ses fautes : commentaire affiché et lu, après un court arrêt sur
@@ -61,6 +68,11 @@ export function createGameScreen({ status }) {
 
   // Boutons du panneau d'explication (délégation : le panneau est redessiné).
   $("explain").addEventListener("click", (event) => {
+    const step = event.target.closest("[data-var-index]");
+    if (step && state.variation) {
+      showVariation(Number(step.dataset.varIndex));
+      return;
+    }
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action === "comment") requestComment(state.ply);
     else if (action === "speak") speak(state.ply);
@@ -141,6 +153,7 @@ export function createGameScreen({ status }) {
 
   function scheduleArrival() {
     clearTimeout(state.autoTimer);
+    if (state.variation) return; // pas de lecture automatique pendant une variante
     const { ply, visit } = state;
     if (!state.prepared.has(ply) || state.handledVisit === visit) return;
     state.autoTimer = setTimeout(() => arrive(ply, visit), AUTO_DELAY_MS);
@@ -185,11 +198,16 @@ export function createGameScreen({ status }) {
   }
 
   function renderExplain() {
+    // Échiquier libre : seule la position de départ (ply 0) appartient à la « partie ».
+    const analysis = state.free
+      ? state.freeAnalysis && { positions: [state.freeAnalysis], moves: [] }
+      : state.analysis;
     renderExplanation($("explain"), {
       ply: state.ply,
       plies: state.view.plies,
-      analysis: state.analysis,
+      analysis,
       analysing: state.analysing,
+      variation: state.variation,
       comment: state.comments.get(state.ply) ?? null,
       ready: state.ready.has(state.ply),
       speech: state.speech.get(state.ply) ?? null,
@@ -199,23 +217,112 @@ export function createGameScreen({ status }) {
 
   function positionAt(ply) {
     const v = state.view;
-    if (ply === 0) return { fen: v.start.fen, lastMove: null, turn: v.start.turn, check: v.start.check };
-    const p = v.plies[ply - 1];
-    return { fen: p.fen, lastMove: p.last_move, turn: p.turn, check: p.check };
+    const p = ply === 0 ? v.start : v.plies[ply - 1];
+    return { fen: p.fen, lastMove: p.last_move ?? null, turn: p.turn, check: p.check, dests: p.dests };
+  }
+
+  /** Position affichée : celle de la variante si on y est, sinon celle de la partie. */
+  function displayed() {
+    const v = state.variation;
+    if (v && v.index > 0) {
+      const m = v.moves[v.index - 1];
+      return { fen: m.fen, lastMove: m.last_move, turn: m.turn, check: m.check, dests: m.dests, analysis: m.analysis };
+    }
+    const analysis = state.free ? state.freeAnalysis : state.analysis?.positions[state.ply];
+    return { ...positionAt(state.ply), analysis };
+  }
+
+  /** Échiquier, pièces déplaçables, flèches et barre d'évaluation de la position affichée. */
+  function refreshBoard() {
+    const shown = displayed();
+    board.show(shown, state.orientation);
+    // Toujours interactif : attraper une pièce suffit pour explorer une variante.
+    board.setMovable(shown.turn, shown.dests);
+    $("back-to-game").classList.toggle("shown", Boolean(state.variation) && !state.free);
+    board.setArrows(shown.analysis?.arrows ?? []);
+    if (shown.analysis) evalBar.update(shown.analysis.win_white, shown.analysis.eval, state.orientation);
+    else if (state.variation?.index > 0 || state.free) evalBar.pending();
+    renderExplain();
   }
 
   function goTo(ply) {
     if (!state.view) return;
+    state.variation = null; // retour à la partie
     state.ply = Math.max(0, Math.min(ply, state.view.plies.length));
-    board.show(positionAt(state.ply), state.orientation);
-    const position = state.analysis?.positions[state.ply];
-    board.setArrows(position?.arrows ?? []);
-    if (position) evalBar.update(position.win_white, position.eval, state.orientation);
+    refreshBoard();
     chart.setCurrent(state.ply);
     moveList.highlight(state.ply);
-    renderExplain();
     state.visit += 1;
     scheduleArrival();
+  }
+
+  // --- Échiquier d'analyse ------------------------------------------------------------
+
+  /** Affiche la position `index` de la variante (0 = position de la partie). */
+  function showVariation(index) {
+    const v = state.variation;
+    if (!v) return;
+    v.index = Math.max(0, Math.min(index, v.moves.length));
+    refreshBoard();
+  }
+
+  /** Coup joué à la souris : validé par Python, puis la nouvelle position est analysée. */
+  async function playMove(uci) {
+    if (!state.view) return;
+    const from = displayed();
+    const token = state.token;
+    let ply;
+    try {
+      ply = await api.exploreMove(from.fen, uci, state.view.chess960);
+    } catch (error) {
+      if (token !== state.token) return;
+      status(error?.message ?? String(error), true);
+      refreshBoard(); // remet la pièce à sa place
+      return;
+    }
+    if (token !== state.token) return;
+    if (!state.variation) state.variation = { base: state.ply, moves: [], index: 0 };
+    const v = state.variation;
+    const entry = { ...ply, analysis: null };
+    v.moves = [...v.moves.slice(0, v.index), entry]; // nouvelle branche après la position affichée
+    v.index = v.moves.length;
+    refreshBoard();
+    analyseExplored(entry, token);
+  }
+
+  async function analyseExplored(entry, token) {
+    try {
+      const view = await api.analysePosition(entry.fen, state.view.chess960);
+      if (token !== state.token || !view) return; // partie quittée, ou position remplacée
+      entry.analysis = view;
+    } catch (error) {
+      if (token !== state.token) return;
+      status(`Analyse de la position impossible : ${error?.message ?? error}`, true);
+      return;
+    }
+    if (displayed().fen === entry.fen) refreshBoard();
+  }
+
+  // Pendant une variante : bouton « ↩ Retour à la partie » (repère qu'on a quitté la partie).
+  $("back-to-game").addEventListener("click", () => {
+    if (state.variation) goTo(state.variation.base);
+  });
+
+  /** Réinitialise l'écran avant d'ouvrir une partie ou l'échiquier libre ; renvoie le jeton. */
+  function reset() {
+    stopSpeech();
+    const token = ++state.token;
+    state.analysis = null;
+    state.freeAnalysis = null;
+    state.variation = null;
+    state.ply = 0;
+    state.comments.clear();
+    state.speech.clear();
+    state.prepared = new Set();
+    state.ready = new Set();
+    clearTimeout(state.autoTimer);
+    api.stopComments().catch(() => {}); // préparation de la partie précédente
+    return token;
   }
 
   function playerLine(color) {
@@ -225,6 +332,11 @@ export function createGameScreen({ status }) {
   }
 
   function renderPlayers() {
+    if (state.free) {
+      $("player-top").innerHTML = "";
+      $("player-bottom").innerHTML = "";
+      return;
+    }
     const bottom = state.orientation;
     const top = bottom === "white" ? "black" : "white";
     $("player-top").innerHTML = playerLine(top);
@@ -232,6 +344,14 @@ export function createGameScreen({ status }) {
   }
 
   function renderHeader() {
+    $("game").classList.toggle("free", state.free);
+    if (state.free) {
+      $("game-title").innerHTML =
+        `Échiquier libre <span class="muted">déplace les pièces : les deux meilleurs coups s'affichent après chaque coup</span>`;
+      $("opening").textContent = "";
+      $("result-line").textContent = "";
+      return;
+    }
     const m = state.view.meta;
     const elo = (c) => (m[`${c}_elo`] ? ` (${m[`${c}_elo`]})` : "");
     $("game-title").innerHTML =
@@ -245,6 +365,10 @@ export function createGameScreen({ status }) {
   }
 
   function renderSides() {
+    if (state.free) {
+      $("sides").innerHTML = "";
+      return;
+    }
     const m = state.view.meta;
     const a = state.analysis;
     $("sides").innerHTML = ["white", "black"]
@@ -283,24 +407,23 @@ export function createGameScreen({ status }) {
       if (token === state.token) {
         state.analysing = false;
         renderSides();
-        goTo(state.ply);
+        if (state.variation) {
+          refreshBoard(); // variante commencée pendant l'analyse : gardée
+          chart.setCurrent(state.ply);
+          moveList.highlight(state.ply);
+        } else {
+          goTo(state.ply);
+        }
       }
     }
   }
 
   return {
     async open(meta, accounts) {
-      stopSpeech();
-      const token = ++state.token;
-      state.analysis = null;
-      state.comments.clear();
-      state.speech.clear();
-      state.prepared = new Set();
-      state.ready = new Set();
-      clearTimeout(state.autoTimer);
-      api.stopComments().catch(() => {}); // préparation de la partie précédente
+      const token = reset();
       const view = await api.openGame(meta.site, meta.game_id, null);
       if (token !== state.token) return;
+      state.free = false;
       state.view = view;
       const mine = accountColor(view.meta, accounts);
       state.myColor = mine?.color ?? null;
@@ -314,6 +437,42 @@ export function createGameScreen({ status }) {
       renderSides();
       goTo(0);
       analyse(meta, token);
+    },
+    /** Échiquier libre : position de départ, pièces déplaçables, sans partie. */
+    async openFree() {
+      const token = reset();
+      const start = await api.startPosition();
+      if (token !== state.token) return;
+      state.free = true;
+      state.view = { meta: null, start, plies: [], orientation: "white", chess960: false, termination: null };
+      state.myColor = null;
+      state.orientation = "white";
+      state.analysing = true;
+      renderHeader();
+      renderPlayers();
+      renderSides();
+      moveList.render([]);
+      chart.clear();
+      evalBar.pending();
+      goTo(0);
+      try {
+        const view = await api.analysePosition(start.fen, false);
+        if (token !== state.token || !view) return;
+        state.freeAnalysis = view;
+      } catch (error) {
+        if (token === state.token) status(`Analyse de la position impossible : ${error?.message ?? error}`, true);
+      } finally {
+        if (token === state.token) {
+          state.analysing = false;
+          refreshBoard();
+        }
+      }
+    },
+    /** Échap : sort de la variante (retour à la partie) ; `false` s'il n'y en avait pas. */
+    escape() {
+      if (!state.variation) return false;
+      goTo(state.variation.base);
+      return true;
     },
     /** Progression publiée par Python pendant l'analyse prioritaire. */
     onProgress(value) {
@@ -359,14 +518,23 @@ export function createGameScreen({ status }) {
     },
     actions: {
       first: () => goTo(0),
-      prev: () => goTo(state.ply - 1),
-      next: () => goTo(state.ply + 1),
+      // Dans une variante : ← / → la parcourent ; ← depuis son début revient dans la partie.
+      prev: () => {
+        const v = state.variation;
+        if (v && v.index > 0) showVariation(v.index - 1);
+        else goTo(state.ply - 1);
+      },
+      next: () => {
+        const v = state.variation;
+        if (v) showVariation(v.index + 1);
+        else goTo(state.ply + 1);
+      },
       last: () => goTo(state.view ? state.view.plies.length : 0),
       flip: () => {
         if (!state.view) return;
         state.orientation = state.orientation === "white" ? "black" : "white";
         renderPlayers();
-        goTo(state.ply);
+        refreshBoard(); // la variante affichée est gardée
       },
     },
   };

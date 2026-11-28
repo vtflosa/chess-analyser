@@ -69,8 +69,23 @@ function showHome() {
   renderBackground();
 }
 
+async function openFreeBoard() {
+  $("home").hidden = true;
+  $("game").hidden = false;
+  game.shown();
+  try {
+    await game.openFree();
+    game.shown();
+  } catch (error) {
+    status(errorText(error), true);
+  }
+}
+
 $("back-button").addEventListener("click", showHome);
-setupNavigation(document.querySelector(".controls"), { ...game.actions, back: showHome }, isGameShown);
+$("free-board-button").addEventListener("click", openFreeBoard);
+// Échap : sort d'abord d'une variante de l'échiquier d'analyse, puis revient à la liste.
+const back = () => game.escape() || showHome();
+setupNavigation(document.querySelector(".controls"), { ...game.actions, back }, isGameShown);
 
 // --- Comptes (joueurs) -----------------------------------------------------------------
 // Un joueur = une personne, avec un pseudo Lichess et/ou Chess.com (différents possibles).

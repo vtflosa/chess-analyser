@@ -6,6 +6,9 @@ besoin, ≈ 2 s) et la connexion à la base qu'il utilise :
 - `analyse_now(site, game_id)` (partie ouverte) : prioritaire. L'analyse d'arrière-plan
   en cours s'interrompt à la position suivante (≈ 0,3 s) et reprendra plus tard. Une
   nouvelle demande prioritaire annule la précédente (`AnalysisCancelled`) ;
+- `analyse_position(fen)` (échiquier d'analyse) : une seule position, à `EXPLORE_DEPTH`,
+  après la partie ouverte et avant l'arrière-plan. Une nouvelle position remplace celle
+  qui n'a pas encore commencé (`AnalysisCancelled`) ;
 - arrière-plan : tant que rien n'est prioritaire et que la pause n'est pas active, le
   service analyse les parties sans résumé, des plus récentes aux plus anciennes, et
   enregistre leur résumé.
@@ -27,16 +30,20 @@ from typing import Any
 
 from chess_analyzer.analysis.engine import EngineError, open_engines
 from chess_analyzer.analysis.game_analyzer import (
+    MULTIPV,
     QUICK_DEPTH,
     AnalysisCancelled,
     GameAnalyzer,
     PositionAnalyser,
 )
-from chess_analyzer.models import GameAnalysis, Site
+from chess_analyzer.models import GameAnalysis, PositionAnalysis, Site
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.ui.serialize import summary_to_dict
 
 Publish = Callable[[str, Any], None]
+# Échiquier d'analyse : profondeur d'une position jouée à la main (≈ 0,9 s avec un moteur à
+# 1 thread, i7-6700 ; profondeur 14 : 0,3 s, 18 : 1,6 s).
+EXPLORE_DEPTH = 16
 EnginesFactory = Callable[[], Sequence[PositionAnalyser]]
 
 
@@ -53,6 +60,14 @@ class _Request:
     game_id: str
     future: Future[GameAnalysis] = field(default_factory=Future)
     cancelled: threading.Event = field(default_factory=threading.Event)
+
+
+@dataclass
+class _PositionRequest:
+    """Analyse d'une seule position (échiquier d'analyse)."""
+
+    fen: str
+    future: Future[PositionAnalysis] = field(default_factory=Future)
 
 
 class AnalysisService:
@@ -72,6 +87,7 @@ class AnalysisService:
 
         self._cond = threading.Condition()
         self._priority: _Request | None = None
+        self._position: _PositionRequest | None = None  # pas encore commencée
         self._paused = False
         self._stopping = False
         self._idle = False  # plus rien à analyser en arrière-plan (jusqu'au prochain `wake`)
@@ -105,6 +121,23 @@ class AnalysisService:
             if self._priority is not None:
                 self._priority.cancelled.set()
             self._priority = request
+            self._cond.notify_all()
+        self.start()
+        return request.future.result()
+
+    def analyse_position(self, fen: str) -> PositionAnalysis:
+        """Analyse une position de l'échiquier d'analyse (`EXPLORE_DEPTH`, MultiPV 2).
+
+        Lève `AnalysisCancelled` si une autre position est demandée avant que celle-ci ne
+        commence, `ValueError` pour une FEN invalide, `EngineError` sans Stockfish.
+        """
+        request = _PositionRequest(fen)
+        with self._cond:
+            if self._stopping:
+                raise AnalysisCancelled("Application en cours de fermeture")
+            if self._position is not None:
+                self._position.future.set_exception(AnalysisCancelled("Position remplacée"))
+            self._position = request
             self._cond.notify_all()
         self.start()
         return request.future.result()
@@ -160,22 +193,32 @@ class AnalysisService:
                     while (
                         not self._stopping
                         and self._priority is None
+                        and self._position is None
                         and (self._paused or self._idle or self._error)
                     ):
                         self._cond.wait()
                     if self._stopping:
                         break
                     request = self._priority
+                    position = None
+                    if request is None and self._position is not None:
+                        position, self._position = self._position, None
                 if request is not None:
                     self._handle_priority(request)
+                elif position is not None:
+                    self._handle_position(position)
                 else:
                     self._background_step()
         finally:
             with self._cond:
                 pending = self._priority
                 self._priority = None
+                position, self._position = self._position, None
+            closing = AnalysisCancelled("Application en cours de fermeture")
             if pending is not None and not pending.future.done():
-                pending.future.set_exception(AnalysisCancelled("Application en cours de fermeture"))
+                pending.future.set_exception(closing)
+            if position is not None and not position.future.done():
+                position.future.set_exception(closing)
             self._close_engines()
             self._db.close()
 
@@ -233,6 +276,17 @@ class AnalysisService:
                 if self._priority is request:
                     self._priority = None
 
+    def _handle_position(self, request: _PositionRequest) -> None:
+        try:
+            engine = self._ensure_engines()[0]
+            analysis = engine.analyse(request.fen, depth=EXPLORE_DEPTH, multipv=MULTIPV)
+        except Exception as exc:  # noqa: BLE001 — transmise à `analyse_position`
+            if isinstance(exc, EngineError):
+                self._close_engines()  # moteur planté : relancé au prochain besoin
+            request.future.set_exception(exc)
+        else:
+            request.future.set_result(analysis)
+
     def _background_step(self) -> None:
         assert self._db is not None
         candidates = [
@@ -260,7 +314,12 @@ class AnalysisService:
 
         def stop() -> bool:
             with self._cond:
-                return self._stopping or self._paused or self._priority is not None
+                return (
+                    self._stopping
+                    or self._paused
+                    or self._priority is not None
+                    or self._position is not None
+                )
 
         try:
             analysis = GameAnalyzer(engines).analyse_game_detailed(

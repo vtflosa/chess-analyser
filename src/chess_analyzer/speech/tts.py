@@ -1,13 +1,13 @@
-"""Synthèse vocale du commentaire : Piper (local, par défaut) et edge-tts (en ligne, option).
+"""Synthèse vocale du commentaire : edge-tts (en ligne, par défaut) et Piper (local, repli).
 
 `Speaker.speak(text)` choisit le moteur selon les paramètres (`SpeechSettings`) et renvoie
 un `SpeechAudio` en mémoire (WAV pour Piper, MP3 pour edge-tts) ; l'interface le lit avec
 un élément `<audio>`. Si edge-tts échoue (réseau, paquet absent), on se rabat sur Piper
 avec une `note` qui l'explique. Le texte passe d'abord par `speakable` (notation → oral).
 
-- Piper : la voix est téléchargée au premier usage (`speech/voices.py`, empreinte
-  vérifiée), puis chargée une seule fois (≈ 0,5 s) et gardée en mémoire. Synthèse
-  ≈ 0,8 s pour 15 s de parole (i7-6700, voix siwis).
+- Piper (repli, ou au choix) : la voix est téléchargée au premier usage
+  (`speech/voices.py`, empreinte vérifiée), puis chargée une seule fois (≈ 0,5 s) et
+  gardée en mémoire. Synthèse ≈ 0,8 s pour 15 s de parole (i7-6700, voix siwis).
 - edge-tts (par défaut) : voix neuronales de Microsoft, gratuites, sans clé ; le texte du
   commentaire (sans pseudo) est envoyé à Microsoft.
 - Cache disque (`speech/cache.py`) : un texte déjà lu avec la même voix n'est pas
@@ -57,7 +57,7 @@ class Synthesizer(Protocol):
 
 
 def edge_available() -> bool:
-    """`True` si le paquet optionnel edge-tts est installé."""
+    """`True` si le paquet edge-tts est installé (dépendance, normalement toujours là)."""
     return importlib.util.find_spec("edge_tts") is not None
 
 

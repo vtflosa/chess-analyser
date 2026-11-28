@@ -34,6 +34,8 @@
         </form>
         <button id="sync-button" class="primary" type="button">Mettre à jour</button>
       </div>
+      <button id="free-board-button" class="board-mode" type="button"
+              title="Échiquier libre depuis la position de départ : déplace les pièces, les deux meilleurs coups s'affichent">♟ Échiquier d'analyse</button>
       <div class="background-status">
         <span id="bg-text" class="muted"></span>
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
@@ -74,6 +76,8 @@
     <header class="topbar game-topbar">
       <button id="back-button" type="button" title="Retour à la liste (Échap)">← Parties</button>
       <div id="game-title" class="game-title"></div>
+      <button id="back-to-game" class="board-mode" type="button"
+              title="Quitter la variante et revenir à la position de la partie (Échap)">↩ Retour à la partie</button>
       <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
@@ -88,6 +92,11 @@
           <span><i class="dot missed_opportunity"></i>Occasion manquée</span>
         </div>
         <div id="sides" class="sides"></div>
+        <p class="free-help muted small">
+          Déplace une pièce à la souris : les cases atteignables sont marquées d'un point vert,
+          les coups impossibles sont refusés. Après chaque coup, Stockfish affiche les deux
+          meilleurs coups en flèches. ← → parcourent la variante, F tourne l'échiquier.
+        </p>
       </aside>
 
       <section class="center">

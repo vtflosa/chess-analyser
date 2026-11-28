@@ -92,7 +92,12 @@ input::placeholder { color: var(--muted); }
 .account-form input { width: 150px; }
 .topbar h1, .topbar button { white-space: nowrap; }
 .account-controls select { min-width: 260px; }
-.background-status { margin-left: auto; display: flex; gap: 8px; align-items: center; }
+.background-status { display: flex; gap: 8px; align-items: center; }
+/* Boutons « Échiquier d'analyse » (accueil) et « Retour à la partie » : au milieu de la barre. */
+.topbar .board-mode { margin-inline: auto; }
+/* Pendant une variante, sur l'écran de partie : bien visible. */
+#back-to-game { background: #3c5a1c; border-color: #629924; color: #fff; visibility: hidden; }
+#back-to-game.shown { visibility: visible; } /* caché sans décaler la barre (⚙ reste à droite) */
 
 /* --- Accueil : tableau des parties ---------------------------------------------- */
 .home-body {
@@ -192,7 +197,6 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .game-topbar { gap: 20px; }
 .game-title { color: var(--text-strong); }
 .game-title .muted { margin-left: 10px; }
-.game-topbar .settings-open { margin-left: auto; }
 
 .game-layout {
   flex: 1;
@@ -281,6 +285,19 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .board coords.ranks coord { transform: none; }
 .board coords.files { left: 0; bottom: 0; height: 1.3em; }
 .board coords.files coord { text-align: right; padding-right: 3px; }
+/* Coordonnées toutes en brun foncé : le blanc du thème brown se lisait mal sur les cases
+   foncées (#b58863). Sélecteur plus précis que ceux de chessground.brown.css. */
+.cg-wrap.board coords coord:nth-child(n) { color: #3b2a1a; }
+/* Échiquier d'analyse : point vert transparent sur les cases atteignables, anneau sur une
+   pièce qu'on peut prendre (même vert que le surlignage du dernier coup, plus marqué). */
+.board cg-board square.move-dest {
+  background: radial-gradient(rgba(98, 153, 36, 0.6) 22%, rgba(0, 0, 0, 0) 23%);
+}
+.board cg-board square.oc.move-dest {
+  background: radial-gradient(transparent 0%, transparent 79%, rgba(98, 153, 36, 0.6) 80%);
+}
+.board cg-board square.move-dest:hover { background: rgba(98, 153, 36, 0.35); }
+.board cg-board square.selected { background-color: rgba(98, 153, 36, 0.5); }
 .controls button { width: 54px; font-size: 1.1rem; }
 
 .evalbar {
@@ -358,6 +375,20 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
 .explain .note.missed_capture { color: var(--missed-capture); }
 .explain .note.missed_opportunity { color: var(--missed-opportunity); }
 .explain button { margin-top: 10px; }
+
+/* Variante de l'échiquier d'analyse */
+.variation { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
+.variation .var-head { color: var(--text-strong); font-size: 0.9rem; }
+.variation .var-moves { margin-top: 4px; line-height: 1.7; }
+.var-move { cursor: pointer; padding: 1px 4px; border-radius: 3px; color: var(--text-strong); }
+.var-move:hover { background: var(--panel-2); }
+.var-move.current { background: #263a50; }
+
+/* Échiquier libre (sans partie) : ni graphique, ni bilans, ni liste de coups. */
+.free-help { display: none; padding: 12px; line-height: 1.5; }
+#game.free .free-help { display: block; }
+#game.free .chart, #game.free .chart-legend, #game.free .sides,
+#game.free .opening, #game.free .moves, #game.free .result-line { display: none; }
 
 /* --- Barre d'état ---------------------------------------------------------------- */
 .status {
