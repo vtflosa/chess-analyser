@@ -40,6 +40,7 @@
         <span id="bg-text" class="muted"></span>
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
       </div>
+      <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
       <button id="settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
@@ -78,6 +79,7 @@
       <div id="game-title" class="game-title"></div>
       <button id="back-to-game" class="board-mode" type="button"
               title="Quitter la variante et revenir à la position de la partie (Échap)">↩ Retour à la partie</button>
+      <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
       <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
@@ -189,6 +191,78 @@
         erreur (quota, service surchargé, abonnement requis…) fait passer au suivant.
       </p>
       <ol id="chain" class="chain"></ol>
+    </section>
+  </dialog>
+
+  <!-- ============ Aide et raccourcis (F1) ============ -->
+  <dialog id="help-dialog" class="settings-dialog help-dialog">
+    <form method="dialog" class="settings-head">
+      <h2>Aide et raccourcis</h2>
+      <button type="submit" title="Fermer (Échap)">✕</button>
+    </form>
+
+    <section>
+      <h3>Lire une partie</h3>
+      <table class="keys">
+        <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Coup précédent / suivant</td></tr>
+        <tr><td><kbd>↑</kbd> ou <kbd>Début</kbd></td><td>Position de départ</td></tr>
+        <tr><td><kbd>↓</kbd> ou <kbd>Fin</kbd></td><td>Dernier coup</td></tr>
+        <tr><td><kbd>F</kbd></td><td>Tourner l'échiquier</td></tr>
+        <tr><td><kbd>Échap</kbd></td><td>Quitter la variante, puis revenir à la liste des parties</td></tr>
+        <tr><td>Clic sur un coup</td><td>Aller à ce coup (liste des coups, graphique de l'avantage)</td></tr>
+      </table>
+    </section>
+
+    <section>
+      <h3>Échiquier d'analyse</h3>
+      <table class="keys">
+        <tr><td>Clic ou glisser une pièce</td><td>Les cases atteignables sont marquées d'un point vert ; jouer le coup ouvre une <b>variante</b> depuis la position affichée (les coups impossibles sont refusés)</td></tr>
+        <tr><td><kbd>←</kbd> <kbd>→</kbd> dans une variante</td><td>La parcourir ; <kbd>←</kbd> depuis son début revient dans la partie</td></tr>
+        <tr><td><kbd>Échap</kbd>, « ↩ Retour à la partie », clic sur un coup de la partie</td><td>Reprendre le fil de la partie</td></tr>
+        <tr><td>« ♟ Échiquier d'analyse » (accueil)</td><td>Échiquier libre depuis la position de départ</td></tr>
+      </table>
+    </section>
+
+    <section>
+      <h3>Dessiner sur l'échiquier</h3>
+      <table class="keys">
+        <tr><td><kbd>Clic droit</kbd> glissé</td><td>Flèche <span class="swatch orange"></span> orange</td></tr>
+        <tr><td><kbd>Ctrl</kbd> / <kbd>Maj</kbd> / <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + clic droit glissé</td><td>Flèche <span class="swatch red"></span> rouge / <span class="swatch green"></span> verte / <span class="swatch blue"></span> bleue</td></tr>
+        <tr><td><kbd>Clic droit</kbd> sur une case</td><td>Case surlignée <span class="swatch red"></span> en rouge</td></tr>
+        <tr><td><kbd>Ctrl</kbd> / <kbd>Maj</kbd> / <kbd>Ctrl</kbd> + <kbd>Maj</kbd> + clic droit</td><td>Case <span class="swatch orange"></span> orange / <span class="swatch green"></span> verte / <span class="swatch blue"></span> bleue</td></tr>
+        <tr><td>Même geste, même couleur</td><td>Retire la flèche ou la case (une autre couleur la remplace)</td></tr>
+        <tr><td><kbd>Clic gauche</kbd> sur l'échiquier</td><td>Efface tous les dessins de la position</td></tr>
+      </table>
+      <p class="muted small">
+        Les dessins sont gardés pour chaque position : ils réapparaissent quand on y revient, jusqu'à
+        la fermeture de la partie. Les flèches vertes foncées sont celles de Stockfish.
+        Sur Chess.com, le bleu se fait avec <kbd>Alt</kbd> ; ici c'est <kbd>Ctrl</kbd> + <kbd>Maj</kbd>,
+        car sous Linux Mint <kbd>Alt</kbd> + clic sert à déplacer ou redimensionner la fenêtre.
+      </p>
+    </section>
+
+    <section>
+      <h3>Analyse en direct</h3>
+      <p class="small">
+        Stockfish approfondit chaque position affichée jusqu'au temps choisi ; les flèches et la barre
+        d'évaluation évoluent avec la profondeur. Le bloc de droite indique le moteur, la profondeur,
+        la vitesse et les meilleures lignes. Temps, nombre de lignes, cœurs et mémoire se règlent dans
+        ⚙ Paramètres.
+      </p>
+    </section>
+
+    <section>
+      <h3>Commentaire du coach</h3>
+      <p class="small">
+        « 💬 Commentaire » explique le coup affiché (IA) et le lit à voix haute ; tes imprécisions,
+        erreurs et gaffes sont préparées à l'avance et lues en arrivant dessus. « ⏹ Stop » coupe la
+        lecture, « 🔊 Réécouter » la relance. Clés API, style et voix : ⚙ Paramètres.
+      </p>
+    </section>
+
+    <section>
+      <h3>Ouvrir cette aide</h3>
+      <p class="small"><kbd>F1</kbd> ou <kbd>?</kbd>, ou le bouton « ? Aide » en haut à droite. <kbd>Échap</kbd> la ferme.</p>
     </section>
   </dialog>
 

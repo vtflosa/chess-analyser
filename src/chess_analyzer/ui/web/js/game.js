@@ -360,6 +360,7 @@ export function createGameScreen({ status }) {
     state.shownFen = null;
     state.live = null;
     state.liveFen = null;
+    board.clearAnnotations(); // flèches et cases dessinées à la main : propres à la partie
     state.comments.clear();
     state.speech.clear();
     state.prepared = new Set();

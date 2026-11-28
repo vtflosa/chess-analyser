@@ -47,9 +47,28 @@ const errorText = (error) => error?.message ?? String(error);
 const home = createHome($("games-body"), (meta) => openGame(meta));
 const game = createGameScreen({ status });
 
-const isGameShown = () => !$("game").hidden && !$("settings-dialog").open;
+const isGameShown = () => !$("game").hidden && !$("settings-dialog").open && !$("help-dialog").open;
 
 createSettings({ status, onChange: (kind) => game.settingsChanged(kind) });
+
+// --- Aide et raccourcis (bouton « ? Aide », F1 ou ?) ------------------------------------
+
+function openHelp() {
+  const help = $("help-dialog");
+  if (help.open) return;
+  if ($("settings-dialog").open) $("settings-dialog").close();
+  help.showModal();
+}
+
+for (const button of document.querySelectorAll(".help-open")) button.addEventListener("click", openHelp);
+document.addEventListener("keydown", (event) => {
+  const tag = event.target.tagName;
+  if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+  if (event.key === "F1" || (event.key === "?" && !event.ctrlKey && !event.altKey)) {
+    event.preventDefault();
+    openHelp();
+  }
+});
 
 async function openGame(meta) {
   $("home").hidden = true;

@@ -298,6 +298,11 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 }
 .board cg-board square.move-dest:hover { background: rgba(98, 153, 36, 0.35); }
 .board cg-board square.selected { background-color: rgba(98, 153, 36, 0.5); }
+/* Cases surlignées à la main (clic droit, couleurs de Chess.com) */
+.board cg-board square.hl-red { background-color: rgba(248, 85, 63, 0.8); }
+.board cg-board square.hl-orange { background-color: rgba(255, 170, 0, 0.8); }
+.board cg-board square.hl-blue { background-color: rgba(82, 176, 220, 0.8); }
+.board cg-board square.hl-green { background-color: rgba(159, 207, 63, 0.8); }
 .controls button { width: 54px; font-size: 1.1rem; }
 
 .evalbar {
@@ -435,6 +440,22 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
   padding: 0 20px 16px;
 }
 .settings-dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
+/* Aide et raccourcis */
+.help-dialog { width: min(760px, 92vw); }
+/* Même largeur de 1re colonne pour tous les tableaux de l'aide. */
+.keys { width: 100%; border-collapse: collapse; font-size: 0.9rem; table-layout: fixed; }
+.keys td { padding: 5px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+.keys td:first-child { color: var(--text-strong); width: 38%; }
+kbd {
+  display: inline-block; min-width: 1.4em; padding: 0 5px; text-align: center;
+  font-family: inherit; font-size: 0.82rem; line-height: 1.5; color: var(--text-strong);
+  background: var(--panel-2); border: 1px solid var(--border); border-bottom-width: 2px; border-radius: 4px;
+}
+.swatch { display: inline-block; width: 0.8em; height: 0.8em; border-radius: 2px; vertical-align: -1px; }
+.swatch.orange { background: #ffaa00; }
+.swatch.red { background: #f8553f; }
+.swatch.blue { background: #52b0dc; }
+.swatch.green { background: #9fcf3f; }
 .settings-head { display: flex; justify-content: space-between; align-items: center; }
 .settings-head h2 { font-size: 1.1rem; color: var(--text-strong); }
 .settings-dialog h3 { font-size: 0.95rem; color: var(--text-strong); margin: 16px 0 8px; }

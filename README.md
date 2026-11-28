@@ -29,3 +29,23 @@ pytest                              # lancer les tests
 
 Outils en ligne de commande : `python -m chess_analyzer.storage.sync --lichess <pseudo>
 --chesscom <pseudo>`, `python -m chess_analyzer.analysis.game_analyzer --last <pseudo>`.
+
+## Raccourcis et annotations
+
+L'aide complète est dans l'application : bouton **« ? Aide »** en haut à droite, ou **F1** / **?**.
+
+| Touche / geste | Action |
+|---|---|
+| ← → | coup précédent / suivant (dans une variante : la parcourir) |
+| ↑ ou Début, ↓ ou Fin | position de départ, dernier coup |
+| F | tourner l'échiquier |
+| Échap | quitter la variante, puis revenir à la liste des parties |
+| clic ou glisser une pièce | jouer un coup : ouvre une variante analysée en direct par Stockfish |
+| clic droit glissé | flèche orange (Ctrl : rouge, Maj : verte, Ctrl + Maj : bleue) |
+| clic droit sur une case | case rouge (Ctrl : orange, Maj : verte, Ctrl + Maj : bleue) |
+| même geste, même couleur | retire la flèche ou la case |
+| clic gauche sur l'échiquier | efface les dessins de la position |
+
+Les dessins sont gardés pour chaque position jusqu'à la fermeture de la partie. Le bleu se fait
+avec Ctrl + Maj (Chess.com utilise Alt, mais sous Linux Mint Alt + clic déplace ou redimensionne
+la fenêtre).
