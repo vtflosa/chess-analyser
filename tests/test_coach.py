@@ -359,3 +359,21 @@ def test_check_has_a_hard_deadline() -> None:
     assert time.monotonic() - started < 2
     assert (checks[0].kind, checks[0].reason) == ("timeout", "délai dépassé")
     assert checks[2].ok
+
+
+def test_tactical_facts_in_prompt(request_for: Callable[..., CoachRequest]) -> None:
+    """Faits tactiques calculés : bilan de la meilleure suite (Nxe5 gagnait un cavalier)."""
+    request = request_for()
+    assert request.best_material == "les blancs prennent un cavalier : +3 pour les blancs"
+    system, user = build_messages(request)
+    assert "faits tactiques" in system["content"].lower()
+    assert "Faits tactiques calculés (valeurs : pion 1" in user["content"]
+    assert (
+        "Bilan des prises de la meilleure suite : les blancs prennent un cavalier : "
+        "+3 pour les blancs." in user["content"]
+    )
+
+
+def test_clean_text_keeps_apostrophes() -> None:
+    """« C`est » (accent grave pris pour une apostrophe) ne devient pas « C est »."""
+    assert clean_text("C`est un bon coup, d´ailleurs. `e4`") == "C'est un bon coup, d'ailleurs. e4"

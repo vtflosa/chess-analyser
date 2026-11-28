@@ -124,6 +124,9 @@ class LiteLLMClient:
 
 
 _MARKDOWN = [
+    # Apostrophe tapée en accent grave ou aigu entre deux lettres (« C`est ») : sans ça, le
+    # nettoyage du code markdown donnait « C est » (vu avec Gemini, comparaison du 28/11/2026).
+    (re.compile(r"(?<=\w)[`´](?=\w)"), "'"),
     (re.compile(r"[*_`#]+"), ""),  # gras, italique, code, titres
     (re.compile(r"^\s*(?:[-•]|\d+\.)\s+", re.MULTILINE), ""),  # puces et listes numérotées
     (re.compile(r"\s+"), " "),  # retours à la ligne et espaces multiples

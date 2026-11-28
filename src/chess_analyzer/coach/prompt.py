@@ -8,6 +8,7 @@ gain, meilleur coup et sa suite, phase de jeu, niveau (Elo). Aucun pseudo n'est 
 import chess
 
 from chess_analyzer.analysis.classify import PIECE_VALUES
+from chess_analyzer.coach.tactics import hanging_text, material_text, threats_text
 from chess_analyzer.models import CoachRequest, CoachStyle, GameAnalysis, GameMeta, MissKind
 
 # Matériel (hors pions et rois, deux camps) en dessous duquel on parle de finale.
@@ -50,6 +51,7 @@ SYSTEM_PROMPT = """Tu es un entraîneur d'échecs. Tu commentes un coup pour un 
 Règles :
 - Réponds en français, en phrases simples et naturelles. Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Appuie-toi uniquement sur les faits fournis par le moteur Stockfish. N'invente aucun coup, aucune variante, aucune évaluation, et ne contredis pas le moteur. Si tu cites un coup, prends-le dans les faits fournis.
+- Les faits tactiques (pièces menacées, pièces en prise, bilan des prises d'une suite) sont calculés automatiquement et sont sûrs : sers-t'en pour expliquer concrètement pourquoi le coup est bon ou mauvais, par exemple une attaque double ou une pièce qui se fait prendre.
 - Dis les coups comme à l'oral (« la dame va en c3 », « le cavalier prend en e5 ») plutôt qu'en notation brute.
 - Adapte le vocabulaire au niveau du joueur indiqué par son Elo : simple et concret pour un débutant.
 - {style}"""
@@ -154,6 +156,9 @@ def build_request(
         [chess.Move.from_uci(u) for u in after.lines[0].pv[:BEST_LINE_PLIES]] if after.lines else []
     )
     player, opponent = ("white", "black") if move.is_white else ("black", "white")
+    played = chess.Move.from_uci(move.uci)
+    played_board = board.copy(stack=False)
+    played_board.push(played)
     return CoachRequest(
         move_number=move.move_number,
         is_white=move.is_white,
@@ -163,9 +168,15 @@ def build_request(
         best_move=board.san(best),
         best_line=board.variation_san(pv),
         reply_line=after_board.variation_san(reply) if reply else "",
-        played_text=describe_move(board, chess.Move.from_uci(move.uci)),
+        played_text=describe_move(board, played),
         best_text=describe_move(board, best),
         reply_text=describe_move(after_board, reply[0]) if reply else "",
+        played_threats=threats_text(board, played),
+        hanging_after=hanging_text(played_board, board.turn),
+        best_threats=threats_text(board, best) if best != played else "",
+        best_material=material_text(board, before.lines[0].pv),
+        reply_threats=threats_text(after_board, reply[0]) if reply else "",
+        reply_material=material_text(after_board, after.lines[0].pv) if after.lines else "",
         eval_before=_eval_text(analysis, ply - 1, chess960),
         eval_after=_eval_text(analysis, ply, chess960),
         win_before=move.win_before,
@@ -177,6 +188,24 @@ def build_request(
         style=style,
         by_opponent=viewer is not None and (viewer == "white") != move.is_white,
     )
+
+
+def _tactical_facts(request: CoachRequest) -> list[str]:
+    """Faits tactiques calculés (`coach/tactics.py`), seulement ceux qui existent."""
+    side = "blanches" if request.is_white else "noires"
+    facts = [
+        ("Ce que le coup joué menace", request.played_threats),
+        (f"Pièces {side} laissées en prise après le coup joué", request.hanging_after),
+        ("Ce que le meilleur coup menaçait", request.best_threats),
+        ("Bilan des prises de la meilleure suite", request.best_material),
+        ("Ce que la meilleure réponse menace", request.reply_threats),
+        ("Bilan des prises de la meilleure réponse", request.reply_material),
+    ]
+    lines = [f"{label} : {text}." for label, text in facts if text]
+    if not lines:
+        return []
+    values = "valeurs : pion 1, cavalier et fou 3, tour 5, dame 9"
+    return [f"Faits tactiques calculés ({values}) :", *lines]
 
 
 _MISSED_NOTES = {
@@ -241,6 +270,7 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
         facts.append(f"La partie est terminée après ce coup ({request.eval_after}).")
     facts += [
         f"Meilleure suite depuis la position avant le coup : {request.best_line}.",
+        *_tactical_facts(request),
         f"Position avant le coup (FEN) : {request.fen}.",
         "Commente ce coup.",
     ]

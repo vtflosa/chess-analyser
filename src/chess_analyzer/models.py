@@ -472,6 +472,14 @@ class CoachRequest:
     played_text: str = ""
     best_text: str = ""
     reply_text: str = ""
+    # Faits tactiques calculés (`coach/tactics.py`) : pièces menacées par un coup, pièces
+    # laissées en prise après le coup joué, bilan des prises d'une suite. Vides si rien.
+    played_threats: str = ""
+    hanging_after: str = ""
+    best_threats: str = ""
+    best_material: str = ""
+    reply_threats: str = ""
+    reply_material: str = ""
 
 
 @dataclass(frozen=True, slots=True)
