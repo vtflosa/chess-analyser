@@ -118,13 +118,23 @@ export const mockApi = {
   async explore_move() {
     throw new Error("Échiquier d'analyse indisponible hors de l'application (données factices).");
   },
-  async analyse_position(fen) {
-    for (const [key, view] of Object.entries(VIEWS)) {
-      const fens = [view.start.fen, ...view.plies.map((p) => p.fen)];
-      const i = fens.indexOf(fen);
-      if (i >= 0) return { fen, ...ANALYSES[key].positions[i] };
+  // Analyse en direct factice : l'analyse de la partie si la position y figure, publiée d'un coup.
+  async live_analyse(fen) {
+    let view = null;
+    for (const [key, v] of Object.entries(VIEWS)) {
+      const i = [v.start.fen, ...v.plies.map((p) => p.fen)].indexOf(fen);
+      if (i >= 0) view = ANALYSES[key].positions[i];
     }
-    return { fen, win_white: 50, eval: "+0.20", best_line: "1. e4", arrows: [{ orig: "e2", dest: "e4", width: 1, opacity: 1, rank: 1 }] };
+    view ??= { win_white: 50, eval: "+0.20", best_line: "1. e4", lines: [{ eval: "+0.20", line: "1. e4" }],
+      arrows: [{ orig: "e2", dest: "e4", width: 1, opacity: 1, rank: 1 }] };
+    await sleep(300);
+    const time = mockSettings.live.time_s;
+    publish("live", { fen, engine: "Stockfish (factice)", depth: 22, nps: 4500000, elapsed_s: time, time_s: time, done: true, error: null, view });
+  },
+  async live_stop() {},
+  async set_live(changes) {
+    Object.assign(mockSettings.live, changes);
+    return mockSettings;
   },
   async prepare_comments() {
     return { plies: [] }; // pas de préparation en tâche de fond dans le navigateur
@@ -224,6 +234,8 @@ const mockSettings = {
     { id: "anthropic", label: "Claude (Anthropic)", key_url: "https://console.anthropic.com/settings/keys", configured: false, in_chain: false },
   ],
   sound: { move: true, volume: 50 },
+  live: { time_s: 8, lines: 2, threads: 7, hash_mb: 64, time_choices: [4, 6, 8, 10, 12], max_lines: 3,
+    cpu_count: 8, hash_choices: [16, 32, 64, 128, 256, 512, 1024] },
   speech: {
     engine: "piper",
     engines: [

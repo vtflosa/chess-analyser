@@ -1,0 +1,180 @@
+"""Tests de l'analyse en direct (temps limité, publication par profondeur), avec un faux moteur."""
+
+import itertools
+import threading
+import time
+from typing import Any
+
+import chess
+import chess.engine
+import pytest
+from conftest import FakeLiveEngine
+
+from chess_analyzer.analysis.engine import find_stockfish
+from chess_analyzer.analysis.live import LiveAnalyzer, LiveUpdate, hash_choices
+from chess_analyzer.config.settings import LiveSettings
+
+AFTER_E4 = "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq - 0 1"
+MATED = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
+
+
+class Recorder:
+    def __init__(self) -> None:
+        self.updates: list[LiveUpdate] = []
+        self.busy: list[bool] = []
+        self.errors: list[str] = []
+        self.lock = threading.Lock()
+        self.final = threading.Event()
+
+    def update(self, update: LiveUpdate) -> None:
+        with self.lock:
+            self.updates.append(update)
+        if update.done:
+            self.final.set()
+
+    def on_busy(self, busy: bool) -> None:
+        self.busy.append(busy)
+
+
+def make(
+    engine: FakeLiveEngine, settings: LiveSettings | None = None
+) -> tuple[LiveAnalyzer, Recorder]:
+    rec = Recorder()
+    analyzer = LiveAnalyzer(
+        settings or LiveSettings(time_s=8, lines=2, threads=2, hash_mb=32),
+        lambda s: engine,
+        on_update=rec.update,
+        on_busy=rec.on_busy,
+        on_error=rec.errors.append,
+        min_interval_s=0,
+    )
+    return analyzer, rec
+
+
+def wait_until(predicate: Any, timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "délai dépassé"
+        time.sleep(0.01)
+
+
+def test_publishes_each_complete_depth() -> None:
+    """Une publication par profondeur complète, la recommandation qui évolue, puis le final."""
+    engine = FakeLiveEngine(depths=5)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+    depths = [u.analysis.depth for u in rec.updates]
+    assert depths == [1, 2, 3, 4, 5, 5]  # 5 profondeurs + le résultat final
+    assert [u.done for u in rec.updates] == [False] * 5 + [True]
+    assert all(len(u.analysis.lines) == 2 for u in rec.updates)
+    assert rec.updates[0].analysis.best_move != rec.updates[2].analysis.best_move  # a changé
+    assert rec.updates[-1].nps == 1_000_000
+    assert engine.calls == [(chess.STARTING_FEN, 8, 2)]  # limite de temps, pas de profondeur
+    assert rec.busy == [True, False]
+    assert engine.closed
+
+
+def test_lines_are_capped_by_legal_moves() -> None:
+    """3 lignes demandées, mais une position à un seul coup légal : une seule ligne."""
+    engine = FakeLiveEngine(depths=2)
+    analyzer, rec = make(engine, LiveSettings(time_s=4, lines=3, threads=1, hash_mb=16))
+    one_move = "k7/8/8/8/8/8/1q6/K7 w - - 0 1"  # roi a1 en échec : seul coup Kxb2
+    analyzer.request(one_move)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+    assert engine.calls[0][2] == 1
+    assert len(rec.updates[-1].analysis.lines) == 1
+
+
+def test_new_position_stops_the_search() -> None:
+    """Une nouvelle position arrête la recherche en cours, qui ne publie pas de final."""
+    engine = FakeLiveEngine(depths=50, delay=0.05)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.updates)
+    analyzer.request(AFTER_E4)
+    wait_until(lambda: any(u.fen == AFTER_E4 for u in rec.updates))
+    analyzer.shutdown()
+    assert not any(u.done for u in rec.updates if u.fen == chess.STARTING_FEN)
+    assert [c[0] for c in engine.calls] == [chess.STARTING_FEN, AFTER_E4]
+
+
+def test_stop_keeps_the_engine_idle() -> None:
+    """`stop` (retour à la liste) arrête la recherche ; le thread attend la suivante."""
+    engine = FakeLiveEngine(depths=50, delay=0.05)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.updates)
+    analyzer.stop()
+    wait_until(lambda: rec.busy[-1] is False)
+    analyzer.shutdown()
+    assert len(engine.calls) == 1
+
+
+def test_new_settings_restart_the_position() -> None:
+    """Nouveaux réglages : moteur reconfiguré (cœurs, mémoire) et position relancée."""
+    engine = FakeLiveEngine(depths=50, delay=0.05)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.updates)
+    analyzer.update_settings(LiveSettings(time_s=4, lines=3, threads=6, hash_mb=256))
+    wait_until(lambda: len(engine.calls) == 2)
+    analyzer.shutdown()
+    assert engine.configured == [{"Threads": 6, "Hash": 256}]
+    assert engine.calls[1] == (chess.STARTING_FEN, 4, 3)
+
+
+def test_finished_game_has_no_lines() -> None:
+    """Position matée : résultat final immédiat, sans lancer de recherche."""
+    engine = FakeLiveEngine()
+    analyzer, rec = make(engine)
+    analyzer.request(MATED)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+    assert rec.updates[-1].analysis.lines == ()
+    assert engine.calls == []
+
+
+def test_engine_error_is_reported() -> None:
+    """Stockfish introuvable : message d'erreur, et on réessaiera à la position suivante."""
+    from chess_analyzer.analysis.engine import EngineNotFoundError
+
+    def missing(settings: LiveSettings) -> FakeLiveEngine:
+        raise EngineNotFoundError
+
+    errors: list[str] = []
+    analyzer = LiveAnalyzer(LiveSettings(), missing, on_error=errors.append)
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: errors)
+    analyzer.shutdown()
+    assert "Stockfish introuvable" in errors[0]
+
+
+def test_hash_choices_follow_ram() -> None:
+    choices = hash_choices()
+    assert choices[0] == 16 and all(b == 2 * a for a, b in itertools.pairwise(choices))
+
+
+@pytest.mark.engine
+@pytest.mark.skipif(find_stockfish() is None, reason="Stockfish introuvable")
+def test_real_stockfish_goes_deeper() -> None:
+    """Vrai Stockfish, 1 s : la profondeur augmente, deux lignes, résultat final."""
+    from chess_analyzer.analysis.live import open_live_engine
+
+    rec = Recorder()
+    analyzer = LiveAnalyzer(
+        LiveSettings(time_s=1, lines=2, threads=2, hash_mb=16),
+        open_live_engine,
+        on_update=rec.update,
+    )
+    started = time.monotonic()
+    analyzer.request(AFTER_E4)
+    assert rec.final.wait(10)
+    elapsed = time.monotonic() - started
+    analyzer.shutdown()
+    depths = [u.analysis.depth for u in rec.updates]
+    assert depths[-1] > depths[0] >= 1
+    assert len(rec.updates[-1].analysis.lines) == 2
+    assert elapsed < 3

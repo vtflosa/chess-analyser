@@ -184,7 +184,9 @@ def test_position_view() -> None:
     line = EngineLine(1, Score(cp=30), ("e2e4", "e7e5"), 16)
     view = position_view(PositionAnalysis(chess.STARTING_FEN, 16, "test", (line,)))
     assert view["eval"] == "+0.30" and view["best_line"] == "1. e4 e5"
+    assert view["lines"] == [{"eval": "+0.30", "line": "1. e4 e5"}]
     assert view["arrows"][0]["orig"] == "e2" and view["arrows"][0]["dest"] == "e4"
     mate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
     view = position_view(PositionAnalysis(mate, 0, "test", ()))
     assert (view["eval"], view["arrows"], view["win_white"]) == ("0-1", [], 0.0)
+    assert view["lines"] == []

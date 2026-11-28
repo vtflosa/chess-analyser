@@ -4,16 +4,19 @@ import base64
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import chess
 import pytest
-from conftest import FakeEngine, GameFactory
+from conftest import FakeEngine, FakeLiveEngine, GameFactory
 
+from chess_analyzer.analysis.live import LiveAnalyzer
 from chess_analyzer.config.secrets import MemoryKeyStore
-from chess_analyzer.config.settings import Settings, SpeechSettings, save_settings
+from chess_analyzer.config.settings import LiveSettings, Settings, SpeechSettings, save_settings
 from chess_analyzer.downloads import ProgressCallback
 from chess_analyzer.models import CoachStyle, Game, Site, SpeechAudio, SpeechEngine
 from chess_analyzer.sources import InMemorySource
@@ -297,7 +300,9 @@ def test_private_helpers_are_not_exposed() -> None:
         "test_coach",
         "start_position",
         "explore_move",
-        "analyse_position",
+        "live_analyse",
+        "live_stop",
+        "set_live",
         "set_sound",
     }
 
@@ -347,19 +352,96 @@ def test_background_controls(analysed_api: Api) -> None:
 
 
 def test_analysis_board(analysed_api: Api) -> None:
-    """Échiquier d'analyse : départ, coup joué à la main, analyse de la position (en cache)."""
+    """Échiquier d'analyse : départ et coup joué à la main (validé par Python)."""
     start = analysed_api.start_position()
     assert start["turn"] == "white" and len(start["dests"]) == 10
     ply = analysed_api.explore_move(start["fen"], "g1f3")
     assert ply["san"] == "Nf3" and ply["turn"] == "black"
     with pytest.raises(ValueError, match="Coup impossible"):
         analysed_api.explore_move(start["fen"], "e1e2")
-    view = analysed_api.analyse_position(ply["fen"])
-    assert view is not None
-    assert view["fen"] == ply["fen"] and len(view["arrows"]) == 1
-    assert {"win_white", "eval", "best_line"} <= set(view)
-    assert analysed_api.analyse_position(ply["fen"]) is view  # cache
-    json.dumps(view)
+
+
+@pytest.fixture
+def live_api(
+    db_path: Path, publish: Recorder, tmp_path: Path
+) -> Iterator[tuple[Api, FakeLiveEngine]]:
+    """Api avec l'analyse en direct sur un faux moteur (5 profondeurs)."""
+    engine = FakeLiveEngine(depths=5)
+    settings = LiveSettings(time_s=8, lines=2, threads=2, hash_mb=32)
+    save_settings(replace(Settings(), live=settings), tmp_path / "config.toml")
+    live = LiveAnalyzer(settings, lambda s: engine, min_interval_s=0)
+    service = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=6)
+    service.set_paused(True)
+    api = Api(
+        db_path,
+        publish=publish,
+        analysis=service,
+        settings_path=tmp_path / "config.toml",
+        live=live,
+    )
+    yield api, engine
+    live.shutdown()
+    service.shutdown()
+
+
+def wait_until(predicate: Callable[[], Any], timeout: float = 5.0) -> None:
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        assert time.monotonic() < deadline, "délai dépassé"
+        time.sleep(0.01)
+
+
+def finals(publish: Recorder) -> list[dict[str, Any]]:
+    return [v for k, v in publish.events if k == "live" and v.get("done")]
+
+
+def test_live_analysis_publishes_depths_and_caches(
+    live_api: tuple[Api, FakeLiveEngine], publish: Recorder
+) -> None:
+    """Profondeurs publiées dans `live` (flèches selon les lignes), puis résultat final gardé."""
+    api, engine = live_api
+    api.live_analyse(chess.STARTING_FEN)
+    wait_until(lambda: finals(publish))
+    updates = [v for k, v in publish.events if k == "live"]
+    assert [u["depth"] for u in updates] == [1, 2, 3, 4, 5, 5]
+    final = updates[-1]
+    assert final["fen"] == chess.STARTING_FEN and final["time_s"] == 8
+    assert final["engine"] == "Faux Stockfish" and final["error"] is None
+    assert len(final["view"]["arrows"]) == 2 and final["view"]["best_line"]
+    json.dumps(final)
+    api.live_analyse(chess.STARTING_FEN)  # même position, mêmes réglages : cache
+    wait_until(lambda: len(finals(publish)) == 2)
+    assert len(engine.calls) == 1
+
+
+def test_set_live(live_api: tuple[Api, FakeLiveEngine], publish: Recorder) -> None:
+    """Réglages bornés, enregistrés, appliqués à la recherche suivante ; erreurs en français."""
+    api, engine = live_api
+    live = api.get_settings()["live"]
+    assert (live["time_s"], live["lines"], live["threads"], live["hash_mb"]) == (8, 2, 2, 32)
+    assert live["time_choices"] == [4, 6, 8, 10, 12] and live["max_lines"] == 3
+    assert live["cpu_count"] >= 1 and 16 in live["hash_choices"]
+    live = api.set_live({"time_s": 4, "lines": 3})["live"]
+    assert (live["time_s"], live["lines"]) == (4, 3)
+    api.live_analyse(chess.STARTING_FEN)  # réglages différents : pas le même cache
+    wait_until(lambda: finals(publish))
+    assert engine.calls[-1] == (chess.STARTING_FEN, 4, 3)
+    assert len(finals(publish)[-1]["view"]["arrows"]) == 3
+    for bad, message in (
+        ({"time_s": 5}, "Temps d'analyse invalide"),
+        ({"lines": 4}, "Nombre de lignes invalide"),
+        ({"threads": 0}, "Nombre de cœurs invalide"),
+        ({"hash_mb": 100}, "Mémoire invalide"),
+        ({"vitesse": 1}, "inconnu"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            api.set_live(bad)
+
+
+def test_live_unavailable(api: Api) -> None:
+    with pytest.raises(RuntimeError, match="indisponible"):
+        api.live_analyse(chess.STARTING_FEN)
+    api.live_stop()  # sans effet
 
 
 def test_analysis_unavailable(api: Api) -> None:

@@ -49,6 +49,10 @@ export function createGameScreen({ status }) {
     handledVisit: -1, // arrivée déjà traitée (commentaire affiché / lu une seule fois)
     free: false, // échiquier libre (sans partie), depuis la position de départ
     freeAnalysis: null, // analyse de la position de départ de l'échiquier libre
+    // Analyse en direct (Stockfish, temps limité) de la position affichée : dernier résultat
+    // publié par Python (`state.live`) et FEN demandée.
+    live: null,
+    liveFen: null,
     // Variante explorée : { base: demi-coup de la partie, moves: [position + analysis], index }
     // (index 0 = position de la partie, index i = après le i-ème coup de la variante).
     variation: null,
@@ -245,10 +249,55 @@ export function createGameScreen({ status }) {
     // Toujours interactif : attraper une pièce suffit pour explorer une variante.
     board.setMovable(shown.turn, shown.dests);
     $("back-to-game").classList.toggle("shown", Boolean(state.variation) && !state.free);
-    board.setArrows(shown.analysis?.arrows ?? []);
-    if (shown.analysis) evalBar.update(shown.analysis.win_white, shown.analysis.eval, state.orientation);
+    // Résultat en direct s'il porte sur cette position, sinon l'analyse de la partie (p. 14).
+    const view = state.live?.fen === shown.fen ? state.live.view : shown.analysis;
+    board.setArrows(view?.arrows ?? []);
+    if (view) evalBar.update(view.win_white, view.eval, state.orientation);
     else if (state.variation?.index > 0 || state.free) evalBar.pending();
     renderExplain();
+    requestLive(shown.fen);
+    renderLive();
+  }
+
+  /**
+   * Lance l'analyse en direct de la position affichée (Python publie dans `state.live`). Après
+   * l'analyse de la partie qu'on ouvre, pour ne pas lui disputer les cœurs.
+   */
+  function requestLive(fen) {
+    if (fen === state.liveFen || (state.analysing && !state.free)) return;
+    state.liveFen = fen;
+    if (state.live?.fen !== fen) state.live = null;
+    api.liveAnalyse(fen, state.view.chess960).catch((error) => {
+      state.live = { fen, error: error?.message ?? String(error) };
+      renderLive();
+    });
+  }
+
+  /** Bloc « analyse en direct » : moteur, profondeur, vitesse, temps et les lignes. */
+  function renderLive() {
+    const element = $("live");
+    const l = state.live;
+    if (l?.error) {
+      element.innerHTML = `<div class="live-head error">${escapeHtml(l.error)}</div>`;
+      return;
+    }
+    if (!l) {
+      const waiting = state.analysing && !state.free ? "après l'analyse de la partie" : "…";
+      element.innerHTML = `<div class="live-head muted"><span class="spin">⟳</span> Analyse en direct ${waiting}</div>`;
+      return;
+    }
+    if (!l.view.lines.length) {
+      element.innerHTML = `<div class="live-head muted">Partie terminée dans cette position.</div>`;
+      return;
+    }
+    const nps = l.nps ? ` · ${(l.nps / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mn/s` : "";
+    const time = l.done ? `${l.time_s} s` : `${Math.round(l.elapsed_s)} / ${l.time_s} s`;
+    const icon = l.done ? "✓" : `<span class="spin">⟳</span>`;
+    const lines = l.view.lines
+      .map((line) => `<div class="live-line"><b>${escapeHtml(line.eval)}</b> ${escapeHtml(line.line)}</div>`)
+      .join("");
+    element.innerHTML = `<div class="live-head" title="Analyse en direct (réglages dans ⚙ Paramètres)">${icon}
+      ${escapeHtml(l.engine)} · profondeur ${l.depth}${nps} · ${time}</div>${lines}`;
   }
 
   function goTo(ply) {
@@ -292,21 +341,7 @@ export function createGameScreen({ status }) {
     const entry = { ...ply, analysis: null };
     v.moves = [...v.moves.slice(0, v.index), entry]; // nouvelle branche après la position affichée
     v.index = v.moves.length;
-    refreshBoard();
-    analyseExplored(entry, token);
-  }
-
-  async function analyseExplored(entry, token) {
-    try {
-      const view = await api.analysePosition(entry.fen, state.view.chess960);
-      if (token !== state.token || !view) return; // partie quittée, ou position remplacée
-      entry.analysis = view;
-    } catch (error) {
-      if (token !== state.token) return;
-      status(`Analyse de la position impossible : ${error?.message ?? error}`, true);
-      return;
-    }
-    if (displayed().fen === entry.fen) refreshBoard();
+    refreshBoard(); // l'analyse en direct de la nouvelle position démarre
   }
 
   // Pendant une variante : bouton « ↩ Retour à la partie » (repère qu'on a quitté la partie).
@@ -323,6 +358,8 @@ export function createGameScreen({ status }) {
     state.variation = null;
     state.ply = 0;
     state.shownFen = null;
+    state.live = null;
+    state.liveFen = null;
     state.comments.clear();
     state.speech.clear();
     state.prepared = new Set();
@@ -461,19 +498,29 @@ export function createGameScreen({ status }) {
       moveList.render([]);
       chart.clear();
       evalBar.pending();
-      goTo(0);
-      try {
-        const view = await api.analysePosition(start.fen, false);
-        if (token !== state.token || !view) return;
-        state.freeAnalysis = view;
-      } catch (error) {
-        if (token === state.token) status(`Analyse de la position impossible : ${error?.message ?? error}`, true);
-      } finally {
-        if (token === state.token) {
-          state.analysing = false;
-          refreshBoard();
-        }
+      goTo(0); // l'analyse en direct de la position de départ démarre
+    },
+    /** Analyse en direct publiée par Python (à chaque profondeur, puis le résultat final). */
+    onLive(value) {
+      if (!state.view || !value) return;
+      if (value.error) {
+        state.live = { fen: state.liveFen, error: value.error };
+        renderLive();
+        return;
       }
+      const shown = displayed();
+      if (value.fen !== shown.fen) return; // position quittée entre-temps
+      state.live = value;
+      const v = state.variation;
+      if (v && v.index > 0) v.moves[v.index - 1].analysis = value.view; // gardé dans la variante
+      else if (state.free) {
+        state.freeAnalysis = value.view;
+        state.analysing = false;
+      }
+      board.setArrows(value.view.arrows);
+      evalBar.update(value.view.win_white, value.view.eval, state.orientation);
+      renderExplain();
+      renderLive();
     },
     /** Échap : sort de la variante (retour à la partie) ; `false` s'il n'y en avait pas. */
     escape() {
@@ -496,6 +543,9 @@ export function createGameScreen({ status }) {
       stopSpeech();
       clearTimeout(state.autoTimer);
       api.stopComments().catch(() => {}); // plus d'appels au LLM pour une partie quittée
+      api.liveStop().catch(() => {}); // Stockfish au repos sur la liste des parties
+      state.liveFen = null;
+      state.live = null;
       state.token += 1; // ignore l'analyse en cours
     },
     /** Progression de la préparation des commentaires (publiée par Python). */
@@ -515,9 +565,17 @@ export function createGameScreen({ status }) {
     },
     /**
      * Paramètres modifiés. `kind` = "coach" (style, clés) : les commentaires ne sont plus
-     * à jour ; "speech" (moteur, voix) : seul l'audio est à refaire.
+     * à jour ; "speech" (moteur, voix) : seul l'audio est à refaire ; "live" : analyse en
+     * direct relancée avec les nouveaux réglages.
      */
     settingsChanged(kind = "coach") {
+      if (kind === "live") {
+        // Nouveaux réglages de l'analyse en direct : la position affichée est relancée.
+        state.liveFen = null;
+        state.live = null;
+        if (state.view) refreshBoard();
+        return;
+      }
       stopSpeech();
       state.speech.clear();
       if (kind === "coach") state.comments.clear();

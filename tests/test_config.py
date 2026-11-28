@@ -17,9 +17,11 @@ from chess_analyzer.config.secrets import (
 )
 from chess_analyzer.config.settings import (
     DEFAULT_COACH_MODELS,
+    LiveSettings,
     Settings,
     SoundSettings,
     SpeechSettings,
+    default_live_threads,
     default_settings_path,
     load_settings,
     save_settings,
@@ -219,3 +221,17 @@ def test_sound_settings(tmp_path: Path) -> None:
     assert load_settings(path).sound == SoundSettings(move=False, volume=20)
     path.write_text('[sound]\nmove = "oui"\nvolume = 300\n', encoding="utf-8")
     assert load_settings(path).sound == SoundSettings()
+
+
+def test_live_settings(tmp_path: Path) -> None:
+    """Analyse en direct : 8 s, 2 lignes, cœurs − 1, 64 Mo ; valeurs hors bornes ignorées."""
+    path = tmp_path / "config.toml"
+    live = load_settings(path).live
+    assert (live.time_s, live.lines, live.hash_mb) == (8, 2, 64)
+    assert live.threads == default_live_threads()
+    save_settings(Settings().with_live(time_s=12, lines=3, threads=1, hash_mb=256), path)
+    assert load_settings(path).live == LiveSettings(12, 3, 1, 256)
+    path.write_text(
+        "[live]\ntime_s = 7\nlines = 4\nthreads = 999\nhash_mb = 100\n", encoding="utf-8"
+    )
+    assert load_settings(path).live == LiveSettings()

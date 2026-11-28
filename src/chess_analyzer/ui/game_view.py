@@ -10,7 +10,7 @@ from typing import Any
 
 import chess
 
-from chess_analyzer.analysis.arrows import best_move_arrows
+from chess_analyzer.analysis.arrows import DEFAULT_ARROWS, best_move_arrows
 from chess_analyzer.analysis.classify import material_won, terminal_win_percent, win_percent
 from chess_analyzer.analysis.game_analyzer import read_pgn
 from chess_analyzer.models import Game, GameAnalysis, PositionAnalysis
@@ -84,13 +84,23 @@ def explore_move(fen: str, uci: str, chess960: bool = False) -> dict[str, Any]:
     return ply_dict(board, move, board.ply() + 1)
 
 
-def position_view(position: PositionAnalysis, chess960: bool = False) -> dict[str, Any]:
-    """Analyse d'une position prête à afficher : `win_white`, `eval`, `best_line`, `arrows`."""
+def position_view(
+    position: PositionAnalysis, chess960: bool = False, arrows: int = DEFAULT_ARROWS
+) -> dict[str, Any]:
+    """Analyse d'une position prête à afficher.
+
+    `win_white`, `eval`, `best_line` (SAN), `arrows` (`arrows` flèches, 1 à 3) et `lines` :
+    chaque ligne du moteur `{eval, line}` (évaluation et 6 demi-coups en SAN).
+    """
     board = chess.Board(position.fen, chess960=chess960)
+
+    def san(pv: tuple[str, ...]) -> str:
+        return board.variation_san([chess.Move.from_uci(u) for u in pv[:6]])
+
     if position.score is not None:
         win_white = win_percent(position.score, chess.WHITE)
         text = position.score.to_text()
-        best_line = board.variation_san([chess.Move.from_uci(u) for u in position.lines[0].pv[:6]])
+        best_line = san(position.lines[0].pv)
     else:
         win_white = terminal_win_percent(board, chess.WHITE)
         text = board.result(claim_draw=False).replace("1/2-1/2", "½-½")
@@ -99,6 +109,7 @@ def position_view(position: PositionAnalysis, chess960: bool = False) -> dict[st
         "win_white": round(win_white, 2),
         "eval": text,
         "best_line": best_line,
+        "lines": [{"eval": line.score.to_text(), "line": san(line.pv)} for line in position.lines],
         "arrows": [
             {
                 "orig": arrow.uci[:2],
@@ -107,7 +118,7 @@ def position_view(position: PositionAnalysis, chess960: bool = False) -> dict[st
                 "opacity": arrow.opacity,
                 "rank": arrow.rank,
             }
-            for arrow in best_move_arrows(position)
+            for arrow in best_move_arrows(position, arrows)
         ],
     }
 

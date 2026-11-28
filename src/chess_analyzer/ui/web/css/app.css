@@ -376,6 +376,15 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
 .explain .note.missed_opportunity { color: var(--missed-opportunity); }
 .explain button { margin-top: 10px; }
 
+/* Analyse en direct de la position affichée (colonne de droite) */
+.live { border-top: 1px solid var(--border); padding: 6px 12px; font-size: 0.86rem; }
+.live-head { color: var(--muted); margin-bottom: 2px; }
+.live-head.error { color: #ff8080; }
+.live-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.live-line b { display: inline-block; min-width: 3.6em; color: var(--text-strong); }
+.spin { display: inline-block; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
 /* Variante de l'échiquier d'analyse */
 .variation { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
 .variation .var-head { color: var(--text-strong); font-size: 0.9rem; }
@@ -485,5 +494,11 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
 .check-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; cursor: pointer; }
 .speech-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; }
 .volume-row { display: flex; align-items: center; gap: 10px; }
-.volume-row input[type="range"] { flex: 1; padding: 0; border: none; background: none; accent-color: var(--accent); }
+/* Analyse en direct : 4 curseurs (libellé, curseur, valeur), comme l'analyse de Lichess. */
+.live-grid { display: grid; grid-template-columns: auto 1fr 4.5em; gap: 8px 12px; align-items: center; }
+.live-grid span { text-align: right; color: var(--text-strong); }
+.live-grid input[type="range"], .volume-row input[type="range"] {
+  padding: 0; border: none; background: none; accent-color: var(--accent);
+}
+.volume-row input[type="range"] { flex: 1; }
 .volume-row input[type="range"]:disabled { opacity: 0.4; }

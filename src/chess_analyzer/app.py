@@ -39,6 +39,7 @@ def main(argv: list[str] | None = None) -> int:
 
     GLib.set_prgname(PROGRAM_NAME)  # avant l'initialisation de GTK par pywebview
 
+    from chess_analyzer.analysis.live import LiveAnalyzer
     from chess_analyzer.coach.llm_client import Coach
     from chess_analyzer.coach.llm_client import preload as preload_llm
     from chess_analyzer.config.secrets import KeyringStore
@@ -66,6 +67,8 @@ def main(argv: list[str] | None = None) -> int:
     # Synthèse vocale : Piper (voix téléchargée au premier usage) ou edge-tts ; les
     # paramètres sont relus à chaque lecture par l'API.
     speaker = Speaker(settings.speech, cache=AudioCache())
+    # Analyse en direct de la position affichée : son propre Stockfish (cœurs et mémoire choisis).
+    live = LiveAnalyzer(settings.live)
     api = Api(
         args.db,
         publish=publish,
@@ -74,6 +77,7 @@ def main(argv: list[str] | None = None) -> int:
         keys=keys,
         settings_path=settings_path,
         speaker=speaker,
+        live=live,
     )
     windows.append(
         webview.create_window(
@@ -88,6 +92,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     )
     windows[0].events.closed += service.shutdown
+    windows[0].events.closed += live.shutdown
 
     def on_start() -> None:
         service.start()
@@ -97,4 +102,5 @@ def main(argv: list[str] | None = None) -> int:
 
     webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))
     service.shutdown()
+    live.shutdown()
     return 0

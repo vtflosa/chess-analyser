@@ -1,4 +1,7 @@
-"""Génère `ui/web/sound/move.wav` : le petit « poc » joué à chaque coup.
+"""Synthétise un « poc » de secours pour `ui/web/sound/move.wav` (son joué à chaque coup).
+
+Le fichier livré est aujourd'hui un **son fait par Florian** (pièces posées sur un échiquier,
+0,11 s) : lancer ce script le **remplace** par le son synthétisé ci-dessous.
 
 Son synthétisé ici (pas de fichier tiers ni de licence à suivre) : un choc bref de bois, soit
 une sinusoïde dont la hauteur descend vite (620 → 330 Hz), un peu de bruit à l'attaque, et une

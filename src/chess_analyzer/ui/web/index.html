@@ -119,6 +119,7 @@
         <div id="opening" class="opening muted small"></div>
         <ol id="moves" class="moves"></ol>
         <div id="result-line" class="result-line"></div>
+        <div id="live" class="live" aria-live="polite"></div>
         <div id="explain" class="explain"></div>
       </aside>
     </div>
@@ -144,6 +145,23 @@
         <select id="voice-select" aria-label="Voix"></select>
       </div>
       <p class="muted small" id="speech-text"></p>
+    </section>
+    <section>
+      <h3>Analyse en direct</h3>
+      <p class="muted small">
+        Stockfish approfondit la position affichée jusqu'au temps choisi : les flèches évoluent
+        avec la profondeur. Plus de cœurs et de mémoire : plus profond, mais l'ordinateur chauffe.
+      </p>
+      <div class="live-grid">
+        <label for="live-time">Temps d'analyse</label>
+        <input type="range" id="live-time" min="4" max="12" step="2"><span id="live-time-text"></span>
+        <label for="live-lines">Lignes d'analyse</label>
+        <input type="range" id="live-lines" min="1" max="3" step="1"><span id="live-lines-text"></span>
+        <label for="live-threads">Cœurs</label>
+        <input type="range" id="live-threads" min="1" step="1"><span id="live-threads-text"></span>
+        <label for="live-hash">Mémoire</label>
+        <input type="range" id="live-hash" min="0" step="1"><span id="live-hash-text"></span>
+      </div>
     </section>
     <section>
       <h3>Son des pièces</h3>

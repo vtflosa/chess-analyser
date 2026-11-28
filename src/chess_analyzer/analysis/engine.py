@@ -20,6 +20,7 @@ import argparse
 import os
 import shutil
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Self
 
@@ -110,6 +111,23 @@ class StockfishEngine:
         except chess.engine.EngineTerminatedError:
             pass
 
+    def configure(self, options: Mapping[str, Any]) -> None:
+        """Change des options UCI (`Threads`, `Hash`…) entre deux recherches."""
+        try:
+            self._engine.configure(dict(options))
+        except (chess.engine.EngineError, chess.engine.EngineTerminatedError) as exc:
+            raise EngineError(f"Configuration de Stockfish refusée : {exc}") from exc
+
+    def analysis(
+        self, board: chess.Board, limit: chess.engine.Limit, multipv: int = DEFAULT_MULTIPV
+    ) -> chess.engine.SimpleAnalysisResult:
+        """Recherche en flux (analyse en direct) : itérer donne les infos au fil des
+        profondeurs, `stop()` (depuis n'importe quel thread) l'arrête."""
+        try:
+            return self._engine.analysis(board, limit, multipv=multipv)
+        except (chess.engine.EngineError, chess.engine.EngineTerminatedError) as exc:
+            raise EngineError(f"Erreur de Stockfish : {exc}") from exc
+
     def __enter__(self) -> Self:
         return self
 
@@ -149,13 +167,16 @@ class StockfishEngine:
         except chess.engine.EngineTerminatedError as exc:
             raise EngineError(f"Stockfish s'est arrêté pendant l'analyse : {exc}") from exc
 
-        lines = tuple(line for rank, info in enumerate(infos, 1) if (line := _to_line(rank, info)))
+        lines = tuple(line for rank, info in enumerate(infos, 1) if (line := to_line(rank, info)))
         reached = max((line.depth for line in lines), default=0)
         return PositionAnalysis(fen=fen, depth=reached, engine_name=self.name, lines=lines)
 
 
-def _to_line(rank: int, info: dict[str, Any]) -> EngineLine | None:
-    """Convertit une ligne `InfoDict` de python-chess ; `None` si elle est incomplète."""
+def to_line(rank: int, info: Mapping[str, Any]) -> EngineLine | None:
+    """Convertit une ligne `InfoDict` de python-chess ; `None` si elle est incomplète.
+
+    Sert aussi à l'analyse en direct (`analysis/live.py`), ligne par ligne.
+    """
     pov = info.get("score")
     pv = info.get("pv")
     if pov is None or not pv:

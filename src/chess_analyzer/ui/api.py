@@ -24,6 +24,7 @@ from typing import Any
 import chess
 
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
+from chess_analyzer.analysis.live import LiveAnalyzer, LiveUpdate, hash_choices
 from chess_analyzer.coach.llm_client import Coach
 from chess_analyzer.coach.prompt import build_request
 from chess_analyzer.coach.standard import (
@@ -33,7 +34,14 @@ from chess_analyzer.coach.standard import (
     standard_comment_for,
 )
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
-from chess_analyzer.config.settings import Settings, load_settings, save_settings
+from chess_analyzer.config.settings import (
+    LIVE_MAX_LINES,
+    LIVE_TIME_CHOICES,
+    Settings,
+    cpu_count,
+    load_settings,
+    save_settings,
+)
 from chess_analyzer.models import (
     CoachStyle,
     GameAnalysis,
@@ -72,7 +80,7 @@ Publish = Callable[[str, Any], None]
 KEPT_ANALYSES = 5
 # Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
 KEPT_AUDIO = 40
-# Positions de l'échiquier d'analyse gardées en mémoire (par FEN), pour y revenir sans attendre.
+# Résultats finaux de l'analyse en direct gardés (par FEN et réglages), pour y revenir sans attendre.
 KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
 COACH_CHECK_TTL_S = 600
@@ -122,6 +130,7 @@ class Api:
         keys: KeyStore | None = None,
         settings_path: Path | None = None,
         speaker: Speaker | None = None,
+        live: LiveAnalyzer | None = None,
     ) -> None:
         self._db_path = db_path
         self._analysis = analysis
@@ -155,8 +164,12 @@ class Api:
         self._comment_locks: dict[CommentKey, threading.Lock] = {}
         self._check_lock = threading.Lock()
         self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
-        # (FEN, Chess960) -> analyse affichable d'une position de l'échiquier d'analyse
-        self._positions: OrderedDict[tuple[str, bool], dict[str, Any]] = OrderedDict()
+        # Analyse en direct de la position affichée (son propre moteur) ; résultats finaux
+        # gardés par (FEN, Chess960, temps, lignes).
+        self._live = live
+        self._positions: OrderedDict[tuple[str, bool, int, int], dict[str, Any]] = OrderedDict()
+        if live is not None:
+            live.bind(self._live_update, self._live_busy, self._live_error)
 
     def _db(self) -> GameDatabase:
         return GameDatabase(self._db_path)
@@ -303,29 +316,64 @@ class Api:
         """
         return explore_move(fen, uci, bool(chess960))
 
-    def analyse_position(self, fen: str, chess960: bool = False) -> dict[str, Any] | None:
-        """Deux meilleurs coups d'une position : `{fen, win_white, eval, best_line, arrows}`.
+    def live_analyse(self, fen: str, chess960: bool = False) -> None:
+        """Analyse en direct de la position affichée (ne bloque pas).
 
-        `None` si une autre position a été demandée entre-temps (réponse périmée).
+        Les résultats arrivent dans `state.live` (`_live_payload`) à chaque profondeur, jusqu'à
+        la limite de temps. Une position déjà approfondie avec les mêmes réglages est publiée
+        tout de suite, depuis le cache, sans relancer Stockfish.
         """
-        if self._analysis is None:
-            raise RuntimeError("Analyse indisponible")
-        key = (fen, bool(chess960))
+        if self._live is None:
+            raise RuntimeError("Analyse en direct indisponible")
+        settings = self._live.settings
+        key = (fen, bool(chess960), settings.time_s, settings.lines)
         with self._cache_lock:
             cached = self._positions.get(key)
             if cached is not None:
                 self._positions.move_to_end(key)
-                return cached
-        try:
-            position = self._analysis.analyse_position(fen)
-        except AnalysisCancelled:
-            return None
-        result = {"fen": fen} | position_view(position, bool(chess960))
-        with self._cache_lock:
-            self._positions[key] = result
-            while len(self._positions) > KEPT_POSITIONS:
-                self._positions.popitem(last=False)
-        return result
+        if cached is not None:
+            self._live.stop()
+            self._publish("live", cached)
+            return
+        self._live.request(fen, bool(chess960))
+
+    def live_stop(self) -> None:
+        """Arrête l'analyse en direct (retour à la liste des parties)."""
+        if self._live is not None:
+            self._live.stop()
+
+    def _live_payload(self, update: LiveUpdate) -> dict[str, Any]:
+        settings = self._live.settings if self._live else None
+        arrows = max(1, len(update.analysis.lines))
+        return {
+            "fen": update.fen,
+            "engine": update.analysis.engine_name,
+            "depth": update.analysis.depth,
+            "nps": update.nps,
+            "elapsed_s": round(update.elapsed_s, 1),
+            "time_s": settings.time_s if settings else None,
+            "done": update.done,
+            "error": None,
+            "view": position_view(update.analysis, update.chess960, arrows),
+        }
+
+    def _live_update(self, update: LiveUpdate) -> None:
+        payload = self._live_payload(update)
+        if update.done and self._live is not None:
+            settings = self._live.settings
+            key = (update.fen, update.chess960, settings.time_s, settings.lines)
+            with self._cache_lock:
+                self._positions[key] = payload
+                while len(self._positions) > KEPT_POSITIONS:
+                    self._positions.popitem(last=False)
+        self._publish("live", payload)
+
+    def _live_busy(self, busy: bool) -> None:
+        if self._analysis is not None:
+            self._analysis.set_live_busy(busy)
+
+    def _live_error(self, message: str) -> None:
+        self._publish("live", {"fen": None, "done": True, "error": message})
 
     # --- Coach ---------------------------------------------------------------------------
 
@@ -531,6 +579,16 @@ class Api:
             ],
             "speech": self._speech_settings(settings),
             "sound": {"move": settings.sound.move, "volume": settings.sound.volume},
+            "live": {
+                "time_s": settings.live.time_s,
+                "lines": settings.live.lines,
+                "threads": settings.live.threads,
+                "hash_mb": settings.live.hash_mb,
+                "time_choices": list(LIVE_TIME_CHOICES),
+                "max_lines": LIVE_MAX_LINES,
+                "cpu_count": cpu_count(),
+                "hash_choices": hash_choices(),
+            },
         }
 
     @staticmethod
@@ -606,6 +664,41 @@ class Api:
             parsed["volume"] = max(0, min(100, round(volume)))
         settings = load_settings(self._settings_path).with_sound(**parsed)
         save_settings(settings, self._settings_path)
+        return self.get_settings()
+
+    def set_live(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change l'analyse en direct : `time_s` (4 à 12, pas de 2), `lines` (1 à 3),
+        `threads` (1 à nombre de cœurs), `hash_mb` (16 Mo à 1 Go selon la RAM).
+
+        Appliqué tout de suite : la position en cours est relancée avec ces réglages.
+        """
+        unknown = set(changes) - {"time_s", "lines", "threads", "hash_mb"}
+        if unknown:
+            raise ValueError(f"Paramètre inconnu : {', '.join(sorted(unknown))}")
+
+        def number(name: str, allowed: Sequence[int], label: str) -> int:
+            value = changes[name]
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, int | float)
+                or value not in allowed
+            ):
+                raise ValueError(f"{label} invalide : {value}")
+            return int(value)
+
+        parsed: dict[str, Any] = {}
+        if "time_s" in changes:
+            parsed["time_s"] = number("time_s", LIVE_TIME_CHOICES, "Temps d'analyse")
+        if "lines" in changes:
+            parsed["lines"] = number("lines", range(1, LIVE_MAX_LINES + 1), "Nombre de lignes")
+        if "threads" in changes:
+            parsed["threads"] = number("threads", range(1, cpu_count() + 1), "Nombre de cœurs")
+        if "hash_mb" in changes:
+            parsed["hash_mb"] = number("hash_mb", hash_choices(), "Mémoire")
+        settings = load_settings(self._settings_path).with_live(**parsed)
+        save_settings(settings, self._settings_path)
+        if self._live is not None:
+            self._live.update_settings(settings.live)
         return self.get_settings()
 
     def prepare_standard_audio(self) -> bool:

@@ -7,6 +7,7 @@ from chess_analyzer.analysis.arrows import (
     GAP_FOR_MIN_WIDTH,
     MIN_WIDTH,
     SECOND_OPACITY,
+    THIRD_OPACITY,
     arrow_width,
     best_move_arrows,
 )
@@ -69,12 +70,15 @@ def test_single_line_and_finished_game() -> None:
     assert best_move_arrows(PositionAnalysis(chess.STARTING_FEN, 0, "test", ())) == ()
 
 
-def test_only_two_arrows() -> None:
-    """Au plus deux flèches, même si le moteur a donné trois lignes."""
-    arrows = best_move_arrows(
-        analysis(chess.STARTING_FEN, (20, "e2e4"), (15, "d2d4"), (10, "g1f3"))
-    )
-    assert [a.uci for a in arrows] == ["e2e4", "d2d4"]
+def test_arrow_count() -> None:
+    """Deux flèches par défaut, une à trois sur demande (3e plus transparente)."""
+    three_lines = analysis(chess.STARTING_FEN, (20, "e2e4"), (15, "d2d4"), (10, "g1f3"))
+    assert [a.uci for a in best_move_arrows(three_lines)] == ["e2e4", "d2d4"]
+    assert [a.uci for a in best_move_arrows(three_lines, 1)] == ["e2e4"]
+    arrows = best_move_arrows(three_lines, 3)
+    assert [a.uci for a in arrows] == ["e2e4", "d2d4", "g1f3"]
+    assert arrows[2].opacity == THIRD_OPACITY < SECOND_OPACITY
+    assert len(best_move_arrows(three_lines, 5)) == 3  # plafonné
 
 
 @pytest.mark.parametrize(("width", "opacity"), [(0, 1), (1.2, 1), (1, 0), (1, 1.5)])

@@ -58,7 +58,10 @@ export const backgroundStatus = () => backend.background_status();
 // Échiquier d'analyse : Python valide les coups et donne les cases atteignables (`dests`).
 export const startPosition = () => backend.start_position();
 export const exploreMove = (fen, uci, chess960) => backend.explore_move(fen, uci, chess960);
-export const analysePosition = (fen, chess960) => backend.analyse_position(fen, chess960);
+// Analyse en direct de la position affichée : résultats publiés dans `state.live`.
+export const liveAnalyse = (fen, chess960) => backend.live_analyse(fen, chess960);
+export const liveStop = () => backend.live_stop();
+export const setLive = (changes) => backend.set_live(changes);
 // `viewer` : couleur du joueur à qui le coach parle (un coup de l'autre camp = « ton adversaire »).
 export const comment = (site, gameId, ply, viewer) => backend.comment(site, gameId, ply, viewer);
 export const getSettings = () => backend.get_settings();

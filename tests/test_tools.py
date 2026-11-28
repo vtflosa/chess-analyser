@@ -19,11 +19,19 @@ def _load(name: str) -> ModuleType:
     return module
 
 
-def test_move_sound_is_up_to_date() -> None:
-    """`ui/web/sound/move.wav` correspond au script (sinon : python tools/make_move_sound.py)."""
+def test_move_sound_file() -> None:
+    """`ui/web/sound/move.wav` (son fait par Florian) : un WAV bref et lisible."""
     tool = _load("make_move_sound")
-    expected = tool.move_sound()
-    assert tool.OUT.read_bytes() == expected
-    with wave.open(io.BytesIO(expected)) as wav:
+    with wave.open(str(tool.OUT)) as wav:
+        assert wav.getnchannels() in (1, 2) and wav.getsampwidth() == 2
+        assert 0.02 < wav.getnframes() / wav.getframerate() < 0.5  # un son bref
+
+
+def test_generated_move_sound() -> None:
+    """Le son de secours synthétisé par le script est un WAV bref, déterministe."""
+    tool = _load("make_move_sound")
+    sound = tool.move_sound()
+    assert sound == tool.move_sound()
+    with wave.open(io.BytesIO(sound)) as wav:
         assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 22050)
-        assert 0.05 < wav.getnframes() / wav.getframerate() < 0.2  # un son bref
+        assert 0.05 < wav.getnframes() / wav.getframerate() < 0.2

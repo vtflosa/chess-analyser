@@ -1,10 +1,13 @@
 """Fixtures partagées par les tests."""
 
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
+from typing import Any
 
 import chess
+import chess.engine
 import pytest
 
 from chess_analyzer.models import (
@@ -79,6 +82,67 @@ class FakeEngine:
         return PositionAnalysis(
             fen, depth or 0, self.name, (EngineLine(1, Score(cp=0), (best,), 1),)
         )
+
+    def close(self) -> None:
+        self.closed = True
+
+
+# --- Analyse en direct (analysis/live.py) -------------------------------------------------
+
+
+class FakeSearch:
+    """Recherche factice : `depths` profondeurs, une info par ligne, `delay` entre profondeurs."""
+
+    def __init__(self, board: chess.Board, multipv: int, depths: int, delay: float) -> None:
+        self.board, self.multipv, self.depths, self.delay = board, multipv, depths, delay
+        self.stopped = threading.Event()
+
+    def __iter__(self) -> Iterator[Mapping[str, Any]]:
+        moves = list(self.board.legal_moves)
+        for depth in range(1, self.depths + 1):
+            if self.stopped.wait(self.delay):
+                return
+            # La recommandation change à la profondeur 3 (le 2e coup légal passe devant).
+            order = moves if depth < 3 or len(moves) < 2 else [moves[1], moves[0], *moves[2:]]
+            yield {"depth": depth, "currmove": order[0]}  # info sans variante : ignorée
+            yield {
+                "depth": depth,
+                "multipv": 1,
+                "lowerbound": True,
+                "score": chess.engine.PovScore(chess.engine.Cp(999), chess.WHITE),
+                "pv": [order[-1]],
+            }  # borne provisoire : ignorée
+            for rank in range(1, self.multipv + 1):
+                yield {
+                    "depth": depth,
+                    "multipv": rank,
+                    "score": chess.engine.PovScore(chess.engine.Cp(50 - 10 * rank), chess.WHITE),
+                    "pv": [order[rank - 1]],
+                    "nps": 1_000_000,
+                    "time": depth * 0.01,
+                }
+
+    def stop(self) -> None:
+        self.stopped.set()
+
+
+class FakeLiveEngine:
+    name = "Faux Stockfish"
+
+    def __init__(self, depths: int = 5, delay: float = 0.0) -> None:
+        self.depths, self.delay = depths, delay
+        self.calls: list[tuple[str, float | None, int]] = []
+        self.configured: list[dict[str, Any]] = []
+        self.closed = False
+
+    def configure(self, options: Mapping[str, Any]) -> None:
+        self.configured.append(dict(options))
+
+    def analysis(
+        self, board: chess.Board, limit: chess.engine.Limit, multipv: int = 2
+    ) -> FakeSearch:
+        self.calls.append((board.fen(), limit.time, multipv))
+        return FakeSearch(board, multipv, self.depths, self.delay)
 
     def close(self) -> None:
         self.closed = True

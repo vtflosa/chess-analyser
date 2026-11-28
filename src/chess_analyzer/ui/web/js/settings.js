@@ -91,10 +91,35 @@ export function createSettings({ status, onChange }) {
     $("move-volume-text").textContent = `${sound.volume} %`;
   }
 
+  const megabytes = (mb) => (mb >= 1024 ? `${mb / 1024} Go` : `${mb} Mo`);
+  // Texte affiché à côté de chaque curseur de l'analyse en direct.
+  const liveTexts = {
+    time: (v) => `${v} s`,
+    lines: (v, live) => `${v} / ${live.max_lines}`,
+    threads: (v, live) => `${v} / ${live.cpu_count}`,
+    hash: (i, live) => megabytes(live.hash_choices[i]),
+  };
+  let shownLive = null;
+
+  function renderLive(live) {
+    shownLive = live;
+    const set = (name, value, max) => {
+      const input = $(`live-${name}`);
+      if (max !== undefined) input.max = max;
+      input.value = value;
+      $(`live-${name}-text`).textContent = liveTexts[name](Number(value), live);
+    };
+    set("time", live.time_s);
+    set("lines", live.lines, live.max_lines);
+    set("threads", live.threads, live.cpu_count);
+    set("hash", Math.max(0, live.hash_choices.indexOf(live.hash_mb)), live.hash_choices.length - 1);
+  }
+
   function render(settings) {
     shownSettings = settings;
     renderSpeech(settings.speech);
     renderSound(settings.sound);
+    renderLive(settings.live);
     $("style-select").innerHTML = settings.styles
       .map(
         (s) =>
@@ -186,6 +211,26 @@ export function createSettings({ status, onChange }) {
     } catch (error) {
       status(error?.message ?? String(error), true);
     }
+  }
+
+  // Analyse en direct : valeur affichée pendant le glissement, enregistrée au lâcher (la
+  // position en cours est relancée avec les nouveaux réglages).
+  const LIVE_FIELDS = { time: "time_s", lines: "lines", threads: "threads", hash: "hash_mb" };
+  for (const [name, field] of Object.entries(LIVE_FIELDS)) {
+    const input = $(`live-${name}`);
+    input.addEventListener("input", () => {
+      if (shownLive) $(`live-${name}-text`).textContent = liveTexts[name](Number(input.value), shownLive);
+    });
+    input.addEventListener("change", async () => {
+      const value = name === "hash" ? shownLive.hash_choices[Number(input.value)] : Number(input.value);
+      try {
+        render(await api.setLive({ [field]: value }));
+        status("Réglage de l'analyse en direct enregistré.");
+        onChange("live"); // la position affichée est réanalysée avec ces réglages
+      } catch (error) {
+        status(error?.message ?? String(error), true);
+      }
+    });
   }
 
   $("move-sound-check").addEventListener("change", (event) => {
