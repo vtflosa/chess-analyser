@@ -14,7 +14,6 @@ from typing import Any
 
 from chess_analyzer.models import (
     GameMeta,
-    MissKind,
     MoveCategory,
     ReportSummary,
     Result,
@@ -72,22 +71,31 @@ def _side(summary: ReportSummary | None, color: str) -> SideReport | None:
     return None if summary is None else getattr(summary, color)
 
 
-def _faults(summary: ReportSummary | None, color: str) -> tuple[int, ...] | None:
-    """Les gaffes comptent d'abord, puis les erreurs, puis les imprécisions."""
-    side = _side(summary, color)
-    if side is None:
-        return None
-    return tuple(
-        side.count(c) for c in (MoveCategory.BLUNDER, MoveCategory.MISTAKE, MoveCategory.INACCURACY)
-    )
+# Colonnes « Bons coups » et « Fautes » (choix de Florian, ordre de Chess.com) : de la
+# meilleure catégorie à la moins bonne, et de la pire faute à la moins grave. Le tri compare
+# les compteurs dans cet ordre (brillants d'abord, puis excellents… ; gaffes d'abord…).
+# Même ordre que GOOD_MOVES et FAULTS de js/home.js. Théorique et Forcé n'y sont pas.
+GOOD_ORDER = (
+    MoveCategory.BRILLIANT,
+    MoveCategory.GREAT,
+    MoveCategory.BEST,
+    MoveCategory.EXCELLENT,
+    MoveCategory.GOOD,
+)
+FAULT_ORDER = (
+    MoveCategory.BLUNDER,
+    MoveCategory.MISS,
+    MoveCategory.MISTAKE,
+    MoveCategory.INACCURACY,
+)
 
 
-def _missed(summary: ReportSummary | None, color: str) -> tuple[int, ...] | None:
-    """Nombre de coups « Manqué », puis prises manquées."""
+def _counts(
+    summary: ReportSummary | None, color: str, categories: Sequence[MoveCategory]
+) -> tuple[int, ...] | None:
+    """Compteurs de mon camp pour ces catégories, dans leur ordre."""
     side = _side(summary, color)
-    if side is None:
-        return None
-    return (side.count(MoveCategory.MISS), side.count_missed(MissKind.CAPTURE))
+    return None if side is None else tuple(side.count(c) for c in categories)
 
 
 def _rating(meta: GameMeta, summary: ReportSummary | None, color: str) -> int | None:
@@ -119,8 +127,8 @@ SORT_KEYS: dict[str, SortKey] = {
     "result": lambda m, s, c: _result(m, c),
     "accuracy": lambda m, s, c: _accuracy(s, c),
     "rating": _rating,
-    "faults": lambda m, s, c: _faults(s, c),
-    "missed": lambda m, s, c: _missed(s, c),
+    "good": lambda m, s, c: _counts(s, c, GOOD_ORDER),
+    "faults": lambda m, s, c: _counts(s, c, FAULT_ORDER),
     "time_control": lambda m, s, c: _time_control(m),
     "opening": lambda m, s, c: _opening(m),
 }

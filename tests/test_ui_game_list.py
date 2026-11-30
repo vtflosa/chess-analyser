@@ -111,31 +111,47 @@ def test_unanalysed_games_stay_last(make_meta: MetaFactory) -> None:
     assert ids(sort_games(entries, ME, "accuracy", False)) == ["d", "a", "c", "b"]
 
 
-def test_faults_blunders_first_and_missed_total(make_meta: MetaFactory) -> None:
-    """Fautes : gaffes, puis erreurs, puis imprécisions ; manqués : leur nombre (puis les
-    prises manquées)."""
-    b, m, i = MoveCategory.BLUNDER, MoveCategory.MISTAKE, MoveCategory.INACCURACY
-    x = MoveCategory.MISS
-    cap, opp = MissKind.CAPTURE, MissKind.OPPORTUNITY
+def test_faults_from_worst_to_least_bad(make_meta: MetaFactory) -> None:
+    """Fautes : gaffes, puis manqués, puis erreurs, puis imprécisions (ordre de Chess.com)."""
+    b, x = MoveCategory.BLUNDER, MoveCategory.MISS
+    m, i = MoveCategory.MISTAKE, MoveCategory.INACCURACY
     entries = newest_first(
         [
-            (
-                make_meta(game_id="a", date=day(1), white="Moi"),
-                summary(80.0, {i: 9, x: 3}, {opp: 3}),
-            ),
-            (
-                make_meta(game_id="b", date=day(2), white="Moi"),
-                summary(80.0, {b: 1, x: 1}, {cap: 1}),
-            ),
+            (make_meta(game_id="a", date=day(1), white="Moi"), summary(80.0, {i: 9, x: 3})),
+            (make_meta(game_id="b", date=day(2), white="Moi"), summary(80.0, {b: 1, m: 4})),
             (make_meta(game_id="c", date=day(3), white="Moi"), summary(80.0, {m: 2, i: 1})),
-            (
-                make_meta(game_id="d", date=day(4), white="Moi"),
-                summary(80.0, {b: 1, m: 1, x: 2}, {cap: 1, opp: 1}),
-            ),
+            (make_meta(game_id="d", date=day(4), white="Moi"), summary(80.0, {b: 1, x: 1})),
+            (make_meta(game_id="e", date=day(5), white="Moi"), summary(80.0)),
         ]
     )
-    assert ids(sort_games(entries, ME, "faults", True)) == ["d", "b", "c", "a"]
-    assert ids(sort_games(entries, ME, "missed", True)) == ["a", "d", "b", "c"]
+    assert ids(sort_games(entries, ME, "faults", True)) == ["d", "b", "a", "c", "e"]
+    assert ids(sort_games(entries, ME, "faults", False)) == ["e", "c", "a", "b", "d"]
+
+
+def test_good_moves_from_best_category_down(make_meta: MetaFactory) -> None:
+    """Bons coups : brillants, puis excellents, meilleurs, très bien, bons ; Théorique et
+    Forcé ne comptent pas."""
+    brilliant, great, best = MoveCategory.BRILLIANT, MoveCategory.GREAT, MoveCategory.BEST
+    excellent, good = MoveCategory.EXCELLENT, MoveCategory.GOOD
+    book, forced = MoveCategory.BOOK, MoveCategory.FORCED
+    entries = newest_first(
+        [
+            (make_meta(game_id="a", date=day(1), white="Moi"), summary(80.0, {best: 30})),
+            (
+                make_meta(game_id="b", date=day(2), black="Moi"),
+                summary(80.0, {brilliant: 1, best: 2}, color="black"),
+            ),
+            (make_meta(game_id="c", date=day(3), white="Moi"), summary(80.0, {great: 1})),
+            (
+                make_meta(game_id="d", date=day(4), white="Moi"),
+                summary(80.0, {best: 30, excellent: 1, book: 9, forced: 3}),
+            ),
+            (make_meta(game_id="e", date=day(5), white="Moi"), summary(80.0, {good: 40})),
+            (make_meta(game_id="f", date=day(6), white="Moi"), None),
+        ]
+    )
+    assert ids(sort_games(entries, ME, "good", True)) == ["b", "c", "d", "a", "e", "f"]
+    assert ids(sort_games(entries, ME, "good", False)) == ["e", "a", "d", "c", "b", "f"]
 
 
 def test_sort_by_my_game_rating(make_meta: MetaFactory) -> None:

@@ -195,15 +195,19 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .acc-opp { color: var(--muted); margin-left: 4px; }
 .pending { color: var(--muted); }
 
-/* Compteurs avec l'icône de leur catégorie (fautes, manqués) ; estompés à zéro. */
+/* Compteurs avec l'icône de leur catégorie (bons coups, fautes) ; estompés à zéro. Largeur
+   minimale et chiffres de même largeur : les compteurs restent alignés d'une ligne à l'autre. */
 .chip {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 34px;
   font-weight: 700;
-  margin-right: 10px;
+  font-variant-numeric: tabular-nums;
+  margin-right: 6px;
   font-size: 0.86rem;
 }
+.chip:last-child { margin-right: 0; }
 .chip.zero { opacity: 0.3; }
 .rating { font-weight: 600; color: var(--text-strong); }
 /* Icône SVG d'une catégorie (js/icons.js), alignée sur le texte. */

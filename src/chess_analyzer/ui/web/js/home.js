@@ -34,7 +34,10 @@ export function accountColor(meta, accounts) {
   return null;
 }
 
-const FAULTS = ["inaccuracy", "mistake", "blunder"];
+// Colonnes « Bons coups » (de la meilleure catégorie à la moins bonne) et « Fautes » (de la
+// pire à la moins grave) : même ordre que GOOD_ORDER et FAULT_ORDER de ui/game_list.py (tri).
+const GOOD_MOVES = ["brilliant", "great", "best", "excellent", "good"];
+const FAULTS = ["blunder", "miss", "mistake", "inaccuracy"];
 
 /** Compteurs avec l'icône de leur catégorie (estompés si zéro) ; `counts` : { clé: nombre }. */
 function chips(counts, kinds) {
@@ -64,8 +67,8 @@ function cells(meta, accounts) {
   const o = outcome(meta.result, me);
   const oppElo = meta[`${opp}_elo`] ? ` <span class="muted">(${meta[`${opp}_elo`]})</span>` : "";
   const pending = `<span class="pending">…</span>`;
+  const good = s ? chips(mySide.counts, GOOD_MOVES) : pending;
   const faults = s ? chips(mySide.counts, FAULTS) : pending;
-  const missed = s ? chips(mySide.counts, ["miss"]) : pending;
   return `
     <td>${shortDate(meta.date)}</td>
     <td>${siteLogo(meta.site)}</td>
@@ -74,8 +77,8 @@ function cells(meta, accounts) {
     <td><span class="badge ${o}" title="${OUTCOME_TEXT[o].label}">${OUTCOME_BADGES[o]}</span></td>
     <td><span class="acc ${accuracyClass(mySide?.accuracy)}">${percent(mySide?.accuracy)}</span><span class="acc-opp">/ ${percent(oppSide?.accuracy)}</span></td>
     <td>${ratings(mySide, oppSide)}</td>
+    <td>${good}</td>
     <td>${faults}</td>
-    <td>${missed}</td>
     <td>${timeControl(meta.time_control)}</td>
     <td class="wide" title="${escapeHtml(meta.opening ?? "")}">${escapeHtml([meta.eco, meta.opening].filter(Boolean).join(" · "))}</td>`;
 }
