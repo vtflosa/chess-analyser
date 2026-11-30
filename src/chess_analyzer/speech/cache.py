@@ -26,8 +26,11 @@ from pathlib import Path
 
 from chess_analyzer.models import SpeechAudio, SpeechEngine
 
-MAX_COMMENT_BYTES = 100 * 1024 * 1024
-MAX_PHRASE_BYTES = 50 * 1024 * 1024
+# Au plus ≈ 500 Mo de disque pour les audios (choix de Florian, 30/11/2026), surtout pour les
+# phrases des coups, réutilisées d'une partie à l'autre ; les phrases fixes (`standard/`)
+# font ≈ 1 Mo par voix.
+MAX_PHRASE_BYTES = 300 * 1024 * 1024
+MAX_COMMENT_BYTES = 180 * 1024 * 1024
 STANDARD_DIR = "standard"
 PHRASES_DIR = "phrases"
 COMMENTS_DIR = "comments"

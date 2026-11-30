@@ -1,17 +1,20 @@
-// Graphique de l'avantage (ECharts) : chances de gain des blancs, points des coups clés aux
-// couleurs de Chess.com (le bilan en dessous sert de légende), clic = coup.
+// Graphique de l'avantage (ECharts) : chances de gain des blancs, icônes des coups clés
+// (celles de la liste des coups et de l'échiquier, couleurs de Chess.com ; le bilan en
+// dessous sert de légende), clic = coup.
 
 import * as echarts from "../vendor/echarts/echarts.esm.min.js";
-import { CATEGORY_COLORS, CATEGORY_LABELS } from "./icons.js";
+import { CATEGORY_LABELS, iconDataUrl } from "./icons.js";
 
+// Taille des icônes (px) : les fautes graves un peu plus grandes ; dessinées dans cet ordre
+// (la gaffe par-dessus).
 const MARKERS = [
-  { key: "brilliant", size: 11 },
-  { key: "great", size: 10 },
-  { key: "inaccuracy", size: 9 },
-  { key: "mistake", size: 11 },
-  { key: "miss", size: 11 },
-  { key: "blunder", size: 13 },
-].map((m) => ({ ...m, name: CATEGORY_LABELS[m.key], color: CATEGORY_COLORS[m.key] }));
+  { key: "inaccuracy", size: 15 },
+  { key: "great", size: 16 },
+  { key: "brilliant", size: 17 },
+  { key: "mistake", size: 16 },
+  { key: "miss", size: 16 },
+  { key: "blunder", size: 18 },
+].map((m) => ({ ...m, name: CATEGORY_LABELS[m.key], symbol: `image://${iconDataUrl(m.key)}` }));
 
 export function createChart(element, onSelect) {
   const chart = echarts.init(element, null, { renderer: "canvas" });
@@ -33,13 +36,12 @@ export function createChart(element, onSelect) {
       plyCount = plies.length;
       labels = ["Départ", ...plies.map((p) => `${p.move_number}${p.is_white ? "." : "..."} ${p.san}`)];
       const wins = analysis.positions.map((p, i) => [i, p.win_white]);
-      const markerSeries = MARKERS.map((m) => ({
+      const markerSeries = MARKERS.map((m, i) => ({
         name: m.name,
         type: "scatter",
-        symbol: "circle",
+        symbol: m.symbol,
         symbolSize: m.size,
-        itemStyle: { color: m.color, borderColor: "#161512", borderWidth: 1 },
-        z: 5,
+        z: 5 + i,
         data: analysis.moves
           .filter((mv) => mv.category === m.key)
           .map((mv) => [mv.ply, analysis.positions[mv.ply].win_white]),

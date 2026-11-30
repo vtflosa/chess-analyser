@@ -90,3 +90,14 @@ export function boardGlyph(category) {
   return `<g transform="translate(64 -10) scale(0.44)">
     <circle cx="52" cy="55" r="48" fill="rgba(0,0,0,0.35)"/>${inner(category)}</g>`;
 }
+
+/**
+ * Icône en image SVG autonome (data URI), pour un dessin sur canvas : points du graphique
+ * (ECharts `symbol: "image://…"`). Liseré sombre pour se détacher de la courbe.
+ */
+export function iconDataUrl(category) {
+  if (!(category in CATEGORY_COLORS)) return null;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="-4 -4 108 108">
+    <circle cx="50" cy="50" r="52" fill="#161512"/>${inner(category)}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
