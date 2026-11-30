@@ -34,7 +34,7 @@ jobs:
           ruff format --check .
 
       - name: Stockfish en cache (version épinglée)
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/chess_analyzer/engines
           key: stockfish-${{ hashFiles('src/chess_analyzer/analysis/stockfish_install.py') }}
