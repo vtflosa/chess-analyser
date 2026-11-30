@@ -383,6 +383,38 @@ def test_migration_to_players_groups_same_username(
         assert players == {("Pionnier", "pionnier"), (None, "autre"), ("solo", None)}
 
 
+def test_backup_before_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, games: list[Game]
+) -> None:
+    """Avant de migrer une base existante, une copie est faite (pour revenir à la version
+    précédente du programme) ; seule la dernière est gardée ; rien pour une base neuve."""
+    from chess_analyzer.storage import database
+
+    path = tmp_path / "games.sqlite"
+    with GameDatabase(path):
+        pass
+    assert list(tmp_path.glob("*.bak")) == []  # base neuve : rien à sauvegarder
+    path.unlink()
+    (tmp_path / "games.sqlite.v1.bak").write_text("ancienne copie")
+    monkeypatch.setattr(database, "MIGRATIONS", database.MIGRATIONS[:3])
+    monkeypatch.setattr(database, "SCHEMA_VERSION", 3)
+    with GameDatabase(path) as old:
+        old.add_games(games)
+    monkeypatch.undo()
+
+    with GameDatabase(path) as db:
+        assert db.schema_version == SCHEMA_VERSION
+    assert [p.name for p in tmp_path.glob("*.bak")] == ["games.sqlite.v3.bak"]
+    copy = sqlite3.connect(
+        tmp_path / "games.sqlite.v3.bak"
+    )  # copie en version 3, parties comprises
+    try:
+        assert copy.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert copy.execute("SELECT COUNT(*) FROM games").fetchone()[0] == len(games)
+    finally:
+        copy.close()
+
+
 def test_migration_4_requeues_old_summaries(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, games: list[Game]
 ) -> None:

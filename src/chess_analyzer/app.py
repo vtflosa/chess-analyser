@@ -1,15 +1,16 @@
 """Point d'assemblage de l'application : crée l'API et la fenêtre pywebview.
 
 `python -m chess_analyzer [--db FICHIER] [--debug]` ouvre l'application ;
-`--version` affiche la version sans ouvrir de fenêtre.
+`--version` affiche la version (et le commit installé) sans ouvrir de fenêtre ;
+`--update` / `--rollback` : mise à jour ou retour arrière d'une installation (`update.py`).
 """
 
 import argparse
+import subprocess
+import sys
 import threading
 from pathlib import Path
 from typing import Any
-
-from chess_analyzer import __version__
 
 WEB_DIR = Path(__file__).parent / "ui" / "web"
 TITLE = "Analyseur d'échecs"
@@ -28,11 +29,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="store_true", help="affiche la version et quitte")
     parser.add_argument("--db", type=Path, default=default_db_path(), help="fichier SQLite")
     parser.add_argument("--debug", action="store_true", help="active l'inspecteur web")
+    parser.add_argument(
+        "--update", action="store_true", help="cherche et installe une mise à jour, puis quitte"
+    )
+    parser.add_argument(
+        "--rollback", action="store_true", help="revient à la version précédente, puis quitte"
+    )
     args = parser.parse_args(argv)
 
+    from chess_analyzer import update
+
     if args.version:
-        print(f"{TITLE} v{__version__}")
+        print(f"{TITLE} {update.version_text()}")
         return 0
+    if args.update or args.rollback:
+        return update.main(["--rollback" if args.rollback else "--check"])
 
     import webview
     from gi.repository import GLib
@@ -50,6 +61,21 @@ def main(argv: list[str] | None = None) -> int:
     from chess_analyzer.ui.api import Api
 
     windows: list[Any] = []
+
+    def restart() -> None:
+        """Relance par le lanceur (qui prend la version installée par la mise à jour), puis
+        ferme cette fenêtre."""
+        launcher = update.launcher_path()
+        cmd = [str(launcher)] if launcher.exists() else [sys.executable, "-m", "chess_analyzer"]
+        subprocess.Popen(
+            cmd,
+            start_new_session=True,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if windows:
+            windows[0].destroy()
 
     def publish(key: str, value: Any) -> None:
         """Transmet une valeur au JavaScript via l'état partagé de la fenêtre."""
@@ -78,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
         settings_path=settings_path,
         speaker=speaker,
         live=live,
+        restart=restart,
     )
     windows.append(
         webview.create_window(
@@ -100,6 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         threading.Thread(target=preload_llm, name="import-litellm", daemon=True).start()
         api.prepare_standard_audio()  # phrases standards gardées sur disque
         api.start_coach_check()  # modèle du coach en service (repli ?) dans la barre d'état
+        api.start_update_check()  # mises à jour automatiques (installation seulement)
 
     webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))
     service.shutdown()

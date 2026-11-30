@@ -130,6 +130,11 @@ _META_COLUMNS = (
 )
 
 
+def backup_path(db_path: Path, version: int) -> Path:
+    """Copie de la base faite avant de la migrer depuis la version `version` du schéma."""
+    return db_path.with_name(f"{db_path.name}.v{version}.bak")
+
+
 def default_db_path() -> Path:
     """Emplacement par défaut : `$XDG_DATA_HOME/chess_analyzer/games.sqlite`.
 
@@ -151,8 +156,9 @@ class GameDatabase:
 
         `":memory:"` donne une base en mémoire, pratique pour les tests.
         """
-        if str(path) != ":memory:":
-            Path(path).parent.mkdir(parents=True, exist_ok=True)
+        self._path = None if str(path) == ":memory:" else Path(path)
+        if self._path is not None:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(path)
         try:
             self._conn.execute("PRAGMA foreign_keys = ON")
@@ -191,10 +197,28 @@ class GameDatabase:
                 f"Base en version {version}, ce programme ne connaît que la version "
                 f"{SCHEMA_VERSION} : mettre le programme à jour."
             )
+        if self._path is not None and 0 < version < SCHEMA_VERSION:
+            self._backup_before_migration(version)
         for target, script in enumerate(MIGRATIONS[version:], start=version + 1):
             # executescript valide la transaction en cours ; la migration et le
             # changement de version sont regroupés dans la même transaction.
             self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {target};\nCOMMIT;")
+
+    def _backup_before_migration(self, version: int) -> None:
+        """Copie de la base avant de la migrer : `games.sqlite.v<version>.bak` (API `backup` de
+        sqlite, journal WAL compris). Seule la dernière copie est gardée. Elle permet de revenir
+        à la version précédente du programme (`update --rollback`), qui refuserait une base plus
+        récente que lui."""
+        assert self._path is not None
+        backup = backup_path(self._path, version)
+        for old in self._path.parent.glob(f"{self._path.name}.v*.bak"):
+            if old != backup:
+                old.unlink(missing_ok=True)
+        target = sqlite3.connect(backup)
+        try:
+            self._conn.backup(target)
+        finally:
+            target.close()
 
     # --- Parties ----------------------------------------------------------------------
 

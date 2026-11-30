@@ -1,0 +1,46 @@
+# Tests à chaque envoi sur main : les installations ne se mettent à jour que vers un commit
+# dont ce job (« tests ») a réussi (voir src/chess_analyzer/update.py, CHECK_NAME).
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Dépendances
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Style (ruff)
+        run: |
+          ruff check .
+          ruff format --check .
+
+      - name: Stockfish en cache (version épinglée)
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/chess_analyzer/engines
+          key: stockfish-${{ hashFiles('src/chess_analyzer/analysis/stockfish_install.py') }}
+
+      - name: Stockfish
+        run: python -m chess_analyzer.analysis.stockfish_install
+
+      - name: Tests (sans la voix Piper)
+        run: pytest -m "not piper"

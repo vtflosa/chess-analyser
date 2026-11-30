@@ -314,6 +314,10 @@ def test_private_helpers_are_not_exposed() -> None:
         "background_status",
         "coach_status",
         "start_coach_check",
+        "start_update_check",
+        "update_status",
+        "app_info",
+        "restart_app",
         "comment",
         "get_settings",
         "set_coach_style",
@@ -1163,3 +1167,56 @@ def test_start_coach_check_runs_in_background(
     while not coach_states(publish) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert coach.checks == 1 and coach_states(publish)[-1]["state"] == "ok"
+
+
+# --- Mises à jour automatiques ------------------------------------------------------------
+
+
+def test_updates_are_off_outside_an_installation(api: Api) -> None:
+    """Dépôt de développement : pas de recherche de mise à jour (aucun appel réseau)."""
+    assert api.start_update_check() is False
+    assert api.update_status() is None
+    assert api.app_info()["version"] == "v0.1.0"
+    assert api.app_info()["url"].startswith("https://github.com/")
+
+
+def test_restart_app(db_path: Path) -> None:
+    """Redémarrage : la fonction donnée par app.py, lancée après la réponse ; refusé sans elle."""
+    with pytest.raises(RuntimeError, match="Redémarrage impossible"):
+        Api(db_path).restart_app()
+    done = threading.Event()
+    assert Api(db_path, restart=done.set).restart_app() is True  # répond avant de fermer
+    assert done.wait(2)
+
+
+def test_update_loop_publishes_notes_then_stops_when_ready(
+    api: Api, publish: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Nouveautés de la version lancée, puis les états utiles (« à jour » n'est pas publié),
+    jusqu'à une mise à jour installée."""
+    from chess_analyzer import update
+
+    statuses = iter(
+        [
+            update.Status("up_to_date"),
+            update.Status("waiting", "Tests en cours sur GitHub."),
+            update.Status("ready", "Mise à jour installée (1 modification).", "a" * 40, ["Titre"]),
+        ]
+    )
+    monkeypatch.setattr(update, "running_release", lambda: "a" * 12)
+    monkeypatch.setattr(
+        update,
+        "take_notes",
+        lambda root, running: update.Status("updated", "Mis à jour.", None, ["X"]),
+    )
+    monkeypatch.setattr(update, "check_once", lambda *args: next(statuses))
+    monkeypatch.setattr("chess_analyzer.ui.api.time.sleep", lambda s: None)
+    api._update_loop(tmp_path)
+    states = [value["state"] for key, value in publish.events if key == "update"]
+    assert states == ["updated", "waiting", "ready"]
+    assert api.update_status() == {
+        "state": "ready",
+        "message": "Mise à jour installée (1 modification).",
+        "current": "aaaaaaa",
+        "titles": ["Titre"],
+    }

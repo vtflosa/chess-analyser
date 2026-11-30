@@ -87,6 +87,8 @@ Publish = Callable[[str, Any], None]
 KEPT_ANALYSES = 5
 # Nombre de lectures audio gardées en mémoire (≈ 0,9 Mo chacune).
 KEPT_AUDIO = 40
+# Délai avant de fermer la fenêtre pour redémarrer : la réponse de l'appel part d'abord.
+RESTART_DELAY_S = 0.3
 # Résultats finaux de l'analyse en direct gardés (par FEN et réglages), pour y revenir sans attendre.
 KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
@@ -144,8 +146,11 @@ class Api:
         settings_path: Path | None = None,
         speaker: Speaker | None = None,
         live: LiveAnalyzer | None = None,
+        restart: Callable[[], None] | None = None,
     ) -> None:
         self._db_path = db_path
+        self._restart = restart  # relance de l'application (installation), donné par app.py
+        self._update_status: dict[str, Any] | None = None
         self._analysis = analysis
         self._coach = coach
         self._keys = keys
@@ -853,6 +858,70 @@ class Api:
             )
         )
         return result
+
+    # --- Mises à jour automatiques (installation seulement) ------------------------------
+
+    def start_update_check(self) -> bool:
+        """Mises à jour automatiques : nouveautés de la version lancée (une fois), puis
+        recherche 30 s après le démarrage et toutes les 30 min, jusqu'à une mise à jour
+        installée (active au prochain lancement). État dans `state.update`. `False` hors
+        installation (dépôt de développement) : aucun appel réseau."""
+        from chess_analyzer import update
+
+        root = update.installed_root()
+        if root is None:
+            return False
+        threading.Thread(target=self._update_loop, args=(root,), name="update", daemon=True).start()
+        return True
+
+    def _update_loop(self, root: Path) -> None:
+        from chess_analyzer import update
+
+        running = update.running_release()
+        notes = update.take_notes(root, running)
+        if notes is not None:
+            self._set_update_status(notes.to_dict())
+        time.sleep(update.FIRST_CHECK_DELAY_S)
+        while True:
+            try:
+                status = update.check_once(
+                    root, update.GitHub.default(), update.subprocess_runner, running
+                )
+            except Exception as exc:  # noqa: BLE001 — affiché dans la barre d'état, jamais levé
+                status = update.Status("error", f"Mise à jour impossible : {exc}")
+            if status.state != "up_to_date":
+                self._set_update_status(status.to_dict())
+            if status.state == "ready":
+                return
+            time.sleep(update.CHECK_INTERVAL_S)
+
+    def _set_update_status(self, status: dict[str, Any]) -> None:
+        self._update_status = status
+        self._publish("update", status)
+
+    def update_status(self) -> dict[str, Any] | None:
+        """Dernier état de la mise à jour (barre d'état), `None` si rien à signaler."""
+        return self._update_status
+
+    def app_info(self) -> dict[str, Any]:
+        """Version affichée dans l'aide : « v0.1.0 (commit a1b2c3d du 30/11/2026) »."""
+        from chess_analyzer import PROJECT_URL, update
+
+        return {"version": update.version_text(), "url": PROJECT_URL}
+
+    def restart_app(self) -> bool:
+        """Relance l'application (version installée par la mise à jour) et ferme celle-ci.
+
+        Le redémarrage part d'un autre thread, un peu après : pywebview renvoie la réponse de
+        cet appel au JavaScript ; si la fenêtre était déjà fermée, il l'attendrait pour
+        toujours et l'ancien processus ne se terminerait jamais (vu en vraie fenêtre).
+        """
+        if self._restart is None:
+            raise RuntimeError("Redémarrage impossible ici : relance l'application à la main.")
+        timer = threading.Timer(RESTART_DELAY_S, self._restart)
+        timer.daemon = True
+        timer.start()
+        return True
 
     def coach_status(self) -> dict[str, Any] | None:
         """Dernier état connu du coach (barre d'état), `None` avant le premier test."""

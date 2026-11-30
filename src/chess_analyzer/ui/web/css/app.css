@@ -502,6 +502,10 @@ ol.moves .branch {
   cursor: pointer;
 }
 .coach-status:hover { text-decoration: underline; }
+/* Mise à jour (installation) : prête (clic = redémarrer), nouveautés, ou souci (orange). */
+.update-status.ready { color: var(--accent); }
+.update-status.updated { color: var(--best); }
+.update-status.tests_failed, .update-status.error { color: #f0a040; }
 .coach-status.fallback { color: #f0a040; }
 .coach-status.none { color: #ff8080; }
 .coach .source.fallback, .coach .source.failures.fallback { color: #f0a040; }

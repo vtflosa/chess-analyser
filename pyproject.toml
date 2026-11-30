@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,17 @@ name = "chess-analyzer"
 version = "0.1.0"
 description = "Analyseur de parties d'échecs Lichess et Chess.com avec Stockfish et commentaires vocaux. Vibecodé avec Amour et Claude par Flo"
 readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+authors = [{name = "Flo"}]
 requires-python = ">=3.11"
+classifiers = [
+    "Environment :: X11 Applications :: GTK",
+    "Natural Language :: French",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Topic :: Games/Entertainment :: Board Games",
+]
 # Les dépendances seront ajoutées au fur et à mesure des modules.
 dependencies = [
     "berserk",
@@ -26,6 +36,10 @@ dev = ["pytest", "ruff", "responses", "respx"]
 # Ancienne option (edge-tts fait maintenant partie des dépendances) : gardée pour les
 # commandes `pip install -e ".[tts-online]"` déjà écrites.
 tts-online = ["edge-tts"]
+
+[project.urls]
+Source = "https://github.com/vtflosa/chess-analyser"
+Issues = "https://github.com/vtflosa/chess-analyser/issues"
 
 [project.scripts]
 chess-analyzer = "chess_analyzer.app:main"

@@ -225,9 +225,7 @@ def test_user_agent_is_identifiable(api: responses.RequestsMock) -> None:
 def test_custom_user_agent_with_token(api: responses.RequestsMock) -> None:
     """Le User-Agent personnalisé est aussi envoyé quand un jeton est fourni."""
     add_export(api, "")
-    list(
-        LichessSource(token="jeton-de-test", user_agent="mon-outil/1.0").fetch_games("joueur_h")
-    )
+    list(LichessSource(token="jeton-de-test", user_agent="mon-outil/1.0").fetch_games("joueur_h"))
     assert api.calls[0].request.headers["User-Agent"] == "mon-outil/1.0"
 
 

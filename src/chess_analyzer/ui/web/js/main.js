@@ -473,6 +473,52 @@ function renderCoachStatus(s) {
 }
 
 $("coach-status").addEventListener("click", () => document.querySelector(".settings-open").click());
+
+// --- Mise à jour (installation seulement, à droite de la barre d'état) -------------------
+
+const modifications = (n) => `${n} modification${n > 1 ? "s" : ""}`;
+
+/** Mise à jour installée (clic : redémarrer), nouveautés après une mise à jour, ou souci.
+ * Rien pour « à jour », « tests en cours » et « hors ligne » (nouvel essai plus tard). */
+function renderUpdateStatus(s) {
+  const el = $("update-status");
+  el.hidden = !s || !["ready", "updated", "tests_failed", "error"].includes(s.state);
+  if (el.hidden) return;
+  el.className = `coach-status update-status ${s.state}`;
+  const titles = s.titles ?? [];
+  const list = titles.map((t) => `• ${t}`).join("\n");
+  if (s.state === "ready") {
+    const what = titles.length ? ` (${modifications(titles.length)})` : "";
+    el.textContent = `⬆ Mise à jour installée${what} · Redémarrer`;
+    el.title = [s.message, list, "Clic : redémarrer maintenant (sinon, au prochain lancement)."]
+      .filter(Boolean)
+      .join("\n\n");
+  } else if (s.state === "updated") {
+    const more = titles.length > 1 ? ` (+${titles.length - 1})` : "";
+    el.textContent = titles.length ? `✓ Mis à jour : ${titles[0]}${more}` : "✓ Mis à jour";
+    el.title = [`Nouveautés de cette version${s.current ? ` (${s.current})` : ""} :`, list, "Clic : masquer."]
+      .filter(Boolean)
+      .join("\n");
+  } else {
+    el.textContent = s.state === "tests_failed" ? "⚠ Mise à jour en attente" : "⚠ Mise à jour impossible";
+    el.title = `${s.message}\nClic : masquer.`;
+  }
+}
+
+$("update-status").addEventListener("click", async () => {
+  const el = $("update-status");
+  if (!el.classList.contains("ready")) {
+    el.hidden = true;
+    return;
+  }
+  try {
+    status("Redémarrage sur la nouvelle version…");
+    await api.restartApp();
+  } catch (error) {
+    status(errorText(error), true);
+  }
+});
+api.onState("update", renderUpdateStatus);
 api.onState("coach", renderCoachStatus);
 api.onState("analysis", (value) => game.onProgress(value));
 api.onState("comments", (value) => game.onComments(value));
@@ -496,6 +542,15 @@ async function start() {
   $("mock-banner").hidden = real;
   // Après la connexion à Python : le test du coach du démarrage est peut-être déjà fini.
   api.coachStatus().then(renderCoachStatus).catch(() => {});
+  api.updateStatus().then(renderUpdateStatus).catch(() => {});
+  api
+    .appInfo()
+    .then((info) => {
+      $("help-version").textContent = `Analyseur d'échecs ${info.version}`;
+      $("help-project").href = info.url;
+      $("help-project").hidden = false;
+    })
+    .catch(() => {});
   try {
     await loadAccounts();
     api.getSettings().then((s) => configureSound(s.sound)).catch(() => {}); // son des pièces

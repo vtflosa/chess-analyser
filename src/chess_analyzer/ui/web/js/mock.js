@@ -164,6 +164,15 @@ export const mockApi = {
     mockSettings.coach_style = style;
     return mockSettings;
   },
+  async update_status() {
+    return null; // pas de mise à jour hors installation
+  },
+  async app_info() {
+    return { version: "v0.1.0 (données factices)", url: "https://github.com/vtflosa/chess-analyser" };
+  },
+  async restart_app() {
+    throw new Error("Redémarrage impossible ici : relance l'application à la main.");
+  },
   async coach_status() {
     return {
       state: "ok",

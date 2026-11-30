@@ -1,41 +1,131 @@
-# Analyseur de parties d'échecs
+# Analyseur d'échecs
 
-Application de bureau (Python + interface web pywebview, échiquier chessground de Lichess)
-qui télécharge vos parties Lichess et Chess.com, les analyse avec Stockfish et explique
-les coups à voix haute grâce à un LLM.
+[![tests](https://github.com/vtflosa/chess-analyser/actions/workflows/tests.yml/badge.svg)](https://github.com/vtflosa/chess-analyser/actions/workflows/tests.yml)
+
+Application de bureau pour Linux qui télécharge tes parties **Lichess** et **Chess.com**, les
+analyse avec **Stockfish** et en fait une revue façon Chess.com : catégorie de chaque coup,
+flèches, précision, classement de la partie. Un **coach** (IA) explique les coups à voix haute.
 
 *Vibecodé avec Amour et Claude par Flo.*
 
+![Revue d'une partie](docs/captures/partie.png)
+
+![Liste des parties](docs/captures/accueil.png)
+
+## Ce qu'il fait
+
+- **Tes parties, chez toi** : téléchargées depuis Lichess et Chess.com (un ou plusieurs comptes),
+  gardées sur ton ordinateur et mises à jour à chaque lancement.
+- **Analyse Stockfish 19** de chaque partie en arrière-plan, puis analyse en direct de la position
+  affichée (flèches des meilleurs coups qui évoluent avec la profondeur, barre d'évaluation).
+- **Revue façon Chess.com** : Brillant, Excellent, Meilleur, Très bien, Bon, Théorique,
+  Imprécision, Erreur, Manqué, Gaffe, avec leurs icônes, sur l'échiquier et dans la liste des
+  coups ; précision, classement de la partie et phases de jeu ; graphique de l'avantage.
+- **Coach** : « 💬 Commentaire » explique le coup affiché (pourquoi c'est une faute, ce qu'il
+  fallait jouer) et le lit à voix haute ; tes fautes sont préparées à l'avance.
+- **Échiquier d'analyse** : joue tes propres coups depuis n'importe quelle position, ils forment
+  une branche analysée en direct ; les règles (roque, prise en passant, promotion…) sont
+  vérifiées par python-chess.
+- **Tri de la liste** par précision, classement, bons coups, fautes, ouverture…
+
 ## Installation (Linux Mint / Ubuntu)
 
-pywebview utilise WebKitGTK et PyGObject fournis par le système : le venv voit donc
-les paquets système (`--system-site-packages`).
+Dans un terminal :
 
 ```bash
-sudo apt install python3-venv python3-gi gir1.2-webkit2-4.1   # déjà présents sur Mint 22
-python3 -m venv --system-site-packages .venv
-source .venv/bin/activate
-pip install --upgrade pip
-pip install -e ".[dev]"
-python -m chess_analyzer.analysis.stockfish_install   # Stockfish 19 officiel, vérifié
+curl -fsSL https://raw.githubusercontent.com/vtflosa/chess-analyser/main/install.sh -o /tmp/install-chess-analyzer.sh && bash /tmp/install-chess-analyzer.sh
 ```
 
-## Utilisation
+Le script :
+
+1. vérifie Python (3.11 ou plus) et installe les paquets système qui manquent (fenêtre WebKitGTK,
+   son GStreamer) : c'est la seule étape qui demande ton mot de passe ;
+2. crée un environnement Python dans ton dossier personnel et y installe les dépendances ;
+3. télécharge la dernière version **dont les tests ont réussi** sur GitHub, puis Stockfish 19
+   (version officielle, empreinte vérifiée) ;
+4. ajoute l'**Analyseur d'échecs** au menu (Jeux), un raccourci sur le Bureau et la commande
+   `chess-analyzer`.
+
+Testé sur Linux Mint 22 (Ubuntu 24.04). Place nécessaire : environ 700 Mo (dépendances Python
+≈ 510 Mo, Stockfish ≈ 100 Mo), plus 60 Mo par voix locale si tu en choisis une. Relancer la même
+commande répare l'installation sans toucher à tes parties ni à tes réglages.
+
+## Premiers pas
+
+1. **Ajoute ton compte** : ton pseudo Lichess et/ou Chess.com. Les parties sont téléchargées,
+   puis analysées en arrière-plan (« Analyse : n/N » en haut).
+2. **Ouvre une partie** : ← → pour avancer, clic sur un coup ou sur le graphique.
+3. **Coach (facultatif)**, dans ⚙ Paramètres :
+   - **Claude Code**, si tu as un abonnement Claude : rien à saisir, il suffit que la commande
+     `claude` soit installée et connectée ;
+   - ou une **clé API** : Gemini (Google, offre gratuite), Groq, Anthropic. Les clés sont rangées
+     dans le trousseau du système, jamais dans un fichier.
+4. **Voix** : edge-tts (en ligne, voix Microsoft) par défaut, ou Piper (locale, téléchargée à la
+   première lecture).
+
+L'aide complète est dans l'application : bouton **« ? Aide »** ou **F1**.
+
+## Mises à jour automatiques
+
+Le programme se met à jour tout seul depuis la branche `main` de ce dépôt :
+
+- au démarrage, puis toutes les 30 minutes, il regarde s'il y a un nouveau commit **dont les tests
+  ont réussi sur GitHub** (un commit en échec n'est jamais installé) ;
+- la nouvelle version est préparée en arrière-plan, dans un dossier à part : dépendances
+  installées si elles ont changé, Stockfish vérifié, test de démarrage ;
+- elle devient active **au lancement suivant**, ou tout de suite par le bouton
+  « ⬆ Mise à jour installée · Redémarrer » de la barre d'état ; les nouveautés s'affichent
+  ensuite une fois ;
+- la session en cours n'est jamais modifiée pendant que tu l'utilises.
+
+En ligne de commande :
 
 ```bash
-python -m chess_analyzer            # ou : chess-analyzer   (--debug : inspecteur web)
-pytest                              # lancer les tests
+chess-analyzer --version     # version et commit installés
+chess-analyzer --update      # chercher et installer une mise à jour maintenant
+chess-analyzer --rollback    # revenir à la version précédente (application fermée)
 ```
 
-Outils en ligne de commande : `python -m chess_analyzer.storage.sync --lichess <pseudo>
---chesscom <pseudo>`, `python -m chess_analyzer.analysis.game_analyzer --last <pseudo>`.
+Après un retour arrière, la version écartée n'est pas réinstallée : seule une version plus récente
+le sera. La base des parties est sauvegardée avant chaque changement de format et restaurée par
+`--rollback` si besoin. Journal : `~/.local/share/chess_analyzer/app/update.log`.
+
+## Désinstallation
+
+```bash
+~/.local/share/chess_analyzer/app/uninstall.sh
+```
+
+Le script demande s'il faut aussi effacer tes parties, Stockfish, les voix, les réglages et les
+clés API ; sinon, ils sont gardés.
+
+## Données et vie privée
+
+Tout est rangé sur ton ordinateur. Ce qui en sort :
+
+| Vers | Quoi | Quand |
+|---|---|---|
+| Lichess, Chess.com | ton pseudo (pour télécharger tes parties) | mise à jour de la liste |
+| le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire |
+| Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts (Piper reste local) |
+| GitHub | rien de personnel (vérification des mises à jour, téléchargements) | démarrage, toutes les 30 min |
+
+Les clés API restent dans le trousseau du système (GNOME Keyring) et ne sont jamais affichées
+ni écrites dans un fichier.
+
+| Emplacement | Contenu |
+|---|---|
+| `~/.local/share/chess_analyzer/games.sqlite` | tes parties et le résumé de leur analyse |
+| `~/.local/share/chess_analyzer/engines/`, `voices/`, `speech/` | Stockfish, voix Piper, audios des commentaires |
+| `~/.local/share/chess_analyzer/app/` | le programme (versions, environnement Python, journal) |
+| `~/.config/chess_analyzer/config.toml` | tes réglages |
 
 ## Revue de partie (comme Chess.com)
 
 - **Catégories de Chess.com**, avec leurs icônes et couleurs : Brillant !!, Excellent !,
   Meilleur ★, Très bien 👍, Bon ✓, Théorique 📖, Imprécision ?!, Erreur ?, Manqué ✗, Gaffe ??
   (et Forcé □). Seuils de Chess.com : 5 / 10 / 20 points de chances de gain perdus, chances
-  calculées **selon l'Elo du joueur** (courbe calée sur vos propres parties :
+  calculées **selon l'Elo du joueur** (courbe calée sur des parties réelles :
   `python tools/calibrate_win_curve.py`). « Manqué » : une faute qui laisse passer une prise
   ou la punition d'une faute adverse.
 - **Échiquier** : cases du coup à la couleur de sa catégorie, icône sur la case d'arrivée,
@@ -44,16 +134,13 @@ Outils en ligne de commande : `python -m chess_analyzer.storage.sync --lichess <
 - **Liste des coups** : icônes des coups clés, coup en cours remonté en haut ; **💡 Expliquer**
   et **★ Meilleur** jouent la meilleure suite en branche, comme les coups joués à la main.
 - **Bilan** : précision, nombre de coups par catégorie, **classement de la partie** (niveau
-  estimé auquel chacun a joué) et icône par phase de jeu (ouverture, milieu, finale). La liste
-  des parties montre aussi le classement, les fautes et les manqués, triables.
+  estimé auquel chacun a joué) et icône par phase de jeu (ouverture, milieu, finale).
 
-La précision reste celle de Lichess. Le classement de la partie est approché (formule de
-Chess.com non publiée) : `python tools/calibrate_game_rating.py TEMP/classements-chesscom.csv`
-l'ajuste sur des classements relevés sur Chess.com.
+La précision est celle de Lichess. Le classement de la partie est une approximation (la formule
+de Chess.com n'est pas publiée) : `python tools/calibrate_game_rating.py <relevés.csv>` l'ajuste
+sur des classements relevés sur Chess.com.
 
 ## Raccourcis et annotations
-
-L'aide complète est dans l'application : bouton **« ? Aide »** en haut à droite, ou **F1** / **?**.
 
 | Touche / geste | Action |
 |---|---|
@@ -71,3 +158,58 @@ L'aide complète est dans l'application : bouton **« ? Aide »** en haut à dro
 Les dessins sont gardés pour chaque position jusqu'à la fermeture de la partie. Le bleu se fait
 avec Ctrl + Maj (Chess.com utilise Alt, mais sous Linux Mint Alt + clic déplace ou redimensionne
 la fenêtre).
+
+## Dépannage
+
+- **La fenêtre ne s'ouvre pas** : relance la commande d'installation, elle remet les paquets
+  système et les dépendances. `chess-analyzer` lancé dans un terminal affiche l'erreur.
+- **Pas de son** : il faut les greffons GStreamer (`sudo apt install gstreamer1.0-plugins-good`).
+- **Le coach ne répond pas** : ⚙ Paramètres teste chaque modèle et dit pourquoi il échoue (clé
+  refusée, quota dépassé…) ; la barre d'état indique le modèle en service.
+- **Mise à jour** : `chess-analyzer --version` et le journal `update.log` (voir plus haut). Une
+  mise à jour attend tant que les tests du dernier commit n'ont pas réussi sur GitHub.
+
+## Développement
+
+Le programme est en Python (cœur testable sans interface) avec une interface web dans une fenêtre
+pywebview. L'architecture et les choix techniques sont décrits dans [CLAUDE.md](CLAUDE.md).
+
+```bash
+sudo apt install python3-venv python3-gi gir1.2-webkit2-4.1   # déjà présents sur Mint 22
+python3 -m venv --system-site-packages .venv                   # PyGObject vient du système
+source .venv/bin/activate
+pip install --upgrade pip
+pip install -e ".[dev]"
+python -m chess_analyzer.analysis.stockfish_install            # Stockfish 19 officiel, vérifié
+python -m chess_analyzer                                       # --debug : inspecteur web
+pytest                                                         # tests (≈ 30 s)
+ruff check . && ruff format --check .
+```
+
+Interface dans un navigateur, sans Python ni Stockfish (données factices) :
+`python -m http.server 8765 -d src/chess_analyzer/ui/web`. Les données de test sont anonymisées.
+Une copie de développement ne se met jamais à jour toute seule.
+
+## Licences et crédits
+
+Ce programme est un logiciel libre sous **licence GPL-3.0 ou ultérieure** ([LICENSE](LICENSE)).
+
+Livré avec le programme :
+
+- [chessground](https://github.com/lichess-org/chessground) 10.5 (l'échiquier de Lichess), GPL-3.0 ;
+- [ECharts](https://echarts.apache.org) 6.1, Apache-2.0 (licence et NOTICE dans
+  `src/chess_analyzer/ui/web/vendor/`) ;
+- les ouvertures de [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings), CC0 ;
+- le son des pièces, enregistré par Flo.
+
+Téléchargés à part, à l'installation ou à la première utilisation :
+
+- [Stockfish](https://stockfishchess.org) 19, GPL-3.0 ;
+- les voix [Piper](https://huggingface.co/rhasspy/piper-voices) (licence indiquée dans la fiche
+  de chaque voix) ;
+- les bibliothèques Python : python-chess (GPL-3.0), berserk (GPL-3.0), piper-tts (GPL-3.0),
+  edge-tts (LGPL-3.0), httpx (BSD-3-Clause), pywebview (BSD-3-Clause), litellm (MIT),
+  keyring (MIT), tomli-w (MIT).
+
+Projet personnel, **non affilié à Lichess ni à Chess.com**. Les noms et logos Lichess et
+Chess.com appartiennent à leurs propriétaires ; ils indiquent seulement d'où vient chaque partie.

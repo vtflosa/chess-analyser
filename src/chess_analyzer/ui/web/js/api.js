@@ -73,6 +73,9 @@ export const prepareComments = (site, gameId, color) => backend.prepare_comments
 export const stopComments = () => backend.stop_comments();
 export const testCoach = (force) => backend.test_coach(force);
 export const coachStatus = () => backend.coach_status();
+export const updateStatus = () => backend.update_status();
+export const appInfo = () => backend.app_info();
+export const restartApp = () => backend.restart_app();
 export const setCoachModels = (models) => backend.set_coach_models(models);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
 export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, ply, viewer);

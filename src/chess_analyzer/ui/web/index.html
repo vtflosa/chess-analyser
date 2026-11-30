@@ -307,11 +307,24 @@
       <h3>Ouvrir cette aide</h3>
       <p class="small"><kbd>F1</kbd> ou <kbd>?</kbd>, ou le bouton « ? Aide » en haut à droite. <kbd>Échap</kbd> la ferme.</p>
     </section>
+
+    <section>
+      <h3>Version et mises à jour</h3>
+      <p class="small">
+        <span id="help-version">Analyseur d'échecs</span>. Une fois installé, le programme se met à jour
+        tout seul depuis GitHub : une nouvelle version est préparée en arrière-plan (seulement si ses
+        tests ont réussi) et devient active au lancement suivant, ou tout de suite par le bouton
+        « ⬆ … Redémarrer » de la barre d'état. Retour à la version précédente :
+        <kbd>chess-analyzer --rollback</kbd> dans un terminal, application fermée.
+        <a id="help-project" href="#" target="_blank" rel="noopener" hidden>Le projet sur GitHub</a>
+      </p>
+    </section>
   </dialog>
 
   <footer id="status" class="status" role="status">
     <div id="status-progress" class="status-progress" hidden></div>
     <span id="status-text"></span>
+    <button id="update-status" class="coach-status update-status" type="button" hidden></button>
     <button id="coach-status" class="coach-status" type="button" hidden></button>
   </footer>
   <script type="module" src="js/main.js"></script>
