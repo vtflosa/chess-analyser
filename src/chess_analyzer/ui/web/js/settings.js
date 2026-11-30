@@ -44,19 +44,20 @@ export function createSettings({ status, onChange }) {
   async function runTest(force = false) {
     testing = true;
     if (shownSettings) render(shownSettings);
+    let alerts = [];
     try {
       const result = await api.testCoach(force);
       checks = result?.results ?? null;
+      alerts = result?.alerts ?? [];
     } catch (error) {
       status(`Test des clés impossible : ${error?.message ?? error}`, true);
     } finally {
       testing = false;
       if (shownSettings) render(shownSettings);
     }
-    const failing = (checks ?? []).filter((c) => !c.ok && c.kind !== "no_key");
-    if (failing.length) {
-      status(`Clés à vérifier : ${failing.map((c) => `${c.model} : ${c.reason}`).join(" · ")}`, true);
-    }
+    // Alerte en rouge seulement pour le moteur principal ou le 1er repli (choix de Florian,
+    // règle dans Python : `serialize.chain_alerts`) ; les autres pannes restent visibles ici.
+    if (alerts.length) status(`Coach à vérifier : ${alerts.join(" · ")}`, true);
   }
 
   const option = (value, label, selected, disabled = false) =>

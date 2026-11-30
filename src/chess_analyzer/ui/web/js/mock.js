@@ -183,6 +183,7 @@ export const mockApi = {
           ? { ...m, ok: false, kind: "no_key", reason: "sans clé : sauté", detail: "", duration_s: 0 }
           : { ...m, ok: true, kind: null, reason: "fonctionne", detail: "", duration_s: 0.6 },
       ),
+      alerts: [],
     };
   },
   async set_coach_models(models) {

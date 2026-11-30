@@ -73,6 +73,7 @@ from chess_analyzer.ui.game_view import (
 )
 from chess_analyzer.ui.serialize import (
     account_to_dict,
+    chain_alerts,
     check_to_dict,
     coach_status_to_dict,
     meta_to_dict,
@@ -815,7 +816,8 @@ class Api:
         return self.get_settings()
 
     def test_coach(self, force: bool = False) -> dict[str, Any] | None:
-        """Teste chaque modèle de la chaîne avec sa clé : `{checked_at, results}`.
+        """Teste chaque modèle de la chaîne avec sa clé : `{checked_at, results, alerts}`
+        (`alerts` : moteur principal ou 1er repli en panne, voir `chain_alerts`).
 
         Un petit appel par modèle, en parallèle (≈ 10 s au plus). Résultat gardé
         `COACH_CHECK_TTL_S` secondes, sauf `force` ; vidé quand une clé ou l'ordre change.
@@ -831,6 +833,7 @@ class Api:
             result = {
                 "checked_at": datetime.now(UTC).isoformat(),
                 "results": [check_to_dict(c) for c in checks],
+                "alerts": chain_alerts(checks),
             }
             self._check = (time.monotonic(), result)
         # Modèle en service d'après le test : le privilégié est le premier qui a sa clé

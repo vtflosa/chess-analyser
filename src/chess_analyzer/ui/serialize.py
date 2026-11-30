@@ -3,6 +3,7 @@
 Conventions : clés en snake_case, dates en texte ISO 8601 (UTC), enums par leur valeur.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -96,11 +97,7 @@ def coach_status_to_dict(
     def model(item: tuple[str, str] | None) -> dict[str, str] | None:
         if item is None:
             return None
-        try:
-            label = provider(item[0]).label
-        except ValueError:
-            label = item[0]
-        return {"provider": item[0], "label": label, "model": item[1]}
+        return {"provider": item[0], "label": _provider_label(item[0]), "model": item[1]}
 
     if active is None:
         state = "none"
@@ -116,6 +113,40 @@ def coach_status_to_dict(
         "source": source,
         "at": datetime.now(UTC).isoformat(),
     }
+
+
+# Alerte de la barre d'état après le test des clés (choix de Florian, 30/11/2026) : seulement
+# si le moteur principal ou le 1er moteur de repli ne répond pas. Les modèles plus loin dans
+# la chaîne peuvent être en panne sans alerte (ex. quota dépassé pour gemini-flash alors que
+# gemini-flash-lite répond).
+ALERT_ENGINES = 2
+ENGINE_ROLES = ("principal", "1er repli")
+
+
+def _provider_label(provider_id: str) -> str:
+    try:
+        return provider(provider_id).label
+    except ValueError:
+        return provider_id
+
+
+def chain_alerts(checks: Sequence[ModelCheck]) -> list[str]:
+    """Pannes à signaler en rouge, d'après le test des clés (`checks` dans l'ordre d'essai).
+
+    Un moteur = un fournisseur, qui fonctionne si l'un de ses modèles répond (comme dans
+    ⚙ Paramètres) ; un maillon sans clé ou non installé est un choix, pas une panne : il ne
+    compte pas. Seuls les `ALERT_ENGINES` premiers moteurs sont signalés, avec la raison de
+    leur premier modèle : « Claude Code (abonnement), principal : connexion à refaire ».
+    """
+    engines: dict[str, list[ModelCheck]] = {}
+    for check in checks:
+        if check.kind != "no_key":
+            engines.setdefault(check.provider, []).append(check)
+    alerts = []
+    for role, (provider_id, tried) in zip(ENGINE_ROLES, engines.items(), strict=False):
+        if not any(c.ok for c in tried):
+            alerts.append(f"{_provider_label(provider_id)}, {role} : {tried[0].reason}")
+    return alerts
 
 
 def check_to_dict(check: ModelCheck) -> dict[str, Any]:

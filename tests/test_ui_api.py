@@ -1097,6 +1097,45 @@ def test_coach_status_after_check(
     json.dumps(coach_states(publish))
 
 
+def test_chain_alerts_only_for_main_and_first_fallback() -> None:
+    """Alerte rouge si le moteur principal ou le 1er repli ne répond pas ; un moteur
+    fonctionne si l'un de ses modèles répond ; un maillon sans clé ne compte pas ; les
+    moteurs plus loin dans la chaîne ne sont pas signalés."""
+    from chess_analyzer.models import ModelCheck
+    from chess_analyzer.ui.serialize import chain_alerts
+
+    def ok(provider_id: str, model: str) -> ModelCheck:
+        return ModelCheck(provider_id, model, True, None, "fonctionne", "", 0.5)
+
+    skipped = ModelCheck("anthropic", "anthropic/x", False, "no_key", "sans clé : sauté")
+    quota = ModelCheck("gemini", "gemini/flash", False, "rate_limit", "quota dépassé")
+    refused = ModelCheck("groq", "groq/b", False, "auth", "clé refusée")
+    login = ModelCheck("claude-code", "sonnet", False, "auth", "connexion à refaire")
+    # Cas de Florian : gemini-flash en quota, mais gemini-flash-lite répond.
+    chain = [ok("claude-code", "sonnet"), skipped, ok("gemini", "gemini/lite"), quota, refused]
+    assert chain_alerts(chain) == []
+    # Tout le fournisseur Gemini en panne : c'est le 1er repli (Anthropic, sans clé, sauté).
+    assert chain_alerts([ok("claude-code", "sonnet"), skipped, quota, refused]) == [
+        "Gemini (Google), 1er repli : quota dépassé"
+    ]
+    assert chain_alerts([login, skipped, ok("gemini", "gemini/lite"), refused]) == [
+        "Claude Code (abonnement), principal : connexion à refaire"
+    ]
+    assert chain_alerts([login, quota, ok("groq", "groq/b")]) == [
+        "Claude Code (abonnement), principal : connexion à refaire",
+        "Gemini (Google), 1er repli : quota dépassé",
+    ]
+    assert chain_alerts([skipped]) == []
+
+
+def test_test_coach_returns_alerts(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Le résultat du test des clés porte les alertes de la barre d'état."""
+    api, _, _ = coach_api
+    result = api.test_coach()
+    assert result is not None
+    assert result["alerts"] == ["Groq, 1er repli : clé refusée"]
+
+
 def test_coach_status_after_comment(
     coach_api: tuple[Api, FakeCoach, MemoryKeyStore], publish: Recorder
 ) -> None:

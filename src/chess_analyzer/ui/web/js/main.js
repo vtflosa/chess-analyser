@@ -53,6 +53,30 @@ const isGameShown = () => !$("game").hidden && !$("settings-dialog").open && !$(
 
 createSettings({ status, onChange: (kind) => game.settingsChanged(kind) });
 
+/**
+ * Clic sur le fond assombri autour d'une fenêtre (Paramètres, Aide) = ✕ : elle se ferme.
+ * Le fond appartient au `<dialog>` : le clic est hors de son cadre. Il doit commencer et
+ * finir dehors, sinon un curseur glissé puis relâché au-dehors fermerait la fenêtre.
+ */
+function closeOnBackdrop(dialog) {
+  const outside = (event) => {
+    if (event.target !== dialog) return false;
+    const r = dialog.getBoundingClientRect();
+    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
+  };
+  let pressedOutside = false;
+  dialog.addEventListener("pointerdown", (event) => {
+    pressedOutside = outside(event);
+  });
+  dialog.addEventListener("click", (event) => {
+    if (pressedOutside && outside(event)) dialog.close();
+    pressedOutside = false;
+  });
+}
+
+closeOnBackdrop($("settings-dialog"));
+closeOnBackdrop($("help-dialog"));
+
 // --- Aide et raccourcis (bouton « ? Aide », F1 ou ?) ------------------------------------
 
 // Icônes des catégories dans l'aide (dessinées en SVG par icons.js, sans appel à Python).
