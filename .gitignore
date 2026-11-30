@@ -33,3 +33,6 @@ API.txt
 
 # raccourci de bureau (chemins propres à la machine)
 *.desktop
+
+# notes personnelles de Florian
+/TODO
