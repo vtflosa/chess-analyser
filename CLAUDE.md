@@ -306,6 +306,7 @@ Choix de Florian (30/11/2026, en partant de son projet EiTodo : `install_EiTodo.
 ## Travail sur deux ordinateurs (MEGA)
 
 - Florian développe sur **deux ordinateurs** qui partagent ce dossier par MEGA, chacun avec son propre `.idea` et son propre `.venv`.
+- **MEGA ne synchronise pas ce qui commence par un point** (`~/MEGA/.megaignore` : `-:.*`) : `.git`, `.github/`, `.gitignore`, `.venv`, `.idea` sont propres à chaque ordinateur. Chaque ordinateur a donc **son propre dépôt git** ; les fichiers « point » suivis par git (`.gitignore`, `.github/`) ne passent d'un ordinateur à l'autre que par `git pull`, et la configuration du dépôt (`.git/config`, email no-reply des commits) est à régler sur chacun.
 - **Hors du dossier, donc propres à chaque machine** : la base des parties (`~/.local/share/chess_analyzer/`), la config (`~/.config/chess_analyzer/config.toml`), les clés du trousseau, la mémoire et les conversations de Claude (`~/.claude`).
 - Il peut demander **à tout moment d'arrêter pour reprendre sur l'autre ordinateur**. Dans ce cas :
   - écrire l'état du travail dans un fichier de `TEMP/` : choix tranchés (question et réponse), ce qui est fait, ce qui reste, comment vérifier, et le message à coller pour relancer ;
@@ -327,6 +328,7 @@ Choix de Florian (30/11/2026, en partant de son projet EiTodo : `install_EiTodo.
 
 ## État actuel
 
+- **Autre ordinateur, une fois, AVANT d'ouvrir PyCharm** (30/11/2026) : son `.git` contient encore l'ancien historique (vrais pseudos) ; le remplacer par celui du dépôt public : `LIRE-AVANT-D-OUVRIR-PYCHARM.md`, script `TEMP/remplacer-git-autre-ordinateur.sh` (testé sur une copie). Retirer cette ligne une fois fait.
 - **Étapes 1 à 5 terminées**, plus l'échiquier d'analyse (libre ou depuis une partie) (5a coach LLM, 5b lecture à voix haute ; ≈ 530 tests, `pytest -m "not engine and not piper"` sans Stockfish ni voix). Testé en réel avec le compte de Florian sur Lichess et Chess.com.
 - `sources/` : Lichess (berserk, filtre `perfType`, `since - 1 ms`) et Chess.com (httpx) avec CLI ; `InMemorySource` pour les tests.
 - `storage/` : `GameDatabase` (schéma v3 : `games`, `sync_state`, `reports`, `players` ; `get_report_summaries`, `unanalysed_games`, `save_player`) avec CLI `stats|list|export` ; `Synchronizer` avec CLI.
