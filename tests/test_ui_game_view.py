@@ -8,7 +8,13 @@ import pytest
 from conftest import GameFactory
 
 from chess_analyzer.models import EngineLine, PositionAnalysis, Score
-from chess_analyzer.ui.game_view import explore_move, game_view, legal_dests, position_view
+from chess_analyzer.ui.game_view import (
+    end_reason,
+    explore_move,
+    game_view,
+    legal_dests,
+    position_view,
+)
 
 SCHOLAR = '[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
 CHESSCOM = Path(__file__).parent / "fixtures" / "chesscom" / "games_2026_11.json"
@@ -203,4 +209,16 @@ def test_position_view() -> None:
     mate = "rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3"
     view = position_view(PositionAnalysis(mate, 0, "test", ()))
     assert (view["eval"], view["arrows"], view["win_white"]) == ("0-1", [], 0.0)
-    assert view["lines"] == []
+    assert view["lines"] == [] and view["end"] == "échec et mat"
+    stalemate = position_view(PositionAnalysis("7k/5Q2/8/8/8/8/8/K7 b - - 0 1", 0, "test", ()))
+    assert (stalemate["eval"], stalemate["end"]) == ("½-½", "pat (nulle)")
+
+
+def test_end_reason() -> None:
+    """Fin de partie dite en français ; `None` tant que la partie continue."""
+    assert end_reason(chess.Board()) is None
+    assert end_reason(chess.Board("8/8/8/3k4/8/3K4/8/8 w - - 0 1")).startswith("matériel")
+    assert end_reason(chess.Board("8/8/8/3k4/8/3KB3/8/8 w - - 0 1")).startswith("matériel")
+    assert end_reason(chess.Board("8/8/8/3k4/8/3KR3/8/8 w - - 150 90")) == (
+        "règle des 75 coups (nulle)"
+    )

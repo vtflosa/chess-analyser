@@ -92,6 +92,8 @@ function exploredBlock(entry, free) {
   ];
   if (!a) parts.push(`<div class="line">Analyse de la position…</div>`);
   else {
+    // Fin de partie dans la variante (mat, pat, matériel insuffisant…), dite par Python.
+    if (a.end) parts.push(`<div class="line"><b>Partie terminée : ${escapeHtml(a.end)}.</b></div>`);
     parts.push(`<div class="line">Chances de gain des blancs : ${Math.round(a.win_white)} %</div>`);
     if (a.best_line) parts.push(`<div class="line">Meilleure suite : ${escapeHtml(a.best_line)}</div>`);
   }

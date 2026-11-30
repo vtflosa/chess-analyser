@@ -31,6 +31,23 @@ from chess_analyzer.ui.serialize import meta_to_dict, side_to_dict
 BEST_PV_PLIES = 6
 
 
+# Raison d'une fin de partie dans une position (variante, échiquier libre). Depuis une FEN,
+# l'historique n'est pas connu : la répétition n'y est jamais vue.
+END_REASONS = {
+    chess.Termination.CHECKMATE: "échec et mat",
+    chess.Termination.STALEMATE: "pat (nulle)",
+    chess.Termination.INSUFFICIENT_MATERIAL: "matériel insuffisant pour mater (nulle)",
+    chess.Termination.SEVENTYFIVE_MOVES: "règle des 75 coups (nulle)",
+    chess.Termination.FIVEFOLD_REPETITION: "position répétée 5 fois (nulle)",
+}
+
+
+def end_reason(board: chess.Board) -> str | None:
+    """Pourquoi la partie est finie dans cette position (« pat (nulle) »), `None` sinon."""
+    outcome = board.outcome(claim_draw=False)
+    return None if outcome is None else END_REASONS.get(outcome.termination, "partie terminée")
+
+
 def legal_dests(board: chess.Board) -> dict[str, list[str]]:
     """Cases d'arrivée légales de chaque pièce du camp au trait : `{"g1": ["f3", "h3"], …}`.
 
@@ -87,6 +104,20 @@ def ply_dict(board: chess.Board, move: chess.Move, ply: int) -> dict[str, Any]:
     } | board_state(board)
 
 
+def parse_move(board: chess.Board, uci: str) -> chess.Move:
+    """Coup UCI légal sur `board` (roque « roi sur la tour » accepté), sinon `ValueError`.
+
+    python-chess accepte deux entrées qui ne sont pas des coups : « 0000 » (coup nul de
+    l'UCI : passer son tour) et une lettre de promotion sur un roque (« e1g1q », la lettre
+    est oubliée). Les deux sont refusées ici.
+    """
+    requested = chess.Move.from_uci(uci)  # ValueError si mal formé
+    move = board.parse_uci(uci)  # IllegalMoveError (une ValueError) si illégal
+    if not move or move.promotion != requested.promotion:
+        raise chess.IllegalMoveError(f"Coup impossible : {uci}")
+    return move
+
+
 def play_line(fen: str, ucis: list[str], chess960: bool = False) -> list[dict[str, Any]]:
     """Une suite de coups (UCI) jouée depuis `fen` : un `ply_dict` par demi-coup.
 
@@ -100,7 +131,7 @@ def play_line(fen: str, ucis: list[str], chess960: bool = False) -> list[dict[st
     plies = []
     for uci in ucis:
         try:
-            move = board.parse_uci(uci)
+            move = parse_move(board, uci)
         except ValueError as exc:
             raise ValueError(f"Coup impossible dans la suite : {uci}") from exc
         plies.append(ply_dict(board, move, board.ply() + 1))
@@ -127,7 +158,7 @@ def explore_move(fen: str, uci: str, chess960: bool = False) -> dict[str, Any]:
     if piece and piece.piece_type == chess.PAWN and last_rank and not move.promotion:
         uci += "q"
     try:
-        move = board.parse_uci(uci)  # accepte aussi le roque « roi sur la tour »
+        move = parse_move(board, uci)  # accepte aussi le roque « roi sur la tour »
     except ValueError as exc:  # IllegalMoveError, InvalidMoveError
         raise ValueError(f"Coup impossible : {uci[:4]}") from exc
     return ply_dict(board, move, board.ply() + 1)
@@ -139,8 +170,9 @@ def position_view(
     """Analyse d'une position prête à afficher.
 
     `win_white`, `eval`, `best_line` (SAN), `best_pv` (les `BEST_PV_PLIES` premiers demi-coups
-    de la meilleure suite, en UCI), `arrows` (`arrows` flèches, 1 à 3) et `lines` : chaque
-    ligne du moteur `{eval, line}` (évaluation et 6 demi-coups en SAN).
+    de la meilleure suite, en UCI), `arrows` (`arrows` flèches, 1 à 3), `lines` : chaque
+    ligne du moteur `{eval, line}` (évaluation et 6 demi-coups en SAN), et `end` : pourquoi
+    la partie est finie dans cette position (`end_reason`), `None` sinon.
     """
     board = chess.Board(position.fen, chess960=chess960)
 
@@ -162,6 +194,7 @@ def position_view(
         "eval": text,
         "best_line": best_line,
         "best_pv": best_pv,
+        "end": end_reason(board),
         "lines": [{"eval": line.score.to_text(), "line": san(line.pv)} for line in position.lines],
         "arrows": [
             {

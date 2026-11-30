@@ -342,7 +342,8 @@ export function createGameScreen({ status }) {
       return;
     }
     if (!l.view.lines.length) {
-      element.innerHTML = `<div class="live-head muted">Partie terminée dans cette position.</div>`;
+      const why = l.view.end ? ` : ${escapeHtml(l.view.end)}` : "";
+      element.innerHTML = `<div class="live-head muted">Partie terminée dans cette position${why}.</div>`;
       return;
     }
     const nps = l.nps ? ` · ${(l.nps / 1e6).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mn/s` : "";
@@ -432,6 +433,12 @@ export function createGameScreen({ status }) {
       return;
     }
     if (token !== state.token) return;
+    // Position changée pendant la validation (← →, clic) : le coup était celui de l'autre
+    // position, il ne doit pas s'ajouter à celle-ci.
+    if (displayed().fen !== from.fen) {
+      refreshBoard();
+      return;
+    }
     if (!state.variation) state.variation = { base: state.ply, returnTo: state.ply, moves: [], index: 0 };
     const v = state.variation;
     const entry = { ...ply, analysis: null };
