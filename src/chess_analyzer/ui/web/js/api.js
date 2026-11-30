@@ -48,7 +48,8 @@ export const getLastPlayer = () => backend.get_last_player();
 export const setLastPlayer = (playerId) => backend.set_last_player(playerId);
 export const savePlayer = (playerId, lichess, chesscom) => backend.save_player(playerId, lichess, chesscom);
 export const deletePlayer = (playerId) => backend.delete_player(playerId);
-export const listGames = (playerId, limit, offset) => backend.list_games(playerId, limit, offset);
+export const listGames = (playerId, limit, offset, sort, descending) =>
+  backend.list_games(playerId, limit, offset, sort, descending);
 export const openGame = (site, gameId, username) => backend.open_game(site, gameId, username);
 export const sync = (accounts) => backend.sync(accounts);
 export const cancelSync = () => backend.cancel_sync();
@@ -58,6 +59,8 @@ export const backgroundStatus = () => backend.background_status();
 // Échiquier d'analyse : Python valide les coups et donne les cases atteignables (`dests`).
 export const startPosition = () => backend.start_position();
 export const exploreMove = (fen, uci, chess960) => backend.explore_move(fen, uci, chess960);
+// Branches « Expliquer » / « Meilleur » : la suite (UCI) jouée par Python.
+export const playLine = (fen, ucis, chess960) => backend.play_line(fen, ucis, chess960);
 // Analyse en direct de la position affichée : résultats publiés dans `state.live`.
 export const liveAnalyse = (fen, chess960) => backend.live_analyse(fen, chess960);
 export const liveStop = () => backend.live_stop();
@@ -69,8 +72,10 @@ export const setCoachStyle = (style) => backend.set_coach_style(style);
 export const prepareComments = (site, gameId, color) => backend.prepare_comments(site, gameId, color);
 export const stopComments = () => backend.stop_comments();
 export const testCoach = (force) => backend.test_coach(force);
+export const coachStatus = () => backend.coach_status();
 export const setCoachModels = (models) => backend.set_coach_models(models);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
 export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, ply, viewer);
 export const setSpeech = (changes) => backend.set_speech(changes);
 export const setSound = (changes) => backend.set_sound(changes);
+export const setArrows = (mode) => backend.set_arrows(mode);

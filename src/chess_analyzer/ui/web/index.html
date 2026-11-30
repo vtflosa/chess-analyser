@@ -50,16 +50,17 @@
         <table class="games">
           <thead>
             <tr>
-              <th>Date</th>
-              <th>Site</th>
-              <th>Adversaire</th>
-              <th>Mon Elo</th>
-              <th>Résultat</th>
-              <th title="Ma précision / celle de l'adversaire">Précision</th>
-              <th title="Imprécisions, erreurs, gaffes">Fautes</th>
-              <th title="Prises manquées, occasions manquées">Manquées</th>
-              <th>Cadence</th>
-              <th class="wide">Ouverture</th>
+              <th data-sort="date" data-desc>Date</th>
+              <th data-sort="site">Site</th>
+              <th data-sort="opponent">Adversaire</th>
+              <th data-sort="elo" data-desc>Mon Elo</th>
+              <th data-sort="result" data-desc title="Victoires d'abord, puis nulles, puis défaites">Résultat</th>
+              <th data-sort="accuracy" data-desc title="Ma précision / celle de l'adversaire (tri sur la mienne)">Précision</th>
+              <th data-sort="rating" data-desc title="Classement de la partie : niveau estimé auquel j'ai joué / l'adversaire (tri sur le mien)">Classement</th>
+              <th data-sort="faults" data-desc title="Imprécisions, erreurs, gaffes (tri : gaffes, puis erreurs, puis imprécisions)">Fautes</th>
+              <th data-sort="missed" data-desc title="Coups « Manqué » : une prise ou la punition d'une faute adverse laissée passer">Manqués</th>
+              <th data-sort="time_control" title="Tri de la plus rapide à la plus lente">Cadence</th>
+              <th data-sort="opening" class="wide">Ouverture</th>
             </tr>
           </thead>
           <tbody id="games-body"></tbody>
@@ -86,18 +87,12 @@
     <div class="game-layout">
       <aside class="panel left-panel">
         <div id="chart" class="chart"></div>
-        <div class="chart-legend small">
-          <span><i class="dot inaccuracy"></i>Imprécision</span>
-          <span><i class="dot mistake"></i>Erreur</span>
-          <span><i class="dot blunder"></i>Gaffe</span>
-          <span><i class="dot missed_capture"></i>Prise manquée</span>
-          <span><i class="dot missed_opportunity"></i>Occasion manquée</span>
-        </div>
         <div id="sides" class="sides"></div>
         <p class="free-help muted small">
           Déplace une pièce à la souris : les cases atteignables sont marquées d'un point vert,
           les coups impossibles sont refusés. Après chaque coup, Stockfish affiche les deux
-          meilleurs coups en flèches. ← → parcourent la variante, F tourne l'échiquier.
+          meilleurs coups en flèches. Les coups joués forment une branche dans la liste ;
+          ← → la parcourent, F tourne l'échiquier.
         </p>
       </aside>
 
@@ -166,6 +161,15 @@
       </div>
     </section>
     <section>
+      <h3>Flèches sur l'échiquier</h3>
+      <select id="arrows-select" aria-label="Flèches sur l'échiquier"></select>
+      <p class="muted small">
+        Meilleurs coups : les deux flèches vertes de Stockfish, la 2e plus fine selon son écart avec la
+        1re. Entraîneur : orange pour l'idée du coup, rouge pour une pièce laissée en prise, bleu pour
+        la meilleure réponse de l'adversaire après une faute (comme la revue de Chess.com).
+      </p>
+    </section>
+    <section>
       <h3>Son des pièces</h3>
       <label class="check-row"><input type="checkbox" id="move-sound-check"> Petit son à chaque coup (lecture de la partie et coups joués à la main)</label>
       <div class="speech-grid">
@@ -214,11 +218,50 @@
     </section>
 
     <section>
+      <h3>Revue de la partie (comme Chess.com)</h3>
+      <p class="small">
+        Chaque coup reçoit une catégorie d'après les chances de gain qu'il fait perdre, <b>selon l'Elo
+        du joueur</b> : une même perte d'évaluation coûte moins à un débutant. Sur l'échiquier, les
+        cases du coup prennent la couleur de sa catégorie et son icône est posée sur la case d'arrivée ;
+        dans la liste, seuls les coups clés ont leur icône.
+      </p>
+      <table class="keys icon-legend">
+        <tr><td><span data-cat-icon="brilliant"></span> Brillant</td><td>Bon sacrifice de matériel, dans une position qui n'était pas déjà gagnée</td></tr>
+        <tr><td><span data-cat-icon="great"></span> Excellent</td><td>Le seul bon coup : le 2e meilleur perdait beaucoup</td></tr>
+        <tr><td><span data-cat-icon="best"></span> Meilleur</td><td>Le coup de Stockfish</td></tr>
+        <tr><td><span data-cat-icon="excellent"></span> Très bien</td><td>Presque le meilleur (moins de 2 points perdus)</td></tr>
+        <tr><td><span data-cat-icon="good"></span> Bon</td><td>Un peu moins bien (moins de 5 points)</td></tr>
+        <tr><td><span data-cat-icon="book"></span> Théorique</td><td>Coup connu de l'ouverture</td></tr>
+        <tr><td><span data-cat-icon="inaccuracy"></span> Imprécision</td><td>5 points de chances de gain perdus ou plus</td></tr>
+        <tr><td><span data-cat-icon="mistake"></span> Erreur</td><td>10 points ou plus</td></tr>
+        <tr><td><span data-cat-icon="miss"></span> Manqué</td><td>Une faute qui laisse passer une prise ou la punition d'une faute adverse (sa gravité est rappelée)</td></tr>
+        <tr><td><span data-cat-icon="blunder"></span> Gaffe</td><td>20 points ou plus</td></tr>
+        <tr><td><span data-cat-icon="forced"></span> Forcé</td><td>Le seul coup légal</td></tr>
+      </table>
+      <table class="keys">
+        <tr><td><span class="swatch engine"></span> Flèches vertes</td><td>Les deux meilleurs coups de Stockfish ; la 2e est plus fine selon son écart avec la 1re</td></tr>
+        <tr><td><span class="swatch orange"></span> Flèche orange</td><td>Entraîneur : l'idée du coup (pièce menacée, fourchette, attaque à la découverte, ligne ouverte)</td></tr>
+        <tr><td><span class="swatch red"></span> Flèche rouge</td><td>Entraîneur : danger, une pièce laissée en prise</td></tr>
+        <tr><td><span class="swatch blue"></span> Flèche bleue</td><td>Entraîneur : après une faute, la meilleure réponse de l'adversaire</td></tr>
+        <tr><td>💡 Expliquer</td><td>Joue la meilleure suite après le coup, en <b>branche</b> dans la liste des coups</td></tr>
+        <tr><td>★ Meilleur</td><td>Joue le coup qu'il fallait et sa suite, en branche</td></tr>
+        <tr><td>Branche</td><td><kbd>←</kbd> <kbd>→</kbd> ou un clic sur ses coups pour la parcourir ; <kbd>Échap</kbd> ou « ↩ Retour à la partie » pour revenir</td></tr>
+      </table>
+      <p class="muted small">
+        Bilan (colonne de gauche) : précision, nombre de coups de chaque catégorie, classement de la
+        partie (niveau estimé auquel chacun a joué, d'après sa précision et son Elo) et une icône par
+        phase de jeu. Le choix des flèches se fait dans ⚙ Paramètres.
+      </p>
+    </section>
+
+    <section>
       <h3>Échiquier d'analyse</h3>
       <table class="keys">
         <tr><td>Clic ou glisser une pièce</td><td>Les cases atteignables sont marquées d'un point vert ; jouer le coup ouvre une <b>variante</b> depuis la position affichée (les coups impossibles sont refusés)</td></tr>
         <tr><td><kbd>←</kbd> <kbd>→</kbd> dans une variante</td><td>La parcourir ; <kbd>←</kbd> depuis son début revient dans la partie</td></tr>
         <tr><td><kbd>Échap</kbd>, « ↩ Retour à la partie », clic sur un coup de la partie</td><td>Reprendre le fil de la partie</td></tr>
+        <tr><td>Pion sur la dernière rangée</td><td>Choisis la pièce : dame, cavalier, tour ou fou (Échap ou clic à côté : annuler)</td></tr>
+        <tr><td>Roque</td><td>Roi de deux cases, ou roi posé sur la tour</td></tr>
         <tr><td>« ♟ Échiquier d'analyse » (accueil)</td><td>Échiquier libre depuis la position de départ</td></tr>
       </table>
     </section>
@@ -255,7 +298,7 @@
       <h3>Commentaire du coach</h3>
       <p class="small">
         « 💬 Commentaire » explique le coup affiché (IA) et le lit à voix haute ; tes imprécisions,
-        erreurs et gaffes sont préparées à l'avance et lues en arrivant dessus. « ⏹ Stop » coupe la
+        erreurs, manqués et gaffes sont préparés à l'avance et lus en arrivant dessus. « ⏹ Stop » coupe la
         lecture, « 🔊 Réécouter » la relance. Clés API, style et voix : ⚙ Paramètres.
       </p>
     </section>
@@ -269,6 +312,7 @@
   <footer id="status" class="status" role="status">
     <div id="status-progress" class="status-progress" hidden></div>
     <span id="status-text"></span>
+    <button id="coach-status" class="coach-status" type="button" hidden></button>
   </footer>
   <script type="module" src="js/main.js"></script>
 </body>

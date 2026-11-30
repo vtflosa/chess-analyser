@@ -7,20 +7,34 @@ gain, meilleur coup et sa suite, phase de jeu, niveau (Elo). Aucun pseudo n'est 
 
 import chess
 
-from chess_analyzer.analysis.classify import PIECE_VALUES
-from chess_analyzer.coach.tactics import hanging_text, material_text, threats_text
-from chess_analyzer.models import CoachRequest, CoachStyle, GameAnalysis, GameMeta, MissKind
+from chess_analyzer.analysis.phases import game_phase
+from chess_analyzer.coach.tactics import (
+    hanging_text,
+    material_balance_text,
+    material_text,
+    missed_capture_text,
+    threats_text,
+)
+from chess_analyzer.models import (
+    CoachRequest,
+    CoachStyle,
+    GameAnalysis,
+    GameMeta,
+    MissKind,
+    MoveCategory,
+    MoveEval,
+)
 
-# Matériel (hors pions et rois, deux camps) en dessous duquel on parle de finale.
-ENDGAME_MAX_MATERIAL = 13
-# Numéro de coup jusqu'auquel on parle d'ouverture.
-OPENING_LAST_MOVE = 12
 BEST_LINE_PLIES = 6
+# Demi-coups des suites décrits en clair (les petits LLM n'y lisent pas la notation : sans ça,
+# aucun ne voyait que 6...Be7 7. e5 Nd5 sauvait le cavalier, comparaison v4 du 28/11/2026).
+CLEAR_LINE_PLIES = 4
 
 STYLE_RULES = {
     CoachStyle.COACH: (
         "Tutoie le joueur. Fais 3 à 5 phrases : dis si le coup est bon ou mauvais et "
-        "pourquoi, puis ce que le meilleur coup apportait."
+        "pourquoi, puis ce que le meilleur coup apportait, et termine par un conseil concret "
+        "pour les prochaines parties."
     ),
     CoachStyle.SHORT: (
         "Reste neutre et impersonnel, sans tutoyer ni vouvoyer. Une ou deux phrases "
@@ -52,6 +66,7 @@ Règles :
 - Réponds en français, en phrases simples et naturelles. Pas de markdown, pas de liste, pas de titre, pas d'emoji.
 - Appuie-toi uniquement sur les faits fournis par le moteur Stockfish. N'invente aucun coup, aucune variante, aucune évaluation, et ne contredis pas le moteur. Si tu cites un coup, prends-le dans les faits fournis.
 - Les faits tactiques (pièces menacées, pièces en prise, bilan des prises d'une suite) sont calculés automatiquement et sont sûrs : sers-t'en pour expliquer concrètement pourquoi le coup est bon ou mauvais, par exemple une attaque double ou une pièce qui se fait prendre.
+- Pour expliquer pourquoi le meilleur coup était meilleur, sers-toi de la meilleure suite fournie : une pièce qui peut alors s'échapper, un échange qui rend le matériel, une menace qui disparaît. Ne dis pas qu'un coup gagne du matériel si le bilan des prises dit que le matériel reste égal.
 - Dis les coups comme à l'oral (« la dame va en c3 », « le cavalier prend en e5 ») plutôt qu'en notation brute.
 - Adapte le vocabulaire au niveau du joueur indiqué par son Elo : simple et concret pour un débutant.
 - {style}"""
@@ -107,18 +122,22 @@ def describe_move(board: chess.Board, move: chess.Move) -> str:
     return text
 
 
-def game_phase(board: chess.Board) -> str:
-    """« ouverture », « milieu de partie » ou « finale » (heuristique simple)."""
-    material = sum(
-        PIECE_VALUES[piece.piece_type]
-        for piece in board.piece_map().values()
-        if piece.piece_type not in (chess.PAWN, chess.KING)
-    )
-    if material <= ENDGAME_MAX_MATERIAL:
-        return "finale"
-    if board.fullmove_number <= OPENING_LAST_MOVE:
-        return "ouverture"
-    return "milieu de partie"
+def describe_line(board: chess.Board, moves: list[chess.Move]) -> str:
+    """Une suite de coups en clair : « le fou noir va de d6 en e7, puis le pion blanc va d'e4
+    en e5, puis le cavalier noir va de f6 en d5 ». `board` : position avant le 1er coup."""
+    current = board.copy(stack=False)
+    parts = []
+    for move in moves:
+        parts.append(describe_move(current, move))
+        current.push(move)
+    return ", puis ".join(parts)
+
+
+def category_text(move: MoveEval) -> str:
+    """Catégorie du coup pour le coach : « Gaffe », « Manqué (erreur) » (avec sa gravité)."""
+    if move.category is MoveCategory.MISS and move.fault is not None:
+        return f"{move.category.label} ({move.fault.label.lower()})"
+    return move.category.label
 
 
 def _eval_text(analysis: GameAnalysis, index: int, chess960: bool) -> str:
@@ -156,6 +175,18 @@ def build_request(
         [chess.Move.from_uci(u) for u in after.lines[0].pv[:BEST_LINE_PLIES]] if after.lines else []
     )
     player, opponent = ("white", "black") if move.is_white else ("black", "white")
+    by_opponent = viewer is not None and (viewer == "white") != move.is_white
+    if move.missed is MissKind.CAPTURE:
+        missed_note = missed_capture_text(board, best, before.lines[0].pv)
+    elif move.missed is MissKind.OPPORTUNITY:
+        missed_note = (
+            "le joueur à qui tu parles venait de faire une faute, et ce coup de son adversaire "
+            "ne l'a pas punie"
+            if by_opponent
+            else "l'adversaire venait de faire une faute, et ce coup ne l'a pas punie"
+        )
+    else:
+        missed_note = ""
     played = chess.Move.from_uci(move.uci)
     played_board = board.copy(stack=False)
     played_board.push(played)
@@ -163,7 +194,7 @@ def build_request(
         move_number=move.move_number,
         is_white=move.is_white,
         san=move.san,
-        category=move.category.label,
+        category=category_text(move),
         missed=move.missed.label if move.missed else None,
         best_move=board.san(best),
         best_line=board.variation_san(pv),
@@ -171,6 +202,8 @@ def build_request(
         played_text=describe_move(board, played),
         best_text=describe_move(board, best),
         reply_text=describe_move(after_board, reply[0]) if reply else "",
+        best_line_text=describe_line(board, pv[:CLEAR_LINE_PLIES]),
+        reply_line_text=describe_line(after_board, reply[:CLEAR_LINE_PLIES]),
         played_threats=threats_text(board, played),
         hanging_after=hanging_text(played_board, board.turn),
         best_threats=threats_text(board, best) if best != played else "",
@@ -183,10 +216,12 @@ def build_request(
         win_after=move.win_after,
         player_elo=getattr(meta, f"{player}_elo"),
         opponent_elo=getattr(meta, f"{opponent}_elo"),
-        phase=game_phase(board),
+        phase=game_phase(board).label.lower(),
         fen=before.fen,
         style=style,
-        by_opponent=viewer is not None and (viewer == "white") != move.is_white,
+        by_opponent=by_opponent,
+        material_before=material_balance_text(board),
+        missed_note=missed_note,
     )
 
 
@@ -243,8 +278,11 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
             ),
             f"Catégorie selon le moteur : {request.category}.",
         ]
+    if request.material_before:
+        facts.append(f"Matériel sur l'échiquier avant le coup : {request.material_before}.")
     if request.missed:
-        facts.append(f"Remarque : {request.missed}, {_MISSED_NOTES.get(request.missed, '')}.")
+        note = request.missed_note or _MISSED_NOTES.get(request.missed, "")
+        facts.append(f"Remarque : {request.missed} : {note}.")
     facts.append(
         f"Évaluation avant le coup : {request.eval_before} ; après le coup : "
         f"{request.eval_after} (en pions, du point de vue des blancs ; #N = mat en N coups)."
@@ -264,12 +302,16 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
     if request.reply_line:
         replier = "du joueur" if request.by_opponent else "de l'adversaire"
         facts.append(f"Meilleure réponse {replier} après le coup joué : {request.reply_line}.")
-        if request.reply_text:
+        if request.reply_line_text:
+            facts.append(f"Cette réponse, en clair : {request.reply_line_text}.")
+        elif request.reply_text:
             facts.append(f"Premier coup de cette réponse, en clair : {request.reply_text}.")
     else:
         facts.append(f"La partie est terminée après ce coup ({request.eval_after}).")
+    facts.append(f"Meilleure suite depuis la position avant le coup : {request.best_line}.")
+    if request.best_line_text:
+        facts.append(f"Cette suite, en clair : {request.best_line_text}.")
     facts += [
-        f"Meilleure suite depuis la position avant le coup : {request.best_line}.",
         *_tactical_facts(request),
         f"Position avant le coup (FEN) : {request.fen}.",
         "Commente ce coup.",

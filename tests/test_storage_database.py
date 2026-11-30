@@ -378,9 +378,49 @@ def test_migration_to_players_groups_same_username(
     monkeypatch.undo()
 
     with GameDatabase(path) as db:
-        assert db.schema_version == SCHEMA_VERSION == 3
+        assert db.schema_version == SCHEMA_VERSION
         players = {(p.lichess, p.chesscom) for p in db.list_players()}
         assert players == {("Pionnier", "pionnier"), (None, "autre"), ("solo", None)}
+
+
+def test_migration_4_requeues_old_summaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, games: list[Game]
+) -> None:
+    """Version 3 → 4 : les résumés déjà en base passent en version 1 des règles de classement.
+
+    Ils restent lisibles, mais retournent dans la file d'analyse, après les parties jamais
+    analysées ; un résumé enregistré ensuite porte la version actuelle.
+    """
+    from chess_analyzer.analysis.classify import CLASSIFICATION_VERSION
+    from chess_analyzer.storage import database
+
+    path = tmp_path / "games.sqlite"
+    monkeypatch.setattr(database, "MIGRATIONS", database.MIGRATIONS[:3])
+    monkeypatch.setattr(database, "SCHEMA_VERSION", 3)
+    with GameDatabase(path) as old:
+        old.add_games(games)
+        old._conn.execute(
+            "INSERT INTO reports (site, game_id, engine, depth, white_accuracy, white_acpl, "
+            "white_counts, black_accuracy, black_acpl, black_counts, analysed_at) "
+            "VALUES ('lichess', 'l2', 'sf', 14, 80.0, 30, '{}', 70.0, 40, '{}', "
+            "'2026-11-01T00:00:00.000+00:00')"
+        )
+        old._conn.commit()
+    monkeypatch.undo()
+
+    with GameDatabase(path) as db:
+        assert db.schema_version == SCHEMA_VERSION
+        assert db.get_report_summary(Site.LICHESS, "l2") is not None  # toujours affiché
+        version = db._conn.execute("SELECT version FROM reports").fetchone()[0]
+        assert version == 1 < CLASSIFICATION_VERSION
+        assert db.count_unanalysed() == 4
+        # Jamais analysées d'abord (plus récentes en tête), puis l'ancien résumé.
+        assert [m.game_id for m in db.unanalysed_games()] == ["x1", "c1", "l1", "l2"]
+        db.save_report_summary(Site.LICHESS, "l2", make_report())
+        assert db._conn.execute("SELECT version FROM reports").fetchone()[0] == (
+            CLASSIFICATION_VERSION
+        )
+        assert db.count_unanalysed() == 3
 
 
 # --- Joueurs ----------------------------------------------------------------------------

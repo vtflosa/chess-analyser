@@ -252,6 +252,62 @@ def test_engine_not_found(db_path: Path, publish: Recorder) -> None:
         service.shutdown()
 
 
+class CrashingEngine(FakeEngine):
+    """Faux moteur qui plante tant que `crash` est vrai (processus Stockfish mort)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.crash = False
+
+    def analyse(
+        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+    ) -> Any:
+        if self.crash:
+            raise EngineError("Stockfish s'est arrêté pendant l'analyse")
+        return super().analyse(fen, depth, time_s, multipv)
+
+
+def test_engine_crash_restarts_pool(db_path: Path, publish: Recorder) -> None:
+    """Stockfish planté pendant la partie ouverte : le pool est relancé à la demande suivante."""
+    pools: list[CrashingEngine] = []
+
+    def factory() -> list[CrashingEngine]:
+        pools.append(CrashingEngine())
+        return [pools[-1]]
+
+    service = AnalysisService(db_path, factory, publish, depth=8)
+    try:
+        service.set_paused(True)
+        service.analyse_now(Site.LICHESS, "g1")
+        pools[-1].crash = True
+        with pytest.raises(EngineError):
+            service.analyse_now(Site.LICHESS, "g2")
+        assert pools[0].closed
+        service.analyse_now(Site.LICHESS, "g2")  # nouveau moteur
+        assert len(pools) == 2
+    finally:
+        service.shutdown()
+
+
+def test_game_crashing_the_engine_is_skipped(db_path: Path, publish: Recorder) -> None:
+    """Arrière-plan : une partie qui fait planter le moteur deux fois est sautée."""
+    pools: list[CrashingEngine] = []
+
+    def factory() -> list[CrashingEngine]:
+        engine = CrashingEngine()
+        engine.crash = len(pools) < 2  # les deux premiers moteurs plantent sur g4
+        pools.append(engine)
+        return [engine]
+
+    service = AnalysisService(db_path, factory, publish, depth=8)
+    try:
+        service.start()
+        wait_until(lambda: analysed(db_path) == 3)  # g4 sautée, les 3 autres analysées
+        assert len(pools) == 3
+    finally:
+        service.shutdown()
+
+
 def test_shutdown_closes_engines(service_factory: Callable[..., Any]) -> None:
     """L'arrêt ferme les moteurs ; une demande ensuite est refusée."""
     service, engines = service_factory()

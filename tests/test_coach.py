@@ -1,5 +1,7 @@
 """Tests du coach : prompt (faits du moteur), chaîne de modèles et repli, sans réseau."""
 
+import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -14,8 +16,15 @@ from chess_analyzer.coach.llm_client import (
     LiteLLMClient,
     ProviderError,
     clean_text,
+    failure_reason,
 )
-from chess_analyzer.coach.prompt import build_messages, build_request, describe_move, game_phase
+from chess_analyzer.coach.prompt import (
+    build_messages,
+    build_request,
+    describe_line,
+    describe_move,
+    game_phase,
+)
 from chess_analyzer.config.secrets import MemoryKeyStore
 from chess_analyzer.models import (
     CoachModel,
@@ -69,11 +78,14 @@ def test_request_contains_engine_facts(request_for: Callable[..., CoachRequest])
     assert r.reply_line.startswith("1...Nxf3")
     assert (r.eval_before, r.eval_after) == ("+3.00", "+0.10")
     assert r.missed == "Prise manquée"
+    assert r.category.startswith("Manqué (")  # « Manqué » avec sa gravité
+    assert r.category in ("Manqué (erreur)", "Manqué (gaffe)")
     assert (r.player_elo, r.opponent_elo) == (1200, 1150)
     assert r.phase == "ouverture"
     text = "\n".join(m["content"] for m in build_messages(r))
     for fact in ("1. a3", "Nxe5", "1...Nxf3", "+3.00", "Elo 1200", "Prise manquée", "ouverture"):
         assert fact in text, fact
+    assert f"Catégorie selon le moteur : {r.category}." in text
 
 
 def test_opponent_move_is_commented_from_the_opponent_side(
@@ -122,7 +134,24 @@ def test_facts_name_the_pieces(request_for: Callable[..., CoachRequest]) -> None
     assert "prend le cavalier noir" in r.best_text  # Nxe5
     assert f"Le coup joué, en clair : {r.played_text}." in facts
     assert f"Meilleur coup selon le moteur : Nxe5 ({r.best_text})." in facts
-    assert "Premier coup de cette réponse, en clair : " in facts
+    assert f"Cette réponse, en clair : {r.reply_line_text}." in facts
+    assert f"Cette suite, en clair : {r.best_line_text}." in facts
+    assert r.best_line_text.startswith(r.best_text)
+
+
+def test_describe_line_shows_the_escape() -> None:
+    """6...Be7 7. e5 Nd5 : en clair, on voit le cavalier s'échapper (partie pionnier – joueur_k)."""
+    board = chess.Board("r1bqk2r/pppp1ppp/2nbpn2/8/3PP3/2PB1N2/PP3PPP/RNBQ1RK1 b kq - 6 6")
+    moves = [board.parse_san("Be7")]
+    after = board.copy()
+    after.push(moves[0])
+    moves.append(after.parse_san("e5"))
+    after.push(moves[1])
+    moves.append(after.parse_san("Nd5"))
+    assert describe_line(board, moves) == (
+        "le fou noir va de d6 en e7, puis le pion blanc va d'e4 en e5, "
+        "puis le cavalier noir va de f6 en d5"
+    )
 
 
 def test_no_username_sent(request_for: Callable[..., CoachRequest]) -> None:
@@ -156,7 +185,7 @@ def test_ply_out_of_range(request_for: Callable[..., CoachRequest], make_game: G
     ],
 )
 def test_game_phase(fen: str, phase: str) -> None:
-    assert game_phase(chess.Board(fen)) == phase
+    assert game_phase(chess.Board(fen)).label.lower() == phase
 
 
 # --- Chaîne de modèles --------------------------------------------------------------------
@@ -212,7 +241,7 @@ def test_all_failing(request_for: Callable[..., CoachRequest]) -> None:
         Coach(MODELS, keys, client).comment(request_for())
     message = str(excinfo.value)
     assert "Gemini (Google) : quota dépassé" in message
-    assert "Claude (Anthropic) : clé refusée" in message
+    assert "Claude (clé API) : clé refusée" in message
     assert "Groq : réponse vide" in message
 
 
@@ -361,6 +390,73 @@ def test_check_has_a_hard_deadline() -> None:
     assert checks[2].ok
 
 
+class SlowClient(FakeClient):
+    """Faux client dont certains modèles répondent tard (`delays`, en s) ou jamais (`None`)."""
+
+    def __init__(self, behaviour: dict[str, Any], delays: dict[str, float | None]) -> None:
+        super().__init__(behaviour)
+        self.delays = delays
+        self.release = threading.Event()
+
+    def complete(
+        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+    ) -> str:
+        delay = self.delays.get(model, 0.0)
+        if delay is None:
+            self.release.wait(5)  # ne répond pas (ignore le délai demandé, comme litellm)
+        elif delay:
+            self.release.wait(delay)
+        return super().complete(messages, model, api_key, timeout)
+
+
+def test_slow_model_hands_over_to_next(request_for: Callable[..., CoachRequest]) -> None:
+    """Gemini muet au-delà du délai court : Groq est lancé et sa réponse est gardée."""
+    client = SlowClient({"g": "Gemini.", "q": "Groq."}, {"g": None})
+    keys = MemoryKeyStore({"gemini": "a", "groq": "c"})
+    started = time.monotonic()
+    response = Coach(MODELS, keys, client, quick_timeout=0.2).comment(request_for())
+    client.release.set()
+    assert time.monotonic() - started < 2
+    assert response.provider == "groq"
+    assert response.failures == ("Gemini (Google) : délai dépassé",)
+
+
+def test_slow_model_still_answers_when_the_next_fail(
+    request_for: Callable[..., CoachRequest],
+) -> None:
+    """L'appel lent n'est pas abandonné : si les suivants échouent, on attend sa réponse."""
+    client = SlowClient(
+        {"g": "Gemini, en retard.", "q": ProviderError("rate_limit", "429")}, {"g": 0.5}
+    )
+    keys = MemoryKeyStore({"gemini": "a", "groq": "c"})
+    response = Coach(MODELS, keys, client, timeout=5, quick_timeout=0.1).comment(request_for())
+    assert (response.provider, response.text) == ("gemini", "Gemini, en retard.")
+    assert response.failures == ("Groq : quota dépassé",)
+    assert [model for model, _ in client.calls] == ["q", "g"]  # un seul appel à Gemini
+
+
+def test_nobody_answers_hard_deadline(request_for: Callable[..., CoachRequest]) -> None:
+    """Aucun modèle ne répond : échec à l'échéance longue, sans attendre les appels bloqués."""
+    client = SlowClient({"g": "x", "q": "x"}, {"g": None, "q": None})
+    keys = MemoryKeyStore({"gemini": "a", "groq": "c"})
+    started = time.monotonic()
+    with pytest.raises(CoachError) as excinfo:
+        Coach(MODELS, keys, client, timeout=0.3, quick_timeout=0.1).comment(request_for())
+    client.release.set()
+    assert time.monotonic() - started < 2
+    assert "Gemini (Google) : délai dépassé" in str(excinfo.value)
+    assert "Groq : délai dépassé" in str(excinfo.value)
+
+
+def test_unexpected_client_error_falls_back(request_for: Callable[..., CoachRequest]) -> None:
+    """Une exception inattendue d'un fournisseur ne casse pas la chaîne."""
+    client = FakeClient({"g": RuntimeError("bizarre"), "q": "Groq."})
+    keys = MemoryKeyStore({"gemini": "a", "groq": "c"})
+    response = Coach(MODELS, keys, client).comment(request_for())
+    assert response.provider == "groq"
+    assert response.failures == ("Gemini (Google) : erreur",)
+
+
 def test_tactical_facts_in_prompt(request_for: Callable[..., CoachRequest]) -> None:
     """Faits tactiques calculés : bilan de la meilleure suite (Nxe5 gagnait un cavalier)."""
     request = request_for()
@@ -377,3 +473,198 @@ def test_tactical_facts_in_prompt(request_for: Callable[..., CoachRequest]) -> N
 def test_clean_text_keeps_apostrophes() -> None:
     """« C`est » (accent grave pris pour une apostrophe) ne devient pas « C est »."""
     assert clean_text("C`est un bon coup, d´ailleurs. `e4`") == "C'est un bon coup, d'ailleurs. e4"
+
+
+def test_clean_text_restores_apostrophes_replaced_by_spaces() -> None:
+    """« C est » (Gemini lite) redevient « C'est », sans toucher aux colonnes et aux cases."""
+    assert clean_text("C est un bon coup. C était d ailleurs le meilleur, qu il fallait.") == (
+        "C'est un bon coup. C'était d'ailleurs le meilleur, qu'il fallait."
+    )
+    assert clean_text("L avantage est net, j ai vu, n est-ce pas ?") == (
+        "L'avantage est net, j'ai vu, n'est-ce pas ?"
+    )
+    for text in (
+        "La colonne d est ouverte.",
+        "Le fou va en d et prend.",
+        "La tour en h est forte.",
+        "Le pion c avance.",
+        "Le pion c est pris.",
+        "Le pion d a avancé.",
+    ):
+        assert clean_text(text) == text
+
+
+# --- Claude (abonnement Claude Code, clé API) ---------------------------------------------
+
+
+class FakeClaudeCode(FakeClient):
+    """Faux Claude Code : installé ou non."""
+
+    def __init__(self, behaviour: dict[str, Any], installed: bool = True) -> None:
+        super().__init__(behaviour)
+        self.installed = installed
+
+    def available(self) -> bool:
+        return self.installed
+
+
+CLAUDE_CHAIN = [CoachModel("claude-code", "claude-sonnet-5-5"), CoachModel("gemini", "g")]
+
+
+def test_claude_code_needs_no_key(request_for: Callable[..., CoachRequest]) -> None:
+    """Claude Code installé répond sans clé, par son propre client."""
+    claude = FakeClaudeCode({"claude-sonnet-5-5": "Très bon coup."})
+    other = FakeClient({"g": "Gemini"})
+    coach = Coach(CLAUDE_CHAIN, MemoryKeyStore({"gemini": "k"}), other, claude_code=claude)
+    response = coach.comment(request_for())
+    assert (response.provider, response.text) == ("claude-code", "Très bon coup.")
+    assert claude.calls == [("claude-sonnet-5-5", "")] and other.calls == []
+
+
+def test_claude_code_not_installed_is_skipped(request_for: Callable[..., CoachRequest]) -> None:
+    """Claude Code absent : sauté comme un fournisseur sans clé, au test aussi."""
+    claude = FakeClaudeCode({}, installed=False)
+    coach = Coach(
+        CLAUDE_CHAIN,
+        MemoryKeyStore({"gemini": "k"}),
+        FakeClient({"g": "Gemini"}),
+        claude_code=claude,
+    )
+    assert coach.comment(request_for()).provider == "gemini"
+    first = coach.check(timeout=2)[0]
+    assert (first.ok, first.kind, first.reason) == (False, "no_key", "non installé : sauté")
+    with pytest.raises(CoachError, match="Claude Code"):
+        Coach(CLAUDE_CHAIN[:1], MemoryKeyStore(), claude_code=claude).comment(request_for())
+
+
+def test_claude_api_sends_effort_and_no_temperature(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude par clé API : effort low (Sonnet 5.5 refuse une autre température que 1)."""
+    import litellm
+
+    seen: list[dict[str, Any]] = []
+
+    class Response:
+        class _Choice:
+            class message:
+                content = "OK"
+
+        choices = (_Choice(),)
+
+    def complete(**kwargs: Any) -> Response:
+        seen.append(kwargs)
+        return Response()
+
+    monkeypatch.setattr(litellm, "completion", complete)
+    LiteLLMClient().complete([], "anthropic/claude-sonnet-5-5", "k", 5.0)
+    LiteLLMClient().complete([], "gemini/gemini-flash-lite-latest", "k", 5.0)
+    assert seen[0]["reasoning_effort"] == "low" and "temperature" not in seen[0]
+    assert seen[1]["temperature"] == 0.4 and "reasoning_effort" not in seen[1]
+
+
+# --- Client Claude Code (commande claude -p) ----------------------------------------------
+
+
+class Completed:
+    def __init__(self, stdout: str, stderr: str = "") -> None:
+        self.stdout, self.stderr = stdout, stderr
+
+
+def run_claude(
+    monkeypatch: pytest.MonkeyPatch, outcome: Any, env: dict[str, str] | None = None
+) -> tuple[str, dict[str, Any]]:
+    """Appelle `ClaudeCodeClient` avec un faux `subprocess.run` ; renvoie le texte et l'appel."""
+    import subprocess
+
+    from chess_analyzer.coach import claude_code
+
+    seen: dict[str, Any] = {}
+
+    def run(args: list[str], **kwargs: Any) -> Completed:
+        seen.update(kwargs, args=args)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(subprocess, "run", run)
+    for name, value in (env or {}).items():
+        monkeypatch.setenv(name, value)
+    messages = [{"role": "system", "content": "Consignes"}, {"role": "user", "content": "Faits"}]
+    client = claude_code.ClaudeCodeClient(command="/opt/claude")
+    return client.complete(messages, "claude-sonnet-5-5", "", 9.0), seen
+
+
+def test_claude_code_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Modèle, effort, consignes, sans outils ; faits sur l'entrée standard, dossier vide,
+    jamais de clé API dans l'environnement (l'abonnement paie, pas l'usage)."""
+    from chess_analyzer.coach.claude_code import WORK_DIR
+
+    ok = Completed('{"result": "Bon coup.", "is_error": false}')
+    text, seen = run_claude(monkeypatch, ok, {"ANTHROPIC_API_KEY": "sk-test", "LANG": "fr"})
+    assert text == "Bon coup."
+    args = seen["args"]
+    assert args[:2] == ["/opt/claude", "-p"]
+    pairs = dict(zip(args[2::2], args[3::2], strict=False))
+    assert pairs["--model"] == "claude-sonnet-5-5" and pairs["--effort"] == "low"
+    assert args[args.index("--system-prompt") + 1] == "Consignes"
+    assert args[args.index("--tools") + 1] == "" and "--strict-mcp-config" in args
+    assert (seen["input"], seen["timeout"], seen["cwd"]) == ("Faits", 9.0, WORK_DIR)
+    assert "ANTHROPIC_API_KEY" not in seen["env"] and seen["env"]["LANG"] == "fr"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "kind"),
+    [
+        (Completed('{"result": "You\'ve hit your 5-hour limit", "is_error": true}'), "rate_limit"),
+        (Completed('{"result": "Not logged in · Please run /login", "is_error": true}'), "auth"),
+        (Completed('{"result": "", "is_error": false}'), "empty"),
+        (Completed("", "Error: boom"), "other"),
+        (FileNotFoundError("claude"), "not_installed"),
+    ],
+)
+def test_claude_code_errors(monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: str) -> None:
+    with pytest.raises(ProviderError) as excinfo:
+        run_claude(monkeypatch, outcome)
+    assert excinfo.value.kind == kind
+
+
+def test_claude_code_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    with pytest.raises(ProviderError) as excinfo:
+        run_claude(monkeypatch, subprocess.TimeoutExpired("claude", 9.0))
+    assert excinfo.value.kind == "timeout"
+
+
+@pytest.mark.parametrize(
+    ("kind", "message", "expected"),
+    [
+        ("auth", "Not logged in · Please run /login", "connexion à refaire : lance claude dans"),
+        (
+            "rate_limit",
+            "You've hit your 5-hour limit · resets 2pm (Europe/Paris)",
+            "(reprise à 14 h)",
+        ),
+        ("rate_limit", "limit · resets 9:30am", "(reprise à 9 h 30)"),
+        ("rate_limit", "limit · resets 12am", "(reprise à 0 h)"),
+        ("timeout", "", "délai dépassé"),
+    ],
+)
+def test_claude_code_failure_reasons(kind: str, message: str, expected: str) -> None:
+    """Claude Code dit quoi faire (pas de « clé refusée » : il n'a pas de clé)."""
+    assert expected in failure_reason("claude-code", kind, message)
+    assert failure_reason("groq", "auth", message) == "clé refusée"
+
+
+def test_claude_code_logged_out_is_reported(request_for: Callable[..., CoachRequest]) -> None:
+    """Déconnecté : un autre modèle répond, et la raison est donnée sous le commentaire."""
+    claude = FakeClaudeCode({"claude-sonnet-5-5": ProviderError("auth", "Not logged in")})
+    coach = Coach(
+        CLAUDE_CHAIN,
+        MemoryKeyStore({"gemini": "k"}),
+        FakeClient({"g": "Gemini"}),
+        claude_code=claude,
+    )
+    response = coach.comment(request_for())
+    assert response.provider == "gemini"
+    reason = "connexion à refaire : lance claude dans un terminal, puis /login"
+    assert response.failures == (f"Claude Code (abonnement) : {reason}",)

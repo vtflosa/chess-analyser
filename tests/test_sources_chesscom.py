@@ -143,6 +143,18 @@ def test_fetch_all_games(api: respx.MockRouter, source: ChessComSource) -> None:
     assert [g.meta.date.month for g in games] == [9, 9, 10, 11, 11]
 
 
+def test_incomplete_game_is_skipped(source: ChessComSource) -> None:
+    """Une partie sans PGN (ou à PGN vide) est sautée : les autres arrivent quand même."""
+    games = month_games("11")
+    no_pgn = {k: v for k, v in games[0].items() if k != "pgn"}
+    empty_pgn = dict(games[0], pgn="", uuid="vide")
+    with respx.mock() as router:
+        router.get(f"{API}/archives").respond(json={"archives": [f"{API}/2026/11"]})
+        router.get(f"{API}/2026/11").respond(json={"games": [no_pgn, empty_pgn, *games]})
+        fetched = list(source.fetch_games("pionnier"))
+    assert len(fetched) == len([g for g in games if g.get("rules") in ("chess", "chess960")])
+
+
 def test_username_is_lowercased_in_url(api: respx.MockRouter, source: ChessComSource) -> None:
     """Le pseudo est mis en minuscules dans l'URL (la PubAPI l'attend ainsi)."""
     assert len(list(source.fetch_games("Pionnier"))) == 5

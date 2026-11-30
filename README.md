@@ -30,6 +30,27 @@ pytest                              # lancer les tests
 Outils en ligne de commande : `python -m chess_analyzer.storage.sync --lichess <pseudo>
 --chesscom <pseudo>`, `python -m chess_analyzer.analysis.game_analyzer --last <pseudo>`.
 
+## Revue de partie (comme Chess.com)
+
+- **Catégories de Chess.com**, avec leurs icônes et couleurs : Brillant !!, Excellent !,
+  Meilleur ★, Très bien 👍, Bon ✓, Théorique 📖, Imprécision ?!, Erreur ?, Manqué ✗, Gaffe ??
+  (et Forcé □). Seuils de Chess.com : 5 / 10 / 20 points de chances de gain perdus, chances
+  calculées **selon l'Elo du joueur** (courbe calée sur vos propres parties :
+  `python tools/calibrate_win_curve.py`). « Manqué » : une faute qui laisse passer une prise
+  ou la punition d'une faute adverse.
+- **Échiquier** : cases du coup à la couleur de sa catégorie, icône sur la case d'arrivée,
+  flèches vertes de Stockfish et flèches de l'entraîneur (orange : idée du coup, rouge : pièce
+  en prise, bleue : réponse de l'adversaire après une faute) ; choix dans ⚙ Paramètres.
+- **Liste des coups** : icônes des coups clés, coup en cours remonté en haut ; **💡 Expliquer**
+  et **★ Meilleur** jouent la meilleure suite en branche, comme les coups joués à la main.
+- **Bilan** : précision, nombre de coups par catégorie, **classement de la partie** (niveau
+  estimé auquel chacun a joué) et icône par phase de jeu (ouverture, milieu, finale). La liste
+  des parties montre aussi le classement, les fautes et les manqués, triables.
+
+La précision reste celle de Lichess. Le classement de la partie est approché (formule de
+Chess.com non publiée) : `python tools/calibrate_game_rating.py TEMP/classements-chesscom.csv`
+l'ajuste sur des classements relevés sur Chess.com.
+
 ## Raccourcis et annotations
 
 L'aide complète est dans l'application : bouton **« ? Aide »** en haut à droite, ou **F1** / **?**.
@@ -39,8 +60,9 @@ L'aide complète est dans l'application : bouton **« ? Aide »** en haut à dro
 | ← → | coup précédent / suivant (dans une variante : la parcourir) |
 | ↑ ou Début, ↓ ou Fin | position de départ, dernier coup |
 | F | tourner l'échiquier |
-| Échap | quitter la variante, puis revenir à la liste des parties |
-| clic ou glisser une pièce | jouer un coup : ouvre une variante analysée en direct par Stockfish |
+| Échap | quitter la variante (branche), puis revenir à la liste des parties |
+| clic ou glisser une pièce | jouer un coup : ouvre une branche analysée en direct par Stockfish |
+| 💡 Expliquer, ★ Meilleur | meilleure suite après le coup / le coup qu'il fallait, en branche |
 | clic droit glissé | flèche orange (Ctrl : rouge, Maj : verte, Ctrl + Maj : bleue) |
 | clic droit sur une case | case rouge (Ctrl : orange, Maj : verte, Ctrl + Maj : bleue) |
 | même geste, même couleur | retire la flèche ou la case |

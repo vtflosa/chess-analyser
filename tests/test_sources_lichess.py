@@ -137,6 +137,14 @@ def test_fetch_games(api: responses.RequestsMock, ndjson: str) -> None:
     assert [g.meta.game_id for g in games] == ["Partie01", "aiDraw01", "corr0001"]
 
 
+def test_incomplete_game_is_skipped(api: responses.RequestsMock, ndjson: str) -> None:
+    """Une partie incomplète est sautée : les autres arrivent quand même."""
+    broken = json.dumps({"id": "cassee1", "variant": "standard", "status": "mate"})
+    add_export(api, broken + "\n" + ndjson)
+    games = list(LichessSource().fetch_games("joueur_h"))
+    assert [g.meta.game_id for g in games] == ["Partie01", "aiDraw01", "corr0001"]
+
+
 def test_request_parameters(api: responses.RequestsMock, ndjson: str) -> None:
     """La requête demande le JSON avec PGN, ouverture, évaluations et `since` en ms."""
     add_export(api, ndjson)

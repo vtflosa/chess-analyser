@@ -226,12 +226,14 @@ class PositionAnalysis:
 
 
 class MoveCategory(StrEnum):
-    """Catégorie d'un coup, de la meilleure à la pire.
+    """Catégorie d'un coup, dans l'ordre du bilan de Chess.com (de la meilleure à la pire).
 
-    Les catégories négatives suivent Lichess ; `BRILLIANT`, `GREAT`, `BEST`,
-    `EXCELLENT`, `GOOD` et `FORCED` reprennent les notions de Chess.com
-    (heuristiques maison, voir `analysis/classify.py`). `BOOK` : coup de la théorie
-    d'ouverture (livre de Lichess, voir `analysis/book.py`).
+    Noms de Chess.com (choix de Florian) : `GREAT` = « Excellent » (!), `EXCELLENT` =
+    « Très bien » (pouce). Les seuils des fautes sont ceux de Chess.com, les catégories
+    positives des heuristiques maison (voir `analysis/classify.py`). `BOOK` : coup de la
+    théorie d'ouverture (livre de Lichess, voir `analysis/book.py`). `MISS` (« Manqué ») :
+    une faute qui laisse passer une prise ou la punition d'une faute adverse ; sa gravité
+    (imprécision, erreur ou gaffe) est gardée dans `MoveEval.fault`.
     """
 
     BRILLIANT = "brilliant"
@@ -243,29 +245,36 @@ class MoveCategory(StrEnum):
     FORCED = "forced"
     INACCURACY = "inaccuracy"
     MISTAKE = "mistake"
+    MISS = "miss"
     BLUNDER = "blunder"
 
     @property
     def label(self) -> str:
-        """Libellé français pour l'interface."""
+        """Libellé français pour l'interface (noms de Chess.com)."""
         return _CATEGORY_LABELS[self]
 
     @property
     def symbol(self) -> str:
-        """Annotation courte façon PGN (`!!`, `!`, `?!`…), vide si aucune."""
+        """Annotation courte façon PGN (`!!`, `!`, `?!`…, `✗` pour « Manqué »), vide si aucune."""
         return _CATEGORY_SYMBOLS.get(self, "")
+
+    @property
+    def phrase(self) -> str:
+        """Fin de phrase du titre façon Chess.com : « e5 » + « est une gaffe »."""
+        return _CATEGORY_PHRASES[self]
 
 
 _CATEGORY_LABELS = {
     MoveCategory.BRILLIANT: "Brillant",
-    MoveCategory.GREAT: "Très bon coup",
-    MoveCategory.BEST: "Meilleur coup",
-    MoveCategory.EXCELLENT: "Excellent",
+    MoveCategory.GREAT: "Excellent",
+    MoveCategory.BEST: "Meilleur",
+    MoveCategory.EXCELLENT: "Très bien",
     MoveCategory.GOOD: "Bon",
-    MoveCategory.BOOK: "Coup théorique",
+    MoveCategory.BOOK: "Théorique",
     MoveCategory.FORCED: "Forcé",
     MoveCategory.INACCURACY: "Imprécision",
     MoveCategory.MISTAKE: "Erreur",
+    MoveCategory.MISS: "Manqué",
     MoveCategory.BLUNDER: "Gaffe",
 }
 
@@ -274,12 +283,64 @@ _CATEGORY_SYMBOLS = {
     MoveCategory.GREAT: "!",
     MoveCategory.INACCURACY: "?!",
     MoveCategory.MISTAKE: "?",
+    MoveCategory.MISS: "✗",  # pas de signe PGN : celui de l'icône de Chess.com
     MoveCategory.BLUNDER: "??",
 }
 
+_CATEGORY_PHRASES = {
+    MoveCategory.BRILLIANT: "est un coup brillant",
+    MoveCategory.GREAT: "est un excellent coup",
+    MoveCategory.BEST: "est le mieux",
+    MoveCategory.EXCELLENT: "est très bien",
+    MoveCategory.GOOD: "est bon",
+    MoveCategory.BOOK: "est un coup théorique",
+    MoveCategory.FORCED: "est le seul coup",
+    MoveCategory.INACCURACY: "est une imprécision",
+    MoveCategory.MISTAKE: "est une erreur",
+    MoveCategory.MISS: "est un coup manqué",
+    MoveCategory.BLUNDER: "est une gaffe",
+}
+
+# Fautes : ce que « Manqué » peut remplacer (sa gravité, `MoveEval.fault`).
+FAULT_CATEGORIES = frozenset({MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER})
+
+
+class GamePhase(StrEnum):
+    """Phase de jeu d'une position (voir `analysis/phases.py`)."""
+
+    OPENING = "opening"
+    MIDDLEGAME = "middlegame"
+    ENDGAME = "endgame"
+
+    @property
+    def label(self) -> str:
+        """Libellé français : « Ouverture », « Milieu de partie », « Finale »."""
+        return {
+            GamePhase.OPENING: "Ouverture",
+            GamePhase.MIDDLEGAME: "Milieu de partie",
+            GamePhase.ENDGAME: "Finale",
+        }[self]
+
+
+class CoachArrowColor(StrEnum):
+    """Couleur d'une flèche de l'entraîneur (sens des couleurs de Chess.com)."""
+
+    ORANGE = "orange"  # l'idée du coup : menaces, attaque à la découverte, ligne ouverte
+    RED = "red"  # danger : pièce laissée en prise
+    BLUE = "blue"  # la meilleure réponse de l'adversaire après une faute
+
+
+@dataclass(frozen=True, slots=True)
+class CoachArrow:
+    """Flèche de l'entraîneur à dessiner sur la position après le coup (cases `a1`…`h8`)."""
+
+    orig: str
+    dest: str
+    color: CoachArrowColor
+
 
 class MissKind(StrEnum):
-    """Occasion manquée, marquée **en plus** de la catégorie du coup.
+    """Pourquoi un coup est « Manqué » (`MoveCategory.MISS`) : le détail affiché.
 
     - `CAPTURE` : le meilleur coup prenait du matériel (au moins une pièce de plus que
       ce qu'on perd) et le joueur ne l'a pas fait ;
@@ -300,11 +361,17 @@ class MissKind(StrEnum):
 class MoveEval:
     """Évaluation d'un demi-coup joué.
 
-    `ply` commence à 1 (premier coup des blancs). Les évaluations sont du point de vue
+    `ply` est le rang du coup dans la partie, à partir de 1 (premier coup joué, même si la
+    partie part d'une position donnée par une FEN). Les évaluations sont du point de vue
     des blancs (`Score`) ; `eval_after` vaut `None` si la partie est finie après le coup.
-    `win_before` / `win_after` (0 à 100) et `accuracy` sont du point de vue du joueur
-    qui joue le coup. `best_move` et `pv` (UCI) viennent de l'analyse de la position
-    avant le coup.
+    `win_before` / `win_after` (0 à 100, formule de Lichess) et `accuracy` sont du point
+    de vue du joueur qui joue le coup. `best_move` et `pv` (UCI) viennent de l'analyse de
+    la position avant le coup.
+
+    `ep_before` / `ep_after` : chances de gain **selon l'Elo** du joueur (0 à 100), qui
+    décident de la catégorie ; `None` si elles n'ont pas été calculées (mêmes que les win %).
+    `fault` : gravité d'un coup « Manqué » (imprécision, erreur ou gaffe), `None` sinon ;
+    `missed` : pourquoi il est manqué (prise ou occasion).
     """
 
     ply: int
@@ -320,6 +387,14 @@ class MoveEval:
     accuracy: float
     category: MoveCategory
     missed: MissKind | None = None
+    fault: MoveCategory | None = None
+    ep_before: float | None = None
+    ep_after: float | None = None
+
+    @property
+    def severity(self) -> MoveCategory:
+        """Gravité du coup : la faute sous un « Manqué », sinon la catégorie."""
+        return self.fault if self.category is MoveCategory.MISS and self.fault else self.category
 
     @property
     def is_white(self) -> bool:
@@ -328,13 +403,24 @@ class MoveEval:
 
     @property
     def move_number(self) -> int:
-        """Numéro du coup tel qu'affiché (1. e4 e5 → 1 pour les deux demi-coups)."""
-        return (self.ply + 1) // 2
+        """Numéro du coup tel qu'affiché (1. e4 e5 → 1 pour les deux demi-coups), lu dans la
+        FEN : juste aussi pour une partie qui part d'une position donnée."""
+        return int(self.fen_before.split()[5])
 
     @property
     def win_loss(self) -> float:
         """Perte de chances de gain due au coup (0 si le coup ne perd rien)."""
         return max(0.0, self.win_before - self.win_after)
+
+    @property
+    def expected_before(self) -> float:
+        """Chances de gain selon l'Elo avant le coup (win % de Lichess à défaut)."""
+        return self.win_before if self.ep_before is None else self.ep_before
+
+    @property
+    def expected_after(self) -> float:
+        """Chances de gain selon l'Elo après le coup (win % de Lichess à défaut)."""
+        return self.win_after if self.ep_after is None else self.ep_after
 
 
 @dataclass(frozen=True, slots=True)
@@ -472,6 +558,10 @@ class CoachRequest:
     played_text: str = ""
     best_text: str = ""
     reply_text: str = ""
+    # Les premiers coups de la meilleure suite et de la meilleure réponse, en clair : c'est là
+    # que se voit le « pourquoi » (« puis le cavalier noir va de f6 en d5 » : il s'échappe).
+    best_line_text: str = ""
+    reply_line_text: str = ""
     # Faits tactiques calculés (`coach/tactics.py`) : pièces menacées par un coup, pièces
     # laissées en prise après le coup joué, bilan des prises d'une suite. Vides si rien.
     played_threats: str = ""
@@ -480,6 +570,10 @@ class CoachRequest:
     best_material: str = ""
     reply_threats: str = ""
     reply_material: str = ""
+    # Matériel sur l'échiquier avant le coup (« les blancs ont 2 points de plus », « égal ») et
+    # remarque d'occasion manquée en clair, calculée d'après la meilleure suite.
+    material_before: str = ""
+    missed_note: str = ""
 
 
 @dataclass(frozen=True, slots=True)

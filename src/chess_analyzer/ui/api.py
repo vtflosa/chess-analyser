@@ -25,7 +25,8 @@ import chess
 
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.analysis.live import LiveAnalyzer, LiveUpdate, hash_choices
-from chess_analyzer.coach.llm_client import Coach
+from chess_analyzer.coach.claude_code import find_claude
+from chess_analyzer.coach.llm_client import Coach, CoachError
 from chess_analyzer.coach.prompt import build_request
 from chess_analyzer.coach.standard import (
     STANDARD_LABEL,
@@ -35,18 +36,20 @@ from chess_analyzer.coach.standard import (
 )
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
 from chess_analyzer.config.settings import (
+    ARROW_MODES,
     LIVE_MAX_LINES,
     LIVE_TIME_CHOICES,
     Settings,
     cpu_count,
     load_settings,
-    save_settings,
+    update_settings,
 )
 from chess_analyzer.models import (
     CoachStyle,
     GameAnalysis,
     GameMeta,
     MoveCategory,
+    MoveEval,
     Player,
     Site,
     SpeechEngine,
@@ -59,16 +62,19 @@ from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.comment_preparer import CommentPreparer
+from chess_analyzer.ui.game_list import SORT_KEYS, sort_games
 from chess_analyzer.ui.game_view import (
     analysis_view,
     board_state,
     explore_move,
     game_view,
+    play_line,
     position_view,
 )
 from chess_analyzer.ui.serialize import (
     account_to_dict,
     check_to_dict,
+    coach_status_to_dict,
     meta_to_dict,
     player_to_dict,
     summary_to_dict,
@@ -84,9 +90,10 @@ KEPT_AUDIO = 40
 KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
 COACH_CHECK_TTL_S = 600
-# Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian).
+# Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian),
+# « Manqué » compris (une imprécision, une erreur ou une gaffe qui laisse passer une prise).
 PREPARED_CATEGORIES = frozenset(
-    {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER}
+    {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.MISS, MoveCategory.BLUNDER}
 )
 # edge-tts fait partie des dépendances : réinstaller le paquet s'il manque.
 EDGE_INSTALL_HINT = 'pip install -e "."'
@@ -108,6 +115,11 @@ def _player_dict(db: GameDatabase, player: Player) -> dict[str, Any]:
         for site, name in player.accounts
     ]
     return player_to_dict(player, accounts, db.count_games(accounts=player.accounts))
+
+
+def _comment_facts(move: MoveEval) -> tuple[object, ...]:
+    """Ce dont dépend le commentaire d'un coup : s'il change à la réanalyse, on le refait."""
+    return (move.uci, move.category, move.best_move, move.missed, move.fault)
 
 
 def _parse_site(site: str) -> Site:
@@ -164,6 +176,8 @@ class Api:
         self._comment_locks: dict[CommentKey, threading.Lock] = {}
         self._check_lock = threading.Lock()
         self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
+        # Modèle du coach en service (barre d'état), publié dans `state.coach`.
+        self._coach_status: dict[str, Any] | None = None
         # Analyse en direct de la position affichée (son propre moteur) ; résultats finaux
         # gardés par (FEN, Chess960, temps, lignes).
         self._live = live
@@ -187,11 +201,8 @@ class Api:
 
     def set_last_player(self, player_id: int | None) -> None:
         """Mémorise le compte affiché (fichier de paramètres), pour la prochaine ouverture."""
-        settings = load_settings(self._settings_path)
-        save_settings(
-            replace(settings, last_player=int(player_id) if player_id else None),
-            self._settings_path,
-        )
+        last = int(player_id) if player_id else None
+        update_settings(lambda s: replace(s, last_player=last), self._settings_path)
 
     def save_player(
         self, player_id: int | None, lichess: str | None, chesscom: str | None
@@ -230,13 +241,22 @@ class Api:
         return {"deleted_games": deleted}
 
     def list_games(
-        self, player_id: int | None = None, limit: int = 100, offset: int = 0
+        self,
+        player_id: int | None = None,
+        limit: int = 100,
+        offset: int = 0,
+        sort: str = "date",
+        descending: bool = True,
     ) -> dict[str, Any]:
-        """Parties de la plus récente à la plus ancienne : `{total, games}`.
+        """Parties triées sur une colonne de l'accueil (`game_list.SORT_KEYS`), vue depuis
+        le compte : `{total, games}`. Par défaut, de la plus récente à la plus ancienne.
 
         `player_id` garde les parties des comptes de ce joueur (toutes sinon). Chaque partie
         porte son résumé d'analyse (`summary`), ou `None` si elle n'a pas encore été analysée.
+        Le tri porte sur toutes les parties, avant la pagination (`limit`, `offset`).
         """
+        if sort not in SORT_KEYS:
+            raise ValueError(f"Tri inconnu : {sort}")
         with self._db() as db:
             accounts = None
             if player_id:
@@ -244,15 +264,23 @@ class Api:
                 if player is None:
                     raise LookupError(f"Compte introuvable : {player_id}")
                 accounts = player.accounts
-            metas = db.list_games(limit=limit, offset=offset, accounts=accounts)
-            summaries = db.get_report_summaries(m.key for m in metas)
-            total = db.count_games(accounts=accounts)
-        games = []
-        for m in metas:
-            summary = summaries.get(m.key)
-            games.append(
-                meta_to_dict(m) | {"summary": summary_to_dict(summary) if summary else None}
-            )
+            if sort == "date" and descending:  # ordre de la base : pas besoin de tout lire
+                metas = db.list_games(limit=limit, offset=offset, accounts=accounts)
+                summaries = db.get_report_summaries(m.key for m in metas)
+                entries = [(m, summaries.get(m.key)) for m in metas]
+            else:
+                metas = db.list_games(accounts=accounts)
+                summaries = db.get_report_summaries(m.key for m in metas)
+                if accounts is None:  # tous les comptes : couleur de n'importe lequel
+                    accounts = [a for p in db.list_players() for a in p.accounts]
+                ranked = sort_games(
+                    [(m, summaries.get(m.key)) for m in metas], accounts, sort, bool(descending)
+                )
+                entries = ranked[offset : offset + limit]
+            total = db.count_games(accounts=accounts if player_id else None)
+        games = [
+            meta_to_dict(m) | {"summary": summary_to_dict(s, m) if s else None} for m, s in entries
+        ]
         return {"total": total, "games": games}
 
     def open_game(self, site: str, game_id: str, username: str | None = None) -> dict[str, Any]:
@@ -281,24 +309,35 @@ class Api:
         except AnalysisCancelled:
             return None
         with self._cache_lock:
+            previous = self._analyses.get((parsed_site, game_id))
             self._analyses[(parsed_site, game_id)] = (analysis, game.meta, chess960)
             self._analyses.move_to_end((parsed_site, game_id))
             while len(self._analyses) > KEPT_ANALYSES:
                 evicted, _ = self._analyses.popitem(last=False)
                 self._forget_game(*evicted)
                 self._viewers.pop(evicted, None)
-            # Nouvelle analyse : les commentaires précédents peuvent la contredire (le
-            # pool de moteurs n'est pas déterministe sur les coups limites).
-            self._forget_game(parsed_site, game_id)
-        return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960)
+            # Nouvelle analyse : un commentaire pourrait la contredire (le pool de moteurs
+            # n'est pas déterministe sur les coups limites). Il n'est gardé que si le coup
+            # a la même catégorie, le même meilleur coup et la même marque qu'avant : rouvrir
+            # une partie ne redemande pas tous ses commentaires au LLM (quota).
+            before = previous[0].report.moves if previous is not None else ()
+            unchanged = {
+                old.ply
+                for old, new in zip(before, analysis.report.moves, strict=False)
+                if _comment_facts(old) == _comment_facts(new)
+            }
+            self._forget_game(parsed_site, game_id, keep=unchanged)
+        return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960, game.meta)
 
-    def _forget_game(self, site: Site, game_id: str) -> None:
+    def _forget_game(self, site: Site, game_id: str, keep: set[int] | None = None) -> None:
         """Oublie les commentaires d'une partie et leurs verrous (sous `_cache_lock`).
 
-        Un commentaire en cours de calcul pour l'ancienne analyse ne sera pas mis en cache
-        (voir `_compute_comment`) : retirer son verrou ne risque pas de doublon en cache.
+        `keep` : demi-coups dont le commentaire reste valable (coup inchangé après une
+        réanalyse). Un commentaire en cours de calcul pour l'ancienne analyse ne sera pas mis
+        en cache (voir `_compute_comment`) : retirer son verrou ne risque pas de doublon.
         """
-        for key in [k for k in self._comments if k[:2] == (site, game_id)]:
+        keep = keep or set()
+        for key in [k for k in self._comments if k[:2] == (site, game_id) and k[2] not in keep]:
             del self._comments[key]
         for key in [k for k in self._comment_locks if k[:2] == (site, game_id)]:
             del self._comment_locks[key]
@@ -315,6 +354,13 @@ class Api:
         Coup illégal (règles, pièce clouée, roi laissé en échec) : `ValueError` en français.
         """
         return explore_move(fen, uci, bool(chess960))
+
+    def play_line(self, fen: str, ucis: list[str], chess960: bool = False) -> list[dict[str, Any]]:
+        """Suite de coups (UCI) jouée depuis `fen` : les positions, comme `explore_move`.
+
+        Sert aux branches « 💡 Expliquer » et « ★ Meilleur » (meilleure suite de Stockfish).
+        """
+        return play_line(fen, list(ucis), bool(chess960))
 
     def live_analyse(self, fen: str, chess960: bool = False) -> None:
         """Analyse en direct de la position affichée (ne bloque pas).
@@ -434,7 +480,16 @@ class Api:
             if self._coach is None:
                 raise RuntimeError("Coach indisponible")
             request = build_request(analysis, ply, meta, style, chess960, viewer)
-            response = self._coach.comment(request)
+            preferred = self._coach.preferred()
+            pref = (preferred.provider, preferred.model) if preferred else None
+            try:
+                response = self._coach.comment(request)
+            except CoachError as exc:
+                self._set_coach_status(coach_status_to_dict(None, pref, str(exc), "comment"))
+                raise
+            active = (response.provider, response.model)
+            reason = response.failures[0] if response.failures else None
+            self._set_coach_status(coach_status_to_dict(active, pref, reason, "comment"))
             result = {
                 "text": response.text,
                 "provider": response.provider,
@@ -442,6 +497,7 @@ class Api:
                 "model": response.model,
                 "duration_s": response.duration_s,
                 "failures": list(response.failures),
+                "fallback": pref is not None and active != pref,  # modèle de repli
             }
         with self._cache_lock:
             # Partie réanalysée pendant l'appel au LLM : ce commentaire porte sur l'ancienne
@@ -572,13 +628,23 @@ class Api:
                     "id": p.id,
                     "label": p.label,
                     "key_url": p.key_url,
-                    "configured": bool(self._keys and self._keys.has(p.id)),
+                    "needs_key": p.needs_key,
+                    # Claude Code (sans clé) : « configuré » = commande claude installée.
+                    "configured": (
+                        find_claude() is not None
+                        if not p.needs_key
+                        else bool(self._keys and self._keys.has(p.id))
+                    ),
                     "in_chain": p.id in chain,
                 }
                 for p in PROVIDERS
             ],
             "speech": self._speech_settings(settings),
             "sound": {"move": settings.sound.move, "volume": settings.sound.volume},
+            "board": {
+                "arrows": settings.arrows,
+                "arrow_modes": [{"value": k, "label": v} for k, v in ARROW_MODES.items()],
+            },
             "live": {
                 "time_s": settings.live.time_s,
                 "lines": settings.live.lines,
@@ -643,8 +709,7 @@ class Api:
             parsed["edge_voice"] = changes["edge_voice"]
         if "autoplay" in changes:
             parsed["autoplay"] = bool(changes["autoplay"])
-        settings = load_settings(self._settings_path).with_speech(**parsed)
-        save_settings(settings, self._settings_path)
+        update_settings(lambda s: s.with_speech(**parsed), self._settings_path)
         if {"engine", "piper_voice", "edge_voice"} & set(parsed):
             self.prepare_standard_audio()  # phrases standards dans la nouvelle voix
         return self.get_settings()
@@ -662,8 +727,14 @@ class Api:
             if isinstance(volume, bool) or not isinstance(volume, int | float):
                 raise ValueError(f"Volume invalide : {volume}")
             parsed["volume"] = max(0, min(100, round(volume)))
-        settings = load_settings(self._settings_path).with_sound(**parsed)
-        save_settings(settings, self._settings_path)
+        update_settings(lambda s: s.with_sound(**parsed), self._settings_path)
+        return self.get_settings()
+
+    def set_arrows(self, mode: str) -> dict[str, Any]:
+        """Flèches sur l'échiquier : `coach+best`, `best`, `coach` ou `none` (`ARROW_MODES`)."""
+        if mode not in ARROW_MODES:
+            raise ValueError(f"Choix de flèches inconnu : {mode}")
+        update_settings(lambda s: s.with_arrows(mode), self._settings_path)
         return self.get_settings()
 
     def set_live(self, changes: dict[str, Any]) -> dict[str, Any]:
@@ -695,8 +766,7 @@ class Api:
             parsed["threads"] = number("threads", range(1, cpu_count() + 1), "Nombre de cœurs")
         if "hash_mb" in changes:
             parsed["hash_mb"] = number("hash_mb", hash_choices(), "Mémoire")
-        settings = load_settings(self._settings_path).with_live(**parsed)
-        save_settings(settings, self._settings_path)
+        settings = update_settings(lambda s: s.with_live(**parsed), self._settings_path)
         if self._live is not None:
             self._live.update_settings(settings.live)
         return self.get_settings()
@@ -741,7 +811,7 @@ class Api:
             parsed = CoachStyle(style)
         except ValueError as exc:
             raise ValueError(f"Style inconnu : {style}") from exc
-        save_settings(load_settings(self._settings_path).with_style(parsed), self._settings_path)
+        update_settings(lambda s: s.with_style(parsed), self._settings_path)
         return self.get_settings()
 
     def test_coach(self, force: bool = False) -> dict[str, Any] | None:
@@ -757,23 +827,65 @@ class Api:
             now = time.monotonic()
             if not force and self._check and now - self._check[0] < COACH_CHECK_TTL_S:
                 return self._check[1]
+            checks = self._coach.check()
             result = {
                 "checked_at": datetime.now(UTC).isoformat(),
-                "results": [check_to_dict(c) for c in self._coach.check()],
+                "results": [check_to_dict(c) for c in checks],
             }
             self._check = (time.monotonic(), result)
-            return result
+        # Modèle en service d'après le test : le privilégié est le premier qui a sa clé
+        # (même règle que `Coach.preferred`), l'actif le premier qui a répondu.
+        tried = [c for c in checks if c.kind != "no_key"]
+        preferred = tried[0] if tried else None
+        active = next((c for c in tried if c.ok), None)
+        reason = None
+        if preferred is not None and not preferred.ok:
+            reason = f"{provider(preferred.provider).label} : {preferred.reason}"
+        self._set_coach_status(
+            coach_status_to_dict(
+                (active.provider, active.model) if active else None,
+                (preferred.provider, preferred.model) if preferred else None,
+                reason or ("aucune clé API configurée" if preferred is None else None),
+                "test",
+            )
+        )
+        return result
+
+    def coach_status(self) -> dict[str, Any] | None:
+        """Dernier état connu du coach (barre d'état), `None` avant le premier test."""
+        return self._coach_status
+
+    def start_coach_check(self) -> bool:
+        """Teste la chaîne en arrière-plan (au démarrage) ; le résultat arrive dans
+        `state.coach`. `False` sans coach."""
+        if self._coach is None:
+            return False
+        threading.Thread(target=self._startup_check, name="coach-check", daemon=True).start()
+        return True
+
+    def _startup_check(self) -> None:
+        try:
+            self.test_coach()
+        except Exception as exc:  # noqa: BLE001 — affiché dans la barre d'état, jamais levé
+            self._set_coach_status(coach_status_to_dict(None, None, str(exc), "test"))
+
+    def _set_coach_status(self, status: dict[str, Any]) -> None:
+        self._coach_status = status
+        self._publish("coach", status)
 
     def set_coach_models(self, models: Sequence[str]) -> dict[str, Any]:
         """Change l'ordre d'essai de la chaîne : `models` = les modèles actuels, réordonnés.
 
         Enregistré dans le fichier de paramètres et appliqué tout de suite au coach.
         """
-        chain = {m.model: m for m in load_settings(self._settings_path).coach_models}
-        if sorted(models) != sorted(chain):
-            raise ValueError("Ordre invalide : il faut tous les modèles de la chaîne, une fois")
-        settings = load_settings(self._settings_path).with_models([chain[m] for m in models])
-        save_settings(settings, self._settings_path)
+
+        def reorder(current: Settings) -> Settings:
+            chain = {m.model: m for m in current.coach_models}
+            if sorted(models) != sorted(chain):
+                raise ValueError("Ordre invalide : il faut tous les modèles de la chaîne, une fois")
+            return current.with_models([chain[m] for m in models])
+
+        settings = update_settings(reorder, self._settings_path)
         if self._coach is not None:
             self._coach.models = settings.coach_models
         self._check = None  # autre chaîne : à retester
@@ -783,7 +895,8 @@ class Api:
         """Enregistre (ou efface, si vide) la clé d'un fournisseur ; renvoie seulement son état."""
         if self._keys is None:
             raise RuntimeError("Trousseau indisponible")
-        provider(provider_id)  # ValueError si fournisseur inconnu
+        if not provider(provider_id).needs_key:  # ValueError si fournisseur inconnu
+            raise ValueError(f"{provider(provider_id).label} n'a pas de clé API")
         self._keys.set(provider_id, key or "")
         self._check = None  # clé changée : à retester
         return {"provider": provider_id, "configured": self._keys.has(provider_id)}

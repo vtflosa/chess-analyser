@@ -98,7 +98,12 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
 # --- Marquage des coups théoriques ------------------------------------------------------
 
 
-def fake_move(ply: int, category: MoveCategory, missed: MissKind | None = None) -> MoveEval:
+def fake_move(
+    ply: int,
+    category: MoveCategory,
+    missed: MissKind | None = None,
+    fault: MoveCategory | None = None,
+) -> MoveEval:
     return MoveEval(
         ply=ply,
         san="e4",
@@ -113,14 +118,16 @@ def fake_move(ply: int, category: MoveCategory, missed: MissKind | None = None) 
         accuracy=100.0,
         category=category,
         missed=missed,
+        fault=fault,
     )
 
 
 def test_mark_book_moves() -> None:
-    """Dans le livre : bons coups et imprécisions → théorique ; erreurs et gaffes gardées."""
+    """Dans le livre : bons coups et imprécisions (même « Manqué ») → théorique ; erreurs et
+    gaffes gardées, « Manqué » compris."""
     moves = [
         fake_move(1, MoveCategory.BEST),
-        fake_move(2, MoveCategory.INACCURACY, MissKind.OPPORTUNITY),
+        fake_move(2, MoveCategory.MISS, MissKind.OPPORTUNITY, MoveCategory.INACCURACY),
         fake_move(3, MoveCategory.MISTAKE),
         fake_move(4, MoveCategory.GOOD),  # hors du livre (3 demi-coups théoriques)
     ]
@@ -131,5 +138,7 @@ def test_mark_book_moves() -> None:
         MoveCategory.MISTAKE,
         MoveCategory.GOOD,
     ]
-    assert marked[1].missed is None
+    assert (marked[1].missed, marked[1].fault) == (None, None)
     assert marked[1].accuracy == moves[1].accuracy
+    missed_blunder = fake_move(1, MoveCategory.MISS, MissKind.CAPTURE, MoveCategory.BLUNDER)
+    assert mark_book_moves([missed_blunder], 1) == [missed_blunder]

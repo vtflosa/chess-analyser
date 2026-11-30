@@ -1,13 +1,14 @@
 """Appel du LLM avec une chaîne de modèles et un repli automatique.
 
-`Coach.comment(request)` essaie les modèles de la chaîne dans l'ordre (par défaut Gemini →
-Groq) : un fournisseur sans clé API est sauté, une erreur (quota 429, clé
+`Coach.comment(request)` essaie les modèles de la chaîne dans l'ordre (par défaut Claude Code
+→ Claude par clé API → Gemini → Groq) : un fournisseur sans clé API (ou Claude Code non
+installé) est sauté, une erreur (quota 429, clé
 refusée, délai, panne) fait passer au suivant. Le texte est nettoyé pour la lecture à voix
 haute (pas de markdown).
 
 `Coach` ne dépend pas de litellm : il passe par un `LLMClient`. `LiteLLMClient` (le vrai)
 importe litellm au premier appel seulement (≈ 5 s d'import) et traduit ses exceptions en
-`ProviderError`.
+`ProviderError`. Claude Code (abonnement, sans clé) passe par `claude_code.ClaudeCodeClient`.
 
 Test manuel (analyse la partie avec Stockfish, puis commente un demi-coup) :
 
@@ -19,9 +20,10 @@ import re
 import sys
 import time
 from collections.abc import Sequence
+from concurrent.futures import Future
 from typing import Any, Protocol
 
-from chess_analyzer.config.secrets import KeyStore, provider
+from chess_analyzer.config.secrets import CLAUDE_CODE, KeyStore, provider
 from chess_analyzer.models import (
     CoachModel,
     CoachRequest,
@@ -30,6 +32,11 @@ from chess_analyzer.models import (
     ModelCheck,
 )
 
+# Commentaire (choix de Florian) : chaque modèle a QUICK_TIMEOUT_S pour répondre, sinon on
+# lance le suivant **sans abandonner** l'appel lent (le premier qui répond l'emporte). Si
+# aucun n'a répondu après le dernier, on attend encore jusqu'à DEFAULT_TIMEOUT_S. Mesuré
+# (28/11/2026) : Groq < 1,5 s, Gemini lite 0,9 à 4,4 s.
+QUICK_TIMEOUT_S = 6.0
 DEFAULT_TIMEOUT_S = 30.0
 # Test des clés (⚙ Paramètres) : un modèle qui marche répond en moins d'une seconde ; au-delà
 # de 4 s il est déclaré « délai dépassé » (choix de Florian), les autres s'affichent quand même.
@@ -39,6 +46,12 @@ CHECK_DETAIL_MAX = 300
 # Large : certains modèles (Gemini récents, gpt-oss) « réfléchissent » sur ce budget.
 MAX_TOKENS = 2048
 TEMPERATURE = 0.4
+# Claude : meilleur rapport vitesse / qualité du banc d'essai v7 (29/11/2026, 58 positions,
+# arbitre Opus à l'aveugle) : Sonnet effort low, 8,1/10, 3,4 s, aussi juste que medium et
+# qu'Opus. Même réglage par l'abonnement (Claude Code) et par clé API. Sonnet 5.5 refuse une
+# température autre que 1 : elle n'est pas envoyée aux modèles Claude.
+CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_EFFORT = "low"
 
 KIND_LABELS = {
     "rate_limit": "quota dépassé",
@@ -49,8 +62,30 @@ KIND_LABELS = {
     "bad_request": "requête refusée",
     "billing": "abonnement ou crédit requis",
     "empty": "réponse vide",
+    "not_installed": "Claude Code non installé",
     "other": "erreur",
 }
+
+
+# Claude Code n'a pas de clé : ses erreurs disent quoi faire (messages vérifiés le 29/11/2026 :
+# « Not logged in · Please run /login », « You've hit your 5-hour limit · resets 2pm »).
+CLAUDE_CODE_LABELS = {
+    "auth": "connexion à refaire : lance claude dans un terminal, puis /login",
+    "rate_limit": "limite de l'abonnement atteinte",
+    "not_installed": "non installé",
+}
+_RESET = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)", re.IGNORECASE)
+
+
+def failure_reason(provider_id: str, kind: str, message: str = "") -> str:
+    """Raison d'un échec en français, pour l'interface (heure de reprise de l'abonnement)."""
+    if provider_id != CLAUDE_CODE or kind not in CLAUDE_CODE_LABELS:
+        return KIND_LABELS.get(kind, kind)
+    reason = CLAUDE_CODE_LABELS[kind]
+    if kind == "rate_limit" and (match := _RESET.search(message)):
+        hour = int(match[1]) % 12 + (12 if match[3].lower() == "pm" else 0)
+        reason += f" (reprise à {hour} h{f' {match[2]}' if match[2] else ''})"
+    return reason
 
 
 class ProviderError(Exception):
@@ -71,6 +106,13 @@ class LLMClient(Protocol):
     def complete(
         self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
     ) -> str: ...
+
+
+def model_params(model: str) -> dict[str, Any]:
+    """Réglages propres au modèle : effort pour Claude (pas de température), sinon température."""
+    if model.startswith("anthropic/"):
+        return {"reasoning_effort": CLAUDE_EFFORT}  # litellm → output_config.effort
+    return {"temperature": TEMPERATURE}
 
 
 def preload() -> None:
@@ -103,8 +145,8 @@ class LiteLLMClient:
                 api_key=api_key,
                 timeout=timeout,
                 num_retries=0,  # le repli se fait sur le modèle suivant
-                temperature=TEMPERATURE,
                 max_tokens=MAX_TOKENS,
+                **model_params(model),
             )
         except Exception as exc:
             # 402 : clé valide mais compte sans forfait ni crédit (ex. Mistral sans
@@ -127,6 +169,22 @@ _MARKDOWN = [
     # Apostrophe tapée en accent grave ou aigu entre deux lettres (« C`est ») : sans ça, le
     # nettoyage du code markdown donnait « C est » (vu avec Gemini, comparaison du 28/11/2026).
     (re.compile(r"(?<=\w)[`´](?=\w)"), "'"),
+    # Apostrophe remplacée par une espace (« C est », « d ailleurs », « qu il » : Gemini lite,
+    # une réponse sur trois, comparaison v4 du 28/11/2026). Seulement devant les mots qui
+    # suivent d'ordinaire une élision, et pas après « colonne », « case », « rangée », « en » ou
+    # un nom de pièce (« la colonne d est ouverte », « le pion c est pris »).
+    (
+        re.compile(
+            r"(?<![Cc]olonne )(?<![Cc]ase )(?<![Rr]angée )(?<!\ben )(?<![Pp]ion )(?<![Ff]ou )"
+            r"(?<![Tt]our )(?<![Dd]ame )(?<![Rr]oi )(?<![Cc]avalier )"
+            r"\b([CcDdJjLlMmNnSsTt]|[Qq]u|[Jj]usqu|[Ll]orsqu|[Pp]uisqu) "
+            r"(?=(?:est|était|étaient|ai|avait|avais|aurait|il|ils|elle|elles|on|un|une"
+            r"|en|y|autre|autres|avantage|adversaire|attaque|ailleurs|échange|échec|échiquier"
+            r"|idée|instant|ouverture|occasion|habitude|abord|accord|ici|à|erreur"
+            r"|imprécision|équilibre|issue|immense|important|importante|aide|essentiel)\b)"
+        ),
+        r"\1'",
+    ),
     (re.compile(r"[*_`#]+"), ""),  # gras, italique, code, titres
     (re.compile(r"^\s*(?:[-•]|\d+\.)\s+", re.MULTILINE), ""),  # puces et listes numérotées
     (re.compile(r"\s+"), " "),  # retours à la ligne et espaces multiples
@@ -149,43 +207,133 @@ class Coach:
         keys: KeyStore,
         client: LLMClient | None = None,
         timeout: float = DEFAULT_TIMEOUT_S,
+        quick_timeout: float = QUICK_TIMEOUT_S,
+        claude_code: Any = None,
     ) -> None:
+        """`claude_code` : client de Claude Code (`ClaudeCodeClient` par défaut), avec
+        `available()` ; les autres fournisseurs passent par `client` (litellm par défaut)."""
         self.models = tuple(models)
         self._keys = keys
         self._client = client
+        self._claude_code = claude_code
         self._timeout = timeout
+        self._quick_timeout = quick_timeout
+
+    def _credential(self, m: CoachModel) -> str | None:
+        """Clé du modèle (`""` pour Claude Code installé), ou `None` s'il faut le sauter."""
+        if m.provider == CLAUDE_CODE:
+            return "" if self._claude_code_client().available() else None
+        return self._keys.get(m.provider) or None
+
+    def preferred(self) -> CoachModel | None:
+        """Modèle privilégié : le premier de la chaîne qui a sa clé (ou Claude Code installé).
+
+        Un maillon sans clé est un choix (fournisseur non utilisé), pas une panne : il ne
+        compte pas. Si un autre modèle répond, c'est un **repli**.
+        """
+        return next((m for m in self.models if self._credential(m) is not None), None)
+
+    def _claude_code_client(self) -> Any:
+        if self._claude_code is None:
+            from chess_analyzer.coach.claude_code import ClaudeCodeClient
+
+            self._claude_code = ClaudeCodeClient()
+        return self._claude_code
+
+    def _client_for(self, m: CoachModel) -> LLMClient:
+        if m.provider == CLAUDE_CODE:
+            return self._claude_code_client()  # type: ignore[no-any-return]
+        if self._client is None:
+            self._client = LiteLLMClient()
+        return self._client
 
     def comment(self, request: CoachRequest) -> CoachResponse:
-        """Commentaire du coup ; `CoachError` si aucun modèle n'a pu répondre."""
+        """Commentaire du coup ; `CoachError` si aucun modèle n'a pu répondre.
+
+        Les modèles sont essayés dans l'ordre ; un modèle qui ne répond pas en
+        `quick_timeout` secondes laisse sa place au suivant, mais son appel continue : la
+        première bonne réponse, d'où qu'elle vienne, est gardée. Après le dernier modèle, on
+        attend les appels encore en cours jusqu'à `timeout` secondes (échéance stricte :
+        litellm dépasse parfois son propre délai).
+        """
+        from concurrent.futures import ThreadPoolExecutor
+
         from chess_analyzer.coach.prompt import build_messages
 
         messages = build_messages(request)
-        failures: list[str] = []
-        tried = 0
-        for m in self.models:
-            key = self._keys.get(m.provider)
-            if not key:
-                continue
-            tried += 1
-            if self._client is None:
-                self._client = LiteLLMClient()
-            started = time.monotonic()
-            try:
-                text = clean_text(self._client.complete(messages, m.model, key, self._timeout))
-            except ProviderError as exc:
-                failures.append(f"{_label(m.provider)} : {KIND_LABELS.get(exc.kind, exc.kind)}")
-                continue
-            if not text:
-                failures.append(f"{_label(m.provider)} : {KIND_LABELS['empty']}")
-                continue
-            return CoachResponse(
-                text, m.provider, m.model, round(time.monotonic() - started, 2), tuple(failures)
-            )
-        if tried == 0:
+        chain = [(m, key) for m in self.models if (key := self._credential(m)) is not None]
+        if not chain:
             raise CoachError(
-                "Aucune clé API configurée pour le coach : ajoute-en une dans ⚙ Paramètres."
+                "Aucune clé API configurée pour le coach (ni Claude Code installé) : "
+                "ajoute-en une dans ⚙ Paramètres."
             )
+        timeout = self._timeout
+
+        def call(model: CoachModel, key: str) -> str:
+            client = self._client_for(model)
+            return clean_text(client.complete(messages, model.model, key, timeout))
+
+        failures: list[str] = []
+        pending: dict[Future[str], tuple[CoachModel, float]] = {}
+        # Threads non attendus à la sortie : un appel lent se termine seul en arrière-plan.
+        pool = ThreadPoolExecutor(max_workers=len(chain), thread_name_prefix="coach")
+        try:
+            for m, key in chain:
+                pending[pool.submit(call, m, key)] = (m, time.monotonic())
+                response = self._first_answer(pending, self._quick_timeout, failures)
+                if response:
+                    return response
+            response = self._first_answer(pending, timeout, failures)
+            if response:
+                return response
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        for m, _ in pending.values():
+            failures.append(f"{_label(m.provider)} : {KIND_LABELS['timeout']}")
         raise CoachError("Commentaire impossible — " + " · ".join(failures))
+
+    @staticmethod
+    def _first_answer(
+        pending: dict[Future[str], tuple[CoachModel, float]],
+        wait_s: float,
+        failures: list[str],
+    ) -> CoachResponse | None:
+        """Attend au plus `wait_s` la première bonne réponse parmi les appels en cours.
+
+        Les appels terminés en échec sont retirés de `pending` et notés dans `failures` ;
+        un appel lent qui répond pendant l'attente d'un suivant l'emporte. Les modèles
+        encore en cours au moment de la réponse sont signalés « délai dépassé ».
+        """
+        from concurrent.futures import FIRST_COMPLETED, wait
+
+        deadline = time.monotonic() + wait_s
+        while pending and (left := deadline - time.monotonic()) > 0:
+            done, _ = wait(pending, timeout=left, return_when=FIRST_COMPLETED)
+            for future in done:
+                m, started = pending.pop(future)
+                try:
+                    text = future.result()
+                except ProviderError as exc:
+                    reason = failure_reason(m.provider, exc.kind, str(exc))
+                    failures.append(f"{_label(m.provider)} : {reason}")
+                    continue
+                except Exception:  # noqa: BLE001 — erreur inattendue : on passe au suivant
+                    failures.append(f"{_label(m.provider)} : {KIND_LABELS['other']}")
+                    continue
+                if not text:
+                    failures.append(f"{_label(m.provider)} : {KIND_LABELS['empty']}")
+                    continue
+                slow = [
+                    f"{_label(p.provider)} : {KIND_LABELS['timeout']}" for p, _ in pending.values()
+                ]
+                return CoachResponse(
+                    text,
+                    m.provider,
+                    m.model,
+                    round(time.monotonic() - started, 2),
+                    tuple(failures + slow),
+                )
+        return None
 
     def check(self, timeout: float = CHECK_TIMEOUT_S) -> list[ModelCheck]:
         """Teste chaque modèle de la chaîne (en parallèle) : répond-il avec sa clé ?
@@ -195,23 +343,20 @@ class Coach:
         """
         from concurrent.futures import ThreadPoolExecutor, wait
 
-        if self._client is None:
-            self._client = LiteLLMClient()
-        client = self._client
-
         def one(m: CoachModel) -> ModelCheck:
-            key = self._keys.get(m.provider)
-            if not key:
-                return ModelCheck(m.provider, m.model, False, "no_key", "sans clé : sauté")
+            key = self._credential(m)
+            if key is None:
+                reason = "non installé : sauté" if m.provider == CLAUDE_CODE else "sans clé : sauté"
+                return ModelCheck(m.provider, m.model, False, "no_key", reason)
             started = time.monotonic()
             try:
-                text = client.complete(CHECK_PROMPT, m.model, key, timeout)
+                text = self._client_for(m).complete(CHECK_PROMPT, m.model, key, timeout)
             except ProviderError as exc:
-                detail = str(exc).replace(key, "<clé>")[:CHECK_DETAIL_MAX]
-                reason = KIND_LABELS.get(exc.kind, exc.kind)
+                detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
+                reason = failure_reason(m.provider, exc.kind, str(exc))
                 return ModelCheck(m.provider, m.model, False, exc.kind, reason, detail)
             except Exception as exc:  # noqa: BLE001 — erreur inattendue : affichée, pas levée
-                detail = str(exc).replace(key, "<clé>")[:CHECK_DETAIL_MAX]
+                detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
                 return ModelCheck(m.provider, m.model, False, "other", KIND_LABELS["other"], detail)
             duration = round(time.monotonic() - started, 2)
             if not text.strip():
@@ -221,7 +366,9 @@ class Coach:
         models = list(self.models)
         if not models:
             return []
-        if isinstance(client, LiteLLMClient):
+        if any(m.provider != CLAUDE_CODE for m in models) and (
+            self._client is None or isinstance(self._client, LiteLLMClient)
+        ):
             import litellm  # noqa: F401 — import (≈ 4 s) avant de lancer le chronomètre
 
         # Échéance stricte : litellm ne respecte pas toujours `timeout` (vu : 31 s pour 10).
@@ -244,6 +391,11 @@ class Coach:
             )
             for f, m in zip(futures, models, strict=True)
         ]
+
+
+def _hide(text: str, key: str) -> str:
+    """Message sans la clé (Claude Code n'en a pas : `key` vide, rien à masquer)."""
+    return text.replace(key, "<clé>") if key else text
 
 
 def _label(provider_id: str) -> str:

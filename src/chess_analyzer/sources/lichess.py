@@ -123,7 +123,10 @@ def _translate_errors(stream: Iterator[Any], username: str) -> Iterator[Mapping[
 
 def _to_games(raw: Iterator[Mapping[str, Any]]) -> Iterator[Game]:
     for data in raw:
-        game = game_from_json(data)
+        try:
+            game = game_from_json(data)
+        except (SourceError, ValueError):
+            continue  # partie incomplète : sautée, sans arrêter toute la mise à jour
         if game is not None:
             yield game
 

@@ -99,3 +99,15 @@ def test_standard_comment_for_viewer() -> None:
     analysis = GameAnalysis(report=report, positions=())
     assert standard_comment_for(analysis, 1, viewer="black") in OPPONENT_PHRASES[MoveCategory.BOOK]
     assert standard_comment_for(analysis, 1, viewer="white") in PHRASES[MoveCategory.BOOK]
+
+
+def test_tres_bien_phrases_follow_chesscom_names() -> None:
+    """« Très bien » (catégorie EXCELLENT, nom de Chess.com) : ses phrases le disent ; les
+    catégories commentées par le LLM (Excellent, Manqué…) n'ont pas de phrase standard."""
+    from chess_analyzer.coach.standard import OPPONENT_PHRASES, PHRASES
+
+    assert MoveCategory.EXCELLENT.label == "Très bien"
+    assert all("très bien" in p.lower() for p in PHRASES[MoveCategory.EXCELLENT])
+    assert any("très bien" in p.lower() for p in OPPONENT_PHRASES[MoveCategory.EXCELLENT])
+    for category in (MoveCategory.GREAT, MoveCategory.MISS, MoveCategory.BLUNDER):
+        assert category not in PHRASES and category not in OPPONENT_PHRASES

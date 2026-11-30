@@ -9,8 +9,8 @@ Exemple :
     [coach]
     style = "coach"   # coach | short | detailed
     models = [
-      { provider = "gemini", model = "gemini/gemini-flash-latest" },
       { provider = "gemini", model = "gemini/gemini-flash-lite-latest" },
+      { provider = "groq", model = "groq/openai/gpt-oss-120b" },
     ]
 
     [speech]
@@ -29,6 +29,9 @@ Exemple :
     threads = 7                         # cœurs utilisés (1 à os.cpu_count())
     hash_mb = 64                        # mémoire de Stockfish : 16 à 1024 Mo
 
+    [board]
+    arrows = "coach+best"               # coach+best | best | coach | none
+
 Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
 
 Test manuel :
@@ -37,8 +40,10 @@ Test manuel :
 """
 
 import os
+import tempfile
+import threading
 import tomllib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -48,11 +53,19 @@ import tomli_w
 from chess_analyzer.config.secrets import PROVIDER_IDS
 from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
-# Chaîne par défaut (gratuite) : on passe au suivant sur 429, clé absente ou panne.
+# Chaîne par défaut : on passe au suivant sur 429, clé absente (Claude Code non installé) ou
+# panne. Ordre (choix de Florian : meilleur rapport vitesse / qualité, banc d'essai v7 du
+# 29/11/2026, 58 positions, arbitre Opus à l'aveugle, note /10, erreurs graves, temps médian) :
+# 1. Claude Code, Sonnet low par l'abonnement, sans clé : 8,1, 2 %, 3,4 s ;
+# 2. le même par clé API (≈ 0,005 $ le commentaire) ;
+# 3. Gemini flash-lite (gratuit) : 5,3, 7 %, 4,0 s, juste mais vague ;
+# 4. Gemini flash (gratuit) : 7,2 mais 1 réponse sur 23 (503, délais, quota du jour) ;
+# 5. gpt-oss-120b (Groq, gratuit) : 4,2, 57 % d'erreurs graves, gardé en dernier recours.
 DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
-    CoachModel("gemini", "gemini/gemini-flash-latest"),
-    # Plus léger, même clé : prend le relais quand gemini-flash est surchargé (503).
+    CoachModel("claude-code", "claude-sonnet-5-5"),
+    CoachModel("anthropic", "anthropic/claude-sonnet-5-5"),
     CoachModel("gemini", "gemini/gemini-flash-lite-latest"),
+    CoachModel("gemini", "gemini/gemini-flash-latest"),
     CoachModel("groq", "groq/openai/gpt-oss-120b"),
 )
 
@@ -113,6 +126,18 @@ class LiveSettings:
     hash_mb: int = 64
 
 
+# Flèches sur l'échiquier (choix de Florian, réglage de la revue de Chess.com) : meilleurs
+# coups de Stockfish (vert, épaisseur selon leur écart) et flèches de l'entraîneur (orange,
+# rouge, bleu).
+ARROW_MODES: dict[str, str] = {
+    "coach+best": "Entraîneur + meilleurs coups",
+    "best": "Meilleurs coups",
+    "coach": "Entraîneur",
+    "none": "Aucune",
+}
+DEFAULT_ARROWS = "coach+best"
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     """Paramètres modifiables par l'utilisateur."""
@@ -124,6 +149,8 @@ class Settings:
     live: LiveSettings = field(default_factory=LiveSettings)
     # Compte affiché à la dernière utilisation (`None` : tous les comptes).
     last_player: int | None = None
+    # Flèches sur l'échiquier : une clé de `ARROW_MODES`.
+    arrows: str = DEFAULT_ARROWS
 
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
@@ -144,6 +171,12 @@ class Settings:
     def with_sound(self, **changes: Any) -> "Settings":
         """Copie avec le son des pièces modifié (`move`, `volume`)."""
         return replace(self, sound=replace(self.sound, **changes))
+
+    def with_arrows(self, mode: str) -> "Settings":
+        """Copie avec un autre choix de flèches (clé de `ARROW_MODES`)."""
+        if mode not in ARROW_MODES:
+            raise ValueError(f"Choix de flèches inconnu : {mode}")
+        return replace(self, arrows=mode)
 
 
 def default_settings_path() -> Path:
@@ -237,7 +270,13 @@ def load_settings(path: Path | None = None) -> Settings:
         sound=_parse_sound(data.get("sound")),
         live=_parse_live(data.get("live")),
         last_player=_parse_last_player(data.get("ui")),
+        arrows=_parse_arrows(data.get("board")),
     )
+
+
+def _parse_arrows(value: Any) -> str:
+    mode = value.get("arrows") if isinstance(value, dict) else None
+    return mode if isinstance(mode, str) and mode in ARROW_MODES else DEFAULT_ARROWS
 
 
 def _parse_last_player(value: Any) -> int | None:
@@ -247,8 +286,27 @@ def _parse_last_player(value: Any) -> int | None:
     )
 
 
+# Les appels pywebview tournent chacun dans leur thread : une modification (lire, changer,
+# écrire) se fait sous ce verrou, pour qu'une autre ne l'écrase pas entre-temps.
+_LOCK = threading.RLock()
+
+
+def update_settings(change: Callable[[Settings], Settings], path: Path | None = None) -> Settings:
+    """Lit les paramètres, applique `change` et enregistre le résultat, sans course possible
+    avec une autre modification ; renvoie les nouveaux paramètres."""
+    with _LOCK:
+        settings = change(load_settings(path))
+        save_settings(settings, path)
+        return settings
+
+
 def save_settings(settings: Settings, path: Path | None = None) -> Path:
-    """Écrit les paramètres (crée le dossier si besoin) ; renvoie le chemin du fichier."""
+    """Écrit les paramètres (crée le dossier si besoin) ; renvoie le chemin du fichier.
+
+    Écriture dans un fichier temporaire puis renommage : une lecture simultanée voit
+    l'ancien fichier ou le nouveau, jamais un fichier vide ou à moitié écrit (qui donnerait
+    les valeurs par défaut).
+    """
     path = path or default_settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     data = {
@@ -269,10 +327,20 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
             "threads": settings.live.threads,
             "hash_mb": settings.live.hash_mb,
         },
+        "board": {"arrows": settings.arrows},
     }
     if settings.last_player is not None:  # TOML n'a pas de valeur nulle
         data["ui"] = {"last_player": settings.last_player}
-    path.write_text(tomli_w.dumps(data), encoding="utf-8")
+    text = tomli_w.dumps(data)
+    with _LOCK:
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".config-", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
     return path
 
 
@@ -296,6 +364,7 @@ def main() -> int:
         f"Analyse en direct : {lv.time_s} s, {lv.lines} ligne(s), "
         f"{lv.threads} / {cpu_count()} cœurs, {lv.hash_mb} Mo"
     )
+    print(f"Flèches : {ARROW_MODES[settings.arrows]}")
     return 0
 
 

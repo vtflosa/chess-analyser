@@ -73,7 +73,7 @@ def _undefended(piece_type: chess.PieceType) -> str:
     return "non défendue" if _NAMES[piece_type][1] == "f" else "non défendu"
 
 
-def _threat(board: chess.Board, attacker: chess.Square, target: chess.Square) -> str | None:
+def threat(board: chess.Board, attacker: chess.Square, target: chess.Square) -> str | None:
     """Pourquoi la pièce en `target` est menacée par celle en `attacker` (ou `None`)."""
     piece = board.piece_at(target)
     by = board.piece_at(attacker)
@@ -103,7 +103,7 @@ def threats_text(board: chess.Board, move: chess.Move) -> str:
         piece = after.piece_at(target)
         if piece is None or piece.color == mover.color:
             continue
-        reason = _threat(after, square, target)
+        reason = threat(after, square, target)
         if reason:
             label = f"{_piece_on(piece, target)} ({reason})"
             threatened.append((PIECE_VALUES[piece.piece_type], label))
@@ -162,12 +162,10 @@ def line_moves(board: chess.Board, pv: Sequence[str]) -> list[chess.Move]:
     return moves
 
 
-def material_text(board: chess.Board, pv: Sequence[str]) -> str:
-    """Bilan des prises le long de la suite `pv` (UCI) jouée depuis `board`.
-
-    Ex. « les noirs prennent une tour ; les blancs prennent un fou et un pion : +1 pour les
-    noirs ». Vide si la suite ne prend rien.
-    """
+def _line_captures(
+    board: chess.Board, pv: Sequence[str]
+) -> tuple[dict[chess.Color, Counter[chess.PieceType]], dict[chess.Color, list[chess.PieceType]]]:
+    """Pièces prises et promotions de chaque camp le long de la suite (`line_moves`)."""
     taken: dict[chess.Color, Counter[chess.PieceType]] = {
         chess.WHITE: Counter(),
         chess.BLACK: Counter(),
@@ -183,23 +181,87 @@ def material_text(board: chess.Board, pv: Sequence[str]) -> str:
         if move.promotion:
             promoted[mover].append(move.promotion)
         current.push(move)
+    return taken, promoted
+
+
+def _gain(taken: Counter[chess.PieceType], promoted: Sequence[chess.PieceType]) -> int:
+    return sum(PIECE_VALUES[t] * n for t, n in taken.items()) + sum(
+        PIECE_VALUES[t] - 1 for t in promoted
+    )
+
+
+def material_net(board: chess.Board, pv: Sequence[str]) -> int:
+    """Bilan matériel de la suite `pv` en points, du point de vue des blancs (> 0 : gain blanc)."""
+    taken, promoted = _line_captures(board, pv)
+    return _gain(taken[chess.WHITE], promoted[chess.WHITE]) - _gain(
+        taken[chess.BLACK], promoted[chess.BLACK]
+    )
+
+
+def material_text(board: chess.Board, pv: Sequence[str]) -> str:
+    """Bilan des prises le long de la suite `pv` (UCI) jouée depuis `board`.
+
+    Ex. « les noirs prennent une tour ; les blancs prennent un fou et un pion : +1 pour les
+    noirs ». Vide si la suite ne prend rien.
+    """
+    taken, promoted = _line_captures(board, pv)
     if not any(taken.values()) and not any(promoted.values()):
         return ""
     parts = []
-    gain = {}
     for color in (board.turn, not board.turn):  # le camp au trait d'abord
         pieces = sorted(taken[color].items(), key=lambda item: -PIECE_VALUES[item[0]])
         if pieces:
             parts.append(f"{_side(color)} prennent {_join([_count(t, n) for t, n in pieces])}")
         for piece_type in promoted[color]:
             parts.append(f"un pion {'blanc' if color else 'noir'} devient {_count(piece_type, 1)}")
-        gain[color] = sum(PIECE_VALUES[t] * n for t, n in taken[color].items()) + sum(
-            PIECE_VALUES[t] - 1 for t in promoted[color]
-        )
-    net = gain[chess.WHITE] - gain[chess.BLACK]
+    net = material_net(board, pv)
     verdict = (
-        "matériel égal au bout de la suite"
+        "échange égal, aucun camp ne gagne de matériel dans cette suite"
         if net == 0
         else f"+{abs(net)} pour {_side(chess.WHITE if net > 0 else chess.BLACK)}"
     )
     return f"{' ; '.join(parts)} : {verdict}"
+
+
+def material_balance(board: chess.Board) -> int:
+    """Matériel sur l'échiquier (rois exclus), en points, du point de vue des blancs."""
+    return sum(
+        PIECE_VALUES[p.piece_type] * (1 if p.color == chess.WHITE else -1)
+        for p in board.piece_map().values()
+    )
+
+
+def _ahead(diff: int) -> str:
+    """« les blancs ont 2 points de plus », « égal », d'après un écart du point de vue des blancs."""
+    if diff == 0:
+        return "égal"
+    points = "point" if abs(diff) == 1 else "points"
+    return f"{_side(chess.WHITE if diff > 0 else chess.BLACK)} ont {abs(diff)} {points} de plus"
+
+
+def material_balance_text(board: chess.Board) -> str:
+    """Matériel sur l'échiquier (rois exclus) : « les blancs ont 2 points de plus », « égal »."""
+    return _ahead(material_balance(board))
+
+
+def missed_capture_text(board: chess.Board, best: chess.Move, pv: Sequence[str]) -> str:
+    """La prise manquée et le matériel **sur l'échiquier** au bout de la meilleure suite.
+
+    Le gain de la suite seul trompe : prendre une tour en en rendant une, ou reprendre une
+    pièce quand on était en retard, ne donne aucun avantage (vu dans les comparaisons v3/v4 :
+    les modèles annonçaient « un avantage matériel »). Ex. « le meilleur coup prenait la tour
+    blanche en e6 ; au bout de la meilleure suite, le matériel redevenait égal ».
+    """
+    if board.is_en_passant(best):
+        captured = chess.Piece(chess.PAWN, not board.turn)
+        square = best.to_square + (-8 if board.turn == chess.WHITE else 8)
+    else:
+        piece = board.piece_at(best.to_square)
+        if piece is None or piece.color == board.turn:
+            return ""
+        captured, square = piece, best.to_square
+    what = f"le meilleur coup prenait {_piece_on(captured, square)}"
+    after = material_balance(board) + material_net(board, pv)
+    if after == 0:
+        return f"{what} ; au bout de la meilleure suite, le matériel redevenait égal"
+    return f"{what} ; au bout de la meilleure suite, {_ahead(after)}"

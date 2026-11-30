@@ -12,14 +12,19 @@
   --draw: #8a8784;
   --border: #3d3a37;
   --radius: 4px;
-  /* Couleurs des catégories (graphique, symboles, compteurs). */
-  --brilliant: #26c2a3;
-  --great: #5c8bb0;
-  --inaccuracy: #e6b800;
-  --mistake: #e68a00;
-  --blunder: #df5353;
-  --missed-capture: #b065e0;
-  --missed-opportunity: #3d8be0;
+  /* Couleurs des catégories de Chess.com (relevées sur ses captures ; mêmes valeurs dans
+     js/icons.js pour les icônes et le graphique). */
+  --brilliant: #1baca6;
+  --great: #749bbf;
+  --best: #81b64c;
+  --excellent: #81b64c;
+  --good: #95af8a;
+  --book: #d5a47d;
+  --forced: #97a3ad;
+  --inaccuracy: #f7c631;
+  --mistake: #ffa459;
+  --miss: #ff7769;
+  --blunder: #fa412d;
   font-size: 14px;
   /* Listes déroulantes et barres de défilement natives en sombre (GTK/WebKit). */
   color-scheme: dark;
@@ -124,6 +129,12 @@ table.games th {
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
+table.games th[data-sort] { cursor: pointer; user-select: none; }
+table.games th[data-sort]:hover { color: var(--text); }
+table.games th[aria-sort="ascending"],
+table.games th[aria-sort="descending"] { color: var(--text); }
+table.games th[aria-sort="ascending"]::after { content: " ▲"; font-size: 0.7em; }
+table.games th[aria-sort="descending"]::after { content: " ▼"; font-size: 0.7em; }
 table.games td {
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
@@ -184,13 +195,19 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .acc-opp { color: var(--muted); margin-left: 4px; }
 .pending { color: var(--muted); }
 
-.chip { font-weight: 600; margin-right: 8px; font-size: 0.86rem; }
-.chip.inaccuracy { color: var(--inaccuracy); }
-.chip.mistake { color: var(--mistake); }
-.chip.blunder { color: var(--blunder); }
-.chip.missed_capture { color: var(--missed-capture); }
-.chip.missed_opportunity { color: var(--missed-opportunity); }
-.chip.zero { color: #555; }
+/* Compteurs avec l'icône de leur catégorie (fautes, manqués) ; estompés à zéro. */
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-weight: 700;
+  margin-right: 10px;
+  font-size: 0.86rem;
+}
+.chip.zero { opacity: 0.3; }
+.rating { font-weight: 600; color: var(--text-strong); }
+/* Icône SVG d'une catégorie (js/icons.js), alignée sur le texte. */
+.cat-icon { flex: none; vertical-align: -3px; }
 .empty { padding: 16px 10px; }
 
 /* --- Écran de partie ------------------------------------------------------------- */
@@ -216,39 +233,55 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
   min-height: 0;
 }
 
-/* Colonne gauche : bilans et graphique */
+/* Colonne gauche : graphique, puis bilan façon Chess.com (il sert de légende au graphique) */
 .sides {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 12px;
+  padding: 8px 12px 12px;
   border-top: 1px solid var(--border);
 }
-.side { display: grid; grid-template-columns: 1fr auto; row-gap: 2px; padding: 6px 0; }
-.side .name { color: var(--text-strong); }
-.side .big { font-size: 1.35rem; font-weight: 600; text-align: right; color: var(--text-strong); }
-.side .details { grid-column: 1 / 3; }
-.chart { flex: none; height: 230px; }
-.chart-legend {
+.chart { flex: none; height: 200px; }
+.review { display: flex; flex-direction: column; }
+/* Libellé, valeur des blancs, icône, valeur des noirs. */
+.rv-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 4.6em 2em 4.6em;
+  align-items: center;
+  gap: 6px;
+  min-height: 27px;
+}
+.rv-row > :nth-child(n + 2) { justify-self: center; }
+.rv-label { color: var(--text-strong); font-weight: 600; font-size: 0.92rem; }
+.rv-n { font-weight: 700; font-size: 1rem; display: inline-flex; }
+.rv-icon { display: inline-flex; }
+.rv-players { margin-bottom: 4px; }
+.rv-player {
   display: flex;
-  flex-wrap: wrap;
-  gap: 6px 12px;
-  padding: 8px 12px 12px;
-  color: var(--muted);
+  flex-direction: column;
+  align-items: center;
+  max-width: 100%;
+  font-size: 0.8rem;
+  color: var(--text-strong);
+  text-align: center;
 }
-.dot {
-  display: inline-block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  margin-right: 5px;
-  vertical-align: middle;
+.rv-player .color-dot { margin: 0 0 2px; }
+.rv-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-player .elo { color: var(--muted); }
+.rv-big { min-height: 40px; }
+.rv-box {
+  min-width: 4.2em;
+  text-align: center;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-weight: 800;
+  font-size: 1.08rem;
 }
-.dot.inaccuracy { background: var(--inaccuracy); }
-.dot.mistake { background: var(--mistake); }
-.dot.blunder { background: var(--blunder); }
-.dot.missed_capture { background: var(--missed-capture); border-radius: 1px; transform: rotate(45deg); }
-.dot.missed_opportunity { background: var(--missed-opportunity); border-radius: 1px; }
+.rv-box.white { background: #f4f3f1; color: #262421; }
+.rv-box.black { background: #403d39; color: var(--text-strong); }
+.rv-sep { border-top: 1px solid var(--border); margin-top: 6px; padding-top: 6px; }
+.rv-section { color: var(--muted); font-size: 0.86rem; text-align: center; margin: 10px 0 2px; }
+.rv-pending { color: var(--muted); padding: 10px 0; text-align: center; }
 
 /* Centre : barre d'évaluation + échiquier */
 .center {
@@ -303,6 +336,18 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .board cg-board square.hl-orange { background-color: rgba(255, 170, 0, 0.8); }
 .board cg-board square.hl-blue { background-color: rgba(82, 176, 220, 0.8); }
 .board cg-board square.hl-green { background-color: rgba(159, 207, 63, 0.8); }
+/* Cases du dernier coup de la couleur de sa catégorie (≈ 55 %), comme la revue de Chess.com. */
+.board.cat-brilliant cg-board square.last-move { background-color: rgba(27, 172, 166, 0.55); }
+.board.cat-great cg-board square.last-move { background-color: rgba(116, 155, 191, 0.55); }
+.board.cat-best cg-board square.last-move,
+.board.cat-excellent cg-board square.last-move { background-color: rgba(129, 182, 76, 0.55); }
+.board.cat-good cg-board square.last-move { background-color: rgba(149, 175, 138, 0.55); }
+.board.cat-book cg-board square.last-move { background-color: rgba(213, 164, 125, 0.55); }
+.board.cat-forced cg-board square.last-move { background-color: rgba(151, 163, 173, 0.55); }
+.board.cat-inaccuracy cg-board square.last-move { background-color: rgba(247, 198, 49, 0.55); }
+.board.cat-mistake cg-board square.last-move { background-color: rgba(255, 164, 89, 0.55); }
+.board.cat-miss cg-board square.last-move { background-color: rgba(255, 119, 105, 0.55); }
+.board.cat-blunder cg-board square.last-move { background-color: rgba(250, 65, 45, 0.55); }
 .controls button { width: 54px; font-size: 1.1rem; }
 
 .evalbar {
@@ -333,6 +378,8 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 /* Colonne droite : coups, explication */
 .opening { padding: 10px; border-bottom: 1px solid var(--border); }
 ol.moves {
+  /* `relative` : `offsetTop` d'un coup se mesure dans la liste (défilement vers le haut). */
+  position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
@@ -352,16 +399,22 @@ ol.moves .num {
 ol.moves .move { padding: 3px 8px; cursor: pointer; color: var(--text-strong); white-space: nowrap; }
 ol.moves .move:hover { background: var(--panel-2); }
 ol.moves .move.current { background: #263a50; }
-ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre ») */
-.sym { font-weight: 700; margin-left: 2px; }
-.sym.brilliant { color: var(--brilliant); }
-.sym.great { color: var(--great); }
-.sym.inaccuracy { color: var(--inaccuracy); }
-.sym.mistake { color: var(--mistake); }
-.sym.blunder { color: var(--blunder); }
-.miss { font-size: 0.75rem; margin-left: 4px; }
-.miss.missed_capture { color: var(--missed-capture); }
-.miss.missed_opportunity { color: var(--missed-opportunity); }
+/* Coup clé : icône devant le coup, coup de la couleur de sa catégorie (comme Chess.com). */
+ol.moves .move.key { display: flex; align-items: center; gap: 5px; color: var(--cat); font-weight: 600; }
+/* Branche (variante) : rangée pleine largeur sous son coup de départ, le coup affiché en bleu. */
+ol.moves .branch {
+  grid-column: 1 / -1;
+  padding: 5px 10px 6px 3em;
+  background: #1f1d1b;
+  border-block: 1px solid var(--border);
+  line-height: 1.8;
+  color: var(--text-strong);
+  font-size: 0.92rem;
+}
+.branch .bnum { color: var(--muted); margin-right: 2px; }
+.branch .bmove { cursor: pointer; padding: 1px 4px; border-radius: 3px; margin-right: 2px; }
+.branch .bmove:hover { background: var(--panel-2); }
+.branch .bmove.current { background: #2f6ec4; color: #fff; }
 .result-line {
   text-align: center;
   padding: 8px;
@@ -374,12 +427,31 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
   min-height: 150px;
   line-height: 1.45;
 }
-.explain .title { font-size: 1.05rem; color: var(--text-strong); margin-bottom: 4px; }
+/* Titre façon bulle de Chess.com : icône, « 7… e5 est une gaffe », éval dans un cadre. */
+.bubble-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--cat, var(--text-strong));
+}
+.bubble-title { flex: 1; min-width: 0; }
+.bubble-head .fault { font-weight: 400; font-size: 0.9rem; }
+.eval-box {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  color: var(--text-strong);
+  font-size: 0.9rem;
+  font-weight: 700;
+}
 .explain .line { color: var(--muted); font-size: 0.86rem; }
-.explain .note { margin-top: 4px; }
-.explain .note.missed_capture { color: var(--missed-capture); }
-.explain .note.missed_opportunity { color: var(--missed-opportunity); }
-.explain button { margin-top: 10px; }
+.explain .note { margin-top: 4px; display: flex; align-items: center; gap: 5px; color: var(--cat); }
+.explain .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 
 /* Analyse en direct de la position affichée (colonne de droite) */
 .live { border-top: 1px solid var(--border); padding: 6px 12px; font-size: 0.86rem; }
@@ -390,23 +462,16 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
 .spin { display: inline-block; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-/* Variante de l'échiquier d'analyse */
-.variation { margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px dashed var(--border); }
-.variation .var-head { color: var(--text-strong); font-size: 0.9rem; }
-.variation .var-moves { margin-top: 4px; line-height: 1.7; }
-.var-move { cursor: pointer; padding: 1px 4px; border-radius: 3px; color: var(--text-strong); }
-.var-move:hover { background: var(--panel-2); }
-.var-move.current { background: #263a50; }
-
-/* Échiquier libre (sans partie) : ni graphique, ni bilans, ni liste de coups. */
+/* Échiquier libre (sans partie) : ni graphique, ni bilan ; la liste ne montre que la variante. */
 .free-help { display: none; padding: 12px; line-height: 1.5; }
 #game.free .free-help { display: block; }
-#game.free .chart, #game.free .chart-legend, #game.free .sides,
-#game.free .opening, #game.free .moves, #game.free .result-line { display: none; }
+#game.free .chart, #game.free .sides, #game.free .opening, #game.free .result-line { display: none; }
 
 /* --- Barre d'état ---------------------------------------------------------------- */
 .status {
   position: relative;
+  display: flex;
+  gap: 16px;
   height: 28px;
   line-height: 28px;
   padding: 0 14px;
@@ -415,9 +480,27 @@ ol.moves .move.book { color: #c9a66b; } /* coup théorique (couleur « livre »)
   font-size: 0.86rem;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
-.status.error { color: #ff8080; }
+.status.error #status-text { color: #ff8080; }
+#status-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Modèle du coach en service, à droite : orange en repli, rouge si aucun ne répond. */
+.coach-status {
+  position: relative;
+  flex: 0 1 auto;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: none;
+  border: none;
+  padding: 0;
+  font: inherit;
+  color: var(--muted);
+  cursor: pointer;
+}
+.coach-status:hover { text-decoration: underline; }
+.coach-status.fallback { color: #f0a040; }
+.coach-status.none { color: #ff8080; }
+.coach .source.fallback, .coach .source.failures.fallback { color: #f0a040; }
 /* Progression de l'analyse : se remplit de gauche à droite, couleur des cases claires. */
 .status-progress {
   position: absolute;
@@ -456,6 +539,8 @@ kbd {
 .swatch.red { background: #f8553f; }
 .swatch.blue { background: #52b0dc; }
 .swatch.green { background: #9fcf3f; }
+.swatch.engine { background: #15781b; }
+.icon-legend [data-cat-icon] { display: inline-flex; vertical-align: -4px; margin-right: 6px; }
 .settings-head { display: flex; justify-content: space-between; align-items: center; }
 .settings-head h2 { font-size: 1.1rem; color: var(--text-strong); }
 .settings-dialog h3 { font-size: 0.95rem; color: var(--text-strong); margin: 16px 0 8px; }
@@ -469,6 +554,7 @@ kbd {
   border-bottom: 1px solid var(--border);
 }
 .provider-row .state { grid-column: 1 / 2; font-size: 0.8rem; }
+.provider-row .no-key { grid-column: 2 / 5; }
 .provider-row .state.ok { color: #8ccf45; }
 .state.error { color: #ff8080; }
 .state.testing { color: var(--muted); font-style: italic; }
@@ -523,3 +609,31 @@ kbd {
 }
 .volume-row input[type="range"] { flex: 1; }
 .volume-row input[type="range"]:disabled { opacity: 0.4; }
+
+/* Promotion sur l'échiquier d'analyse : les 4 pièces en colonne depuis la case d'arrivée,
+   sur un voile sombre (clic à côté ou Échap : annuler). */
+.board-wrap { position: relative; }
+.promotion-chooser {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(22, 21, 18, 0.55);
+}
+.promotion-chooser button {
+  position: absolute;
+  width: 12.5%;
+  height: 12.5%;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: rgba(176, 176, 176, 0.85);
+  cursor: pointer;
+}
+.promotion-chooser button:hover { background: #f0d9b5; border-radius: 0; }
+.promotion-chooser piece {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

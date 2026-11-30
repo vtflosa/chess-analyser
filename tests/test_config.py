@@ -1,5 +1,6 @@
 """Tests des paramètres (TOML) et des clés API (trousseau), sans toucher au vrai trousseau."""
 
+import threading
 from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
@@ -16,6 +17,7 @@ from chess_analyzer.config.secrets import (
     provider,
 )
 from chess_analyzer.config.settings import (
+    ARROW_MODES,
     DEFAULT_COACH_MODELS,
     LiveSettings,
     Settings,
@@ -25,6 +27,7 @@ from chess_analyzer.config.settings import (
     default_settings_path,
     load_settings,
     save_settings,
+    update_settings,
 )
 from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
@@ -32,14 +35,16 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
 
 def test_defaults_when_file_missing(tmp_path: Path) -> None:
-    """Sans fichier : style coach et chaîne Gemini (flash puis flash-lite) → Groq."""
+    """Sans fichier : style coach et chaîne du banc d'essai v7 (Claude d'abord, Groq en dernier)."""
     settings = load_settings(tmp_path / "absent.toml")
     assert settings == Settings()
     assert settings.coach_style is CoachStyle.COACH
-    assert [m.model for m in settings.coach_models] == [
-        "gemini/gemini-flash-latest",
-        "gemini/gemini-flash-lite-latest",
-        "groq/openai/gpt-oss-120b",
+    assert [(m.provider, m.model) for m in settings.coach_models] == [
+        ("claude-code", "claude-sonnet-5-5"),
+        ("anthropic", "anthropic/claude-sonnet-5-5"),
+        ("gemini", "gemini/gemini-flash-lite-latest"),
+        ("gemini", "gemini/gemini-flash-latest"),
+        ("groq", "groq/openai/gpt-oss-120b"),
     ]
 
 
@@ -186,8 +191,9 @@ def test_memory_store() -> None:
 
 
 def test_providers_have_key_urls() -> None:
-    assert [p.id for p in PROVIDERS] == ["gemini", "groq", "anthropic"]
+    assert [p.id for p in PROVIDERS] == ["claude-code", "anthropic", "gemini", "groq"]
     assert all(p.key_url.startswith("https://") for p in PROVIDERS)
+    assert [p.id for p in PROVIDERS if not p.needs_key] == ["claude-code"]
 
 
 def test_last_player_round_trip(tmp_path: Path) -> None:
@@ -235,3 +241,44 @@ def test_live_settings(tmp_path: Path) -> None:
         "[live]\ntime_s = 7\nlines = 4\nthreads = 999\nhash_mb = 100\n", encoding="utf-8"
     )
     assert load_settings(path).live == LiveSettings()
+
+
+def test_arrow_settings(tmp_path: Path) -> None:
+    """Flèches : entraîneur + meilleurs coups par défaut, gardé dans `[board]`."""
+    path = tmp_path / "config.toml"
+    assert load_settings(path).arrows == "coach+best"
+    for mode in ARROW_MODES:
+        save_settings(Settings().with_arrows(mode), path)
+        assert load_settings(path).arrows == mode
+    assert "[board]" in path.read_text(encoding="utf-8")
+    with pytest.raises(ValueError, match="flèches"):
+        Settings().with_arrows("partout")
+    path.write_text('[board]\narrows = "partout"\n', encoding="utf-8")
+    assert load_settings(path).arrows == "coach+best"
+
+
+def test_save_is_atomic(tmp_path: Path) -> None:
+    """Écriture par renommage : aucun fichier temporaire ne traîne, le contenu est complet."""
+    path = tmp_path / "config.toml"
+    save_settings(Settings(coach_style=CoachStyle.DETAILED), path)
+    save_settings(Settings(coach_style=CoachStyle.SHORT), path)
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml"]
+    assert load_settings(path).coach_style is CoachStyle.SHORT
+
+
+def test_concurrent_updates_are_not_lost(tmp_path: Path) -> None:
+    """Modifications simultanées (un thread par appel pywebview) : aucune n'en écrase une autre."""
+    path = tmp_path / "config.toml"
+
+    def increment(settings: Settings) -> Settings:
+        return replace(settings, last_player=(settings.last_player or 0) + 1)
+
+    threads = [
+        threading.Thread(target=lambda: [update_settings(increment, path) for _ in range(5)])
+        for _ in range(8)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert load_settings(path).last_player == 40

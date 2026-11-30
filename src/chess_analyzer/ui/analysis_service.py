@@ -34,11 +34,13 @@ from chess_analyzer.analysis.game_analyzer import (
     GameAnalyzer,
     PositionAnalyser,
 )
-from chess_analyzer.models import GameAnalysis, Site
+from chess_analyzer.models import GameAnalysis, GameMeta, Site
 from chess_analyzer.storage.database import GameDatabase
 from chess_analyzer.ui.serialize import summary_to_dict
 
 Publish = Callable[[str, Any], None]
+# Plantages du moteur sur une même partie (arrière-plan) avant de la sauter pour la session.
+MAX_CRASHES = 2
 EnginesFactory = Callable[[], Sequence[PositionAnalyser]]
 
 
@@ -81,6 +83,7 @@ class AnalysisService:
         self._background_running = False
         self._error: str | None = None  # moteur introuvable : arrière-plan arrêté
         self._skipped: set[tuple[Site, str]] = set()  # parties illisibles, sautées
+        self._crashes: dict[tuple[Site, str], int] = {}  # plantages du moteur par partie
 
         self._thread: threading.Thread | None = None
         self._engines: list[PositionAnalyser] | None = None
@@ -233,9 +236,13 @@ class AnalysisService:
             analysis = analyzer.analyse_game_detailed(
                 game, self._depth, on_progress=progress, should_stop=stop
             )
-            self._save(request.site, request.game_id, analysis)
+            self._save(game.meta, analysis)
             request.future.set_result(analysis)
         except Exception as exc:  # noqa: BLE001 — toute erreur est transmise à `analyse_now`
+            if isinstance(exc, EngineError) and self._engines is not None:
+                # Moteur planté : le pool est relancé à la prochaine demande, sinon toutes les
+                # parties ouvertes ensuite échoueraient jusqu'au redémarrage de l'application.
+                self._close_engines()
             request.future.set_exception(exc)
         finally:
             with self._cond:
@@ -284,6 +291,13 @@ class AnalysisService:
             return
         except EngineError:
             self._close_engines()  # moteur planté : on le relancera au prochain besoin
+            # Une partie qui fait planter le moteur deux fois est sautée pour la session
+            # (sinon l'arrière-plan relancerait Stockfish sur elle sans fin).
+            self._crashes[meta.key] = self._crashes.get(meta.key, 0) + 1
+            if self._crashes[meta.key] >= MAX_CRASHES:
+                self._skipped.add(meta.key)
+            with self._cond:
+                self._background_running = False
             return
         except ValueError:  # PGN illisible : partie sautée pour cette session
             self._skipped.add(meta.key)
@@ -291,18 +305,23 @@ class AnalysisService:
                 self._background_running = False
             return
         try:
-            self._save(meta.site, meta.game_id, analysis)
+            self._save(game.meta, analysis)
         except ValueError:  # partie supprimée pendant l'analyse (compte retiré)
             pass
         with self._cond:
             self._background_running = False
         self._publish_status()
 
-    def _save(self, site: Site, game_id: str, analysis: GameAnalysis) -> None:
+    def _save(self, meta: GameMeta, analysis: GameAnalysis) -> None:
         assert self._db is not None
-        summary = self._db.save_report_summary(site, game_id, analysis.report)
+        summary = self._db.save_report_summary(meta.site, meta.game_id, analysis.report)
         self._publish(
-            "summary", {"site": str(site), "game_id": game_id, "summary": summary_to_dict(summary)}
+            "summary",
+            {
+                "site": str(meta.site),
+                "game_id": meta.game_id,
+                "summary": summary_to_dict(summary, meta),
+            },
         )
 
     def _publish_status(self) -> None:

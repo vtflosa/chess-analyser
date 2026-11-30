@@ -4,6 +4,7 @@ import * as api from "./api.js";
 import { escapeHtml, sameName, siteLabel } from "./format.js";
 import { createGameScreen } from "./game.js";
 import { createHome } from "./home.js";
+import { categoryIcon } from "./icons.js";
 import { setupNavigation } from "./navigation.js";
 import { createSettings } from "./settings.js";
 import { configureSound } from "./sound.js";
@@ -24,6 +25,7 @@ const state = {
   editing: null, // player_id modifié dans le formulaire, ou null pour un nouveau compte
   loaded: 0,
   total: 0,
+  sort: { key: "date", descending: true }, // colonne de tri du tableau (tri fait par Python)
   syncing: false,
   pendingSync: null, // comptes à mettre à jour dès la fin de la synchro en cours
   background: null,
@@ -52,6 +54,11 @@ const isGameShown = () => !$("game").hidden && !$("settings-dialog").open && !$(
 createSettings({ status, onChange: (kind) => game.settingsChanged(kind) });
 
 // --- Aide et raccourcis (bouton « ? Aide », F1 ou ?) ------------------------------------
+
+// Icônes des catégories dans l'aide (dessinées en SVG par icons.js, sans appel à Python).
+for (const element of document.querySelectorAll("[data-cat-icon]")) {
+  element.innerHTML = categoryIcon(element.dataset.catIcon, 18);
+}
 
 function openHelp() {
   const help = $("help-dialog");
@@ -274,7 +281,8 @@ $("account-form").addEventListener("submit", async (event) => {
 
 async function loadGames({ append = false } = {}) {
   const offset = append ? state.loaded : 0;
-  const { total, games } = await api.listGames(state.filter, PAGE_SIZE, offset);
+  const { key, descending } = state.sort;
+  const { total, games } = await api.listGames(state.filter, PAGE_SIZE, offset, key, descending);
   state.total = total;
   state.loaded = offset + games.length;
   home.render(games, state.accounts, { append });
@@ -284,6 +292,28 @@ async function loadGames({ append = false } = {}) {
 }
 
 $("load-more").addEventListener("click", () => loadGames({ append: true }));
+
+/** Flèche ▲ ▼ sur la colonne triée (`aria-sort`, dessinée en CSS). */
+function renderSort() {
+  for (const th of document.querySelectorAll("table.games th[data-sort]")) {
+    const active = th.dataset.sort === state.sort.key;
+    th.setAttribute("aria-sort", active ? (state.sort.descending ? "descending" : "ascending") : "none");
+  }
+}
+
+// Clic sur un titre : tri sur cette colonne (sens habituel de la colonne d'abord :
+// `data-desc` = du plus grand au plus petit), nouveau clic = sens inverse.
+document.querySelector("table.games thead").addEventListener("click", (event) => {
+  const th = event.target.closest("th[data-sort]");
+  if (!th) return;
+  const key = th.dataset.sort;
+  const descending = key === state.sort.key ? !state.sort.descending : th.hasAttribute("data-desc");
+  state.sort = { key, descending };
+  renderSort();
+  $("games-body").closest(".games-scroll").scrollTop = 0;
+  loadGames().catch((error) => status(errorText(error), true));
+});
+renderSort();
 
 // --- Synchronisation ---------------------------------------------------------------------
 
@@ -359,6 +389,9 @@ $("sync-button").addEventListener("click", () => {
     status("Annulation…");
     return;
   }
+  // « Mettre à jour » revient au tri par date, partie la plus récente en haut.
+  state.sort = { key: "date", descending: true };
+  renderSort();
   runSync(syncTargets(state.accounts));
 });
 
@@ -393,6 +426,30 @@ api.onState("background", (value) => {
 });
 
 api.onState("summary", (value) => home.updateSummary(value.site, value.game_id, value.summary));
+
+// --- Coach en service (à droite de la barre d'état) --------------------------------------
+
+/** Modèle du coach qui répond : le privilégié, un repli (orange) ou aucun (rouge). */
+function renderCoachStatus(s) {
+  const el = $("coach-status");
+  el.hidden = !s;
+  if (!s) return;
+  el.className = `coach-status ${s.state}`;
+  const why = s.reason ? ` — ${s.reason}` : "";
+  if (s.state === "ok") el.textContent = `💬 Coach : ${s.active.label}`;
+  else if (s.state === "fallback") el.textContent = `⚠ Coach en repli : ${s.active.label}${why}`;
+  else el.textContent = `⚠ Coach indisponible${why}`;
+  const lines = [];
+  if (s.active) lines.push(`En service : ${s.active.label} (${s.active.model})`);
+  if (s.state !== "ok" && s.preferred) lines.push(`Privilégié : ${s.preferred.label} (${s.preferred.model})`);
+  if (s.reason) lines.push(s.reason);
+  lines.push(s.source === "test" ? "D'après le test des clés." : "D'après le dernier commentaire.");
+  lines.push("Clic : ⚙ Paramètres");
+  el.title = lines.join("\n");
+}
+
+$("coach-status").addEventListener("click", () => document.querySelector(".settings-open").click());
+api.onState("coach", renderCoachStatus);
 api.onState("analysis", (value) => game.onProgress(value));
 api.onState("comments", (value) => game.onComments(value));
 api.onState("speech", (value) => game.onSpeech(value));
@@ -413,6 +470,8 @@ $("bg-toggle").addEventListener("click", async () => {
 async function start() {
   const real = await api.connect();
   $("mock-banner").hidden = real;
+  // Après la connexion à Python : le test du coach du démarrage est peut-être déjà fini.
+  api.coachStatus().then(renderCoachStatus).catch(() => {});
   try {
     await loadAccounts();
     api.getSettings().then((s) => configureSound(s.sound)).catch(() => {}); // son des pièces

@@ -127,6 +127,18 @@ def test_custom_start_position() -> None:
     assert report.moves[0].category is MoveCategory.BEST
 
 
+def test_plies_count_from_the_custom_start_position() -> None:
+    """Partie depuis une position avec les noirs au trait au coup 30 : le 1er coup joué est
+    le demi-coup 1 (index des positions et de l'interface), numéroté « 30... »."""
+    fen = "3r3k/4P3/8/8/8/8/8/K7 b - - 0 30"
+    pgn = f'[SetUp "1"]\n[FEN "{fen}"]\n[Result "*"]\n\n30... Kh7 31. exd8=Q *\n'
+    analysis = GameAnalyzer(ScriptedEngine()).analyse_pgn_detailed(pgn)
+    moves = analysis.report.moves
+    assert [m.ply for m in moves] == [1, 2]
+    assert [(m.move_number, m.is_white) for m in moves] == [(30, False), (31, True)]
+    assert len(analysis.positions) == 3
+
+
 def test_game_without_moves() -> None:
     """Une partie sans coup donne un rapport vide (une seule position analysée)."""
     engine = ScriptedEngine()

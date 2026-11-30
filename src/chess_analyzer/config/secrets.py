@@ -3,6 +3,9 @@
 Sous Linux Mint : GNOME Keyring (Secret Service). Les clés ne sont jamais écrites en
 clair ni renvoyées à l'interface. Pour le développement, une variable d'environnement
 (`GEMINI_API_KEY`…) est utilisée si le trousseau n'a pas de clé.
+
+Claude Code (`CLAUDE_CODE`) n'a pas de clé : il passe par l'abonnement claude.ai de la
+commande `claude` installée (voir `coach/claude_code.py`).
 """
 
 import os
@@ -14,23 +17,37 @@ SERVICE = "chess-analyzer"
 
 @dataclass(frozen=True, slots=True)
 class Provider:
-    """Fournisseur de LLM : identifiant (= nom dans le trousseau), libellé, où obtenir la clé."""
+    """Fournisseur de LLM : identifiant (= nom dans le trousseau), libellé, où obtenir la clé.
+
+    `needs_key` faux : pas de clé API (Claude Code, abonnement) ; `key_url` mène alors à
+    la page d'installation.
+    """
 
     id: str
     label: str
     key_url: str
     env_var: str
+    needs_key: bool = True
 
+
+CLAUDE_CODE = "claude-code"
 
 PROVIDERS: tuple[Provider, ...] = (
-    Provider("gemini", "Gemini (Google)", "https://aistudio.google.com/apikey", "GEMINI_API_KEY"),
-    Provider("groq", "Groq", "https://console.groq.com/keys", "GROQ_API_KEY"),
+    Provider(
+        CLAUDE_CODE,
+        "Claude Code (abonnement)",
+        "https://code.claude.com/docs/en/setup",
+        "",
+        needs_key=False,
+    ),
     Provider(
         "anthropic",
-        "Claude (Anthropic)",
+        "Claude (clé API)",
         "https://console.anthropic.com/settings/keys",
         "ANTHROPIC_API_KEY",
     ),
+    Provider("gemini", "Gemini (Google)", "https://aistudio.google.com/apikey", "GEMINI_API_KEY"),
+    Provider("groq", "Groq", "https://console.groq.com/keys", "GROQ_API_KEY"),
 )
 PROVIDER_IDS = {p.id for p in PROVIDERS}
 
@@ -83,12 +100,17 @@ class KeyringStore:
     def get(self, provider_id: str) -> str | None:
         import keyring
 
-        key = keyring.get_password(self._service, provider(provider_id).id)
-        return key or os.environ.get(provider(provider_id).env_var) or None
+        p = provider(provider_id)
+        if not p.needs_key:
+            return None
+        key = keyring.get_password(self._service, p.id)
+        return key or (os.environ.get(p.env_var) if p.env_var else None) or None
 
     def set(self, provider_id: str, key: str) -> None:
         import keyring
 
+        if not provider(provider_id).needs_key:
+            raise ValueError(f"{provider(provider_id).label} n'a pas de clé API")
         key = key.strip()
         if not key:
             self.delete(provider_id)

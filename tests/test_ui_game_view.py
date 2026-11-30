@@ -116,7 +116,8 @@ def test_analysis_view_arrows_and_markers() -> None:
     move = view["moves"][0]
     assert move["missed"] == "missed_capture" and move["missed_label"] == "Prise manquée"
     assert move["best_move_san"] == "Nxe5" and move["best_gain"] == 3
-    assert move["symbol"] in ("?", "??")
+    assert move["category"] == "miss" and move["symbol"] == "✗"  # Manqué, gravité gardée
+    assert move["fault"] in ("mistake", "blunder")
     assert view["white"]["missed"]["missed_capture"] == 1
     json.dumps(view)
 
@@ -170,6 +171,19 @@ def test_explore_move_promotion_and_castling() -> None:
     dests = legal_dests(chess.Board(castle))
     assert "g1" in dests["e1"] and "c1" in dests["e1"]
     assert dests["e1"].count("g1") == 1
+    # roque aussi en posant le roi sur la tour (comme Lichess)
+    assert "h1" in dests["e1"] and "a1" in dests["e1"]
+    assert explore_move(castle, "e1a1")["san"] == "O-O-O"
+    # sans droit de roque, la case de la tour n'est pas proposée
+    assert "h1" not in legal_dests(chess.Board("r3k2r/8/8/8/8/8/8/R3K2R w - - 0 1"))["e1"]
+
+
+def test_promotion_moves_are_listed() -> None:
+    """Coups de promotion (sans la pièce) pour proposer le choix ; prise en promotion comprise."""
+    ply = explore_move("3r3k/4P3/8/8/8/8/8/K7 b - - 0 1", "h8g8")
+    assert ply["promotions"] == ["e7d8", "e7e8"]
+    assert explore_move("3r3k/4P3/8/8/8/8/8/K7 w - - 0 1", "e7d8r")["san"] == "exd8=R+"
+    assert explore_move(chess.STARTING_FEN, "e2e4")["promotions"] == []
 
 
 def test_explore_move_number_from_fen() -> None:

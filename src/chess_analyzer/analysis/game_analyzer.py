@@ -41,6 +41,7 @@ import chess.pgn
 from chess_analyzer.analysis.book import load_book
 from chess_analyzer.analysis.classify import build_report, evaluate_move, mark_book_moves
 from chess_analyzer.models import (
+    FAULT_CATEGORIES,
     Game,
     GameAnalysis,
     GameReport,
@@ -88,6 +89,16 @@ def read_pgn(pgn: str) -> chess.pgn.Game:
     return game
 
 
+def pgn_elos(game: chess.pgn.Game) -> tuple[int | None, int | None]:
+    """Elo des blancs et des noirs d'après les balises du PGN (`None` si absent ou « ? »)."""
+
+    def elo(tag: str) -> int | None:
+        value = game.headers.get(tag, "")
+        return int(value) if value.isdigit() and int(value) > 0 else None
+
+    return elo("WhiteElo"), elo("BlackElo")
+
+
 class GameAnalyzer:
     """Analyse des parties avec un ou plusieurs moteurs, position par position.
 
@@ -114,7 +125,9 @@ class GameAnalyzer:
         should_stop: StopCallback | None = None,
     ) -> GameReport:
         """Analyse une partie stockée (voir `analyse_pgn`)."""
-        return self.analyse_pgn(game.pgn, depth, on_progress=on_progress, should_stop=should_stop)
+        return self.analyse_game_detailed(
+            game, depth, on_progress=on_progress, should_stop=should_stop
+        ).report
 
     def analyse_game_detailed(
         self,
@@ -124,9 +137,13 @@ class GameAnalyzer:
         on_progress: ProgressCallback | None = None,
         should_stop: StopCallback | None = None,
     ) -> GameAnalysis:
-        """Analyse une partie stockée (voir `analyse_pgn_detailed`)."""
+        """Analyse une partie stockée (voir `analyse_pgn_detailed`), avec les Elo de la base."""
         return self.analyse_pgn_detailed(
-            game.pgn, depth, on_progress=on_progress, should_stop=should_stop
+            game.pgn,
+            depth,
+            on_progress=on_progress,
+            should_stop=should_stop,
+            elos=(game.meta.white_elo, game.meta.black_elo),
         )
 
     def analyse_pgn(
@@ -149,17 +166,20 @@ class GameAnalyzer:
         *,
         on_progress: ProgressCallback | None = None,
         should_stop: StopCallback | None = None,
+        elos: tuple[int | None, int | None] | None = None,
     ) -> GameAnalysis:
         """Analyse tous les coups du PGN à la profondeur `depth`.
 
         `on_progress(fait, total)` est appelé après chaque position analysée. Si
         `should_stop()` devient vrai, `AnalysisCancelled` est levée. Les variantes et
         commentaires du PGN sont ignorés ; la position de départ (`FEN`, Chess960)
-        est respectée.
+        est respectée. `elos` : Elo des blancs et des noirs (catégories selon le niveau du
+        joueur au trait) ; par défaut, ceux des balises `WhiteElo` / `BlackElo` du PGN.
         """
         parsed = read_pgn(pgn)
         board = parsed.board()
         moves = list(parsed.mainline_moves())
+        white_elo, black_elo = elos if elos is not None else pgn_elos(parsed)
 
         boards = [board.copy(stack=False)]
         for move in moves:
@@ -175,7 +195,12 @@ class GameAnalyzer:
         evals: list[MoveEval] = []
         for i, move in enumerate(moves):
             previous = evals[-1] if evals else None
-            evals.append(evaluate_move(boards[i], move, analyses[i], analyses[i + 1], previous))
+            elo = white_elo if boards[i].turn == chess.WHITE else black_elo
+            evals.append(
+                evaluate_move(
+                    boards[i], move, analyses[i], analyses[i + 1], previous, ply=i + 1, elo=elo
+                )
+            )
         evals = mark_book_moves(evals, load_book().book_plies(boards[0], moves))
         report = build_report(evals, self._engines[0].name, depth)
         return GameAnalysis(report=report, positions=tuple(analyses))
@@ -256,8 +281,9 @@ def format_report(report: GameReport, headers: dict[str, str] | None = None) -> 
     for m in report.moves:
         number = f"{m.move_number}." if m.is_white else f"{m.move_number}..."
         after = m.eval_after.to_text() if m.eval_after else "fin"
-        line = f"{number:>6} {m.san + m.category.symbol:<10} {after:>7}  {m.category.label}"
-        if m.category in (MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.BLUNDER):
+        label = m.category.label + (f" ({m.fault.label.lower()})" if m.fault else "")
+        line = f"{number:>6} {m.san + m.category.symbol:<10} {after:>7}  {label}"
+        if m.severity in FAULT_CATEGORIES:
             best = chess.Board(m.fen_before).san(chess.Move.from_uci(m.best_move))
             line += f" (meilleur : {best})"
         out.append(line)

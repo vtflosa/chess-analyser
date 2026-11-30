@@ -1,8 +1,8 @@
 """Commentaires standards, sans LLM, pour les coups qui n'ont rien à expliquer.
 
-Coup théorique (livre d'ouverture), meilleur coup, excellent ou bon coup : une phrase
+Coup théorique (livre d'ouverture), meilleur coup, « très bien » ou bon coup : une phrase
 préparée est renvoyée tout de suite (pas d'appel réseau, pas de quota). Les autres coups
-(brillant, très bon, imprécision, erreur, gaffe, forcé) passent par le coach LLM.
+(brillant, excellent, imprécision, erreur, manqué, gaffe, forcé) passent par le coach LLM.
 
 **Trois phrases fixes par catégorie** (choix de Florian), courtes et directes, tirées au
 hasard pour varier : elles ne citent ni le coup, ni les chances de gain, ni l'ouverture
@@ -24,10 +24,11 @@ PHRASES: dict[MoveCategory, tuple[str, str, str]] = {
         "Bien vu, c'est le meilleur coup.",
         "C'est le meilleur coup de la position. Continue comme ça !",
     ),
+    # « Très bien » (nom de Chess.com) : presque le meilleur coup.
     MoveCategory.EXCELLENT: (
-        "C'est un excellent coup, presque le meilleur.",
-        "C'est un excellent coup : l'écart avec le meilleur est minime.",
-        "Excellent choix, tu restes au plus près du meilleur coup.",
+        "Très bien joué, c'est presque le meilleur coup.",
+        "Très bien : l'écart avec le meilleur coup est minime.",
+        "Très bien, tu restes au plus près du meilleur coup.",
     ),
     MoveCategory.GOOD: (
         "C'est un bon coup. Il y avait un peu mieux, mais l'écart est faible.",
@@ -50,8 +51,8 @@ OPPONENT_PHRASES: dict[MoveCategory, tuple[str, str, str]] = {
         "C'est le meilleur coup de la position pour ton adversaire.",
     ),
     MoveCategory.EXCELLENT: (
-        "Ton adversaire joue un excellent coup, presque le meilleur.",
-        "Excellent coup de ton adversaire : l'écart avec le meilleur est minime.",
+        "Ton adversaire joue très bien, c'est presque le meilleur coup.",
+        "Très bien joué de sa part : l'écart avec le meilleur coup est minime.",
         "Ton adversaire reste au plus près du meilleur coup.",
     ),
     MoveCategory.GOOD: (

@@ -3,20 +3,22 @@
 - Coup n°1 : épaisseur maximale, opaque.
 - Coups n°2 et n°3 : plus fins, proportionnellement à leur écart de chances de gain avec le
   n°1 (même épaisseur s'ils se valent, épaisseur minimale à partir de `GAP_FOR_MIN_WIDTH`
-  points, le seuil d'une gaffe), et transparents (le n°3 davantage).
+  points, l'ancien seuil d'une gaffe de Lichess), et transparents (le n°3 davantage).
 
 L'écart se mesure du point de vue du joueur au trait, comme les catégories des coups.
 """
 
 import chess
 
-from chess_analyzer.analysis.classify import BLUNDER_LOSS, win_percent
+from chess_analyzer.analysis.classify import win_percent
 from chess_analyzer.models import MoveArrow, PositionAnalysis
 
 DEFAULT_ARROWS = 2
 MAX_ARROWS = 3
 MIN_WIDTH = 0.3
-GAP_FOR_MIN_WIDTH = BLUNDER_LOSS  # 15 points de win %
+# 15 points de win % : gardé quand la gaffe est passée à 20 (seuils de Chess.com), pour ne
+# pas changer l'aspect des flèches.
+GAP_FOR_MIN_WIDTH = 15.0
 SECOND_OPACITY = 0.6
 THIRD_OPACITY = 0.4
 

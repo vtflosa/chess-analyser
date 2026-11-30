@@ -18,7 +18,7 @@ from chess_analyzer.analysis.game_analyzer import GameAnalyzer, read_pgn
 from chess_analyzer.models import ReportSummary
 from chess_analyzer.sources.chesscom import game_from_json as from_chesscom
 from chess_analyzer.sources.lichess import game_from_json as from_lichess
-from chess_analyzer.ui.game_view import analysis_view, board_state, game_view
+from chess_analyzer.ui.game_view import analysis_view, board_state, game_view, play_line
 from chess_analyzer.ui.serialize import meta_to_dict, summary_to_dict
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,7 +40,7 @@ def load_games() -> list:
 
 def main() -> None:
     games = load_games()
-    views, analyses, rows = {}, {}, []
+    views, analyses, rows, lines = {}, {}, [], {}
     with open_engines(4) as engines:
         analyzer = GameAnalyzer(engines)
         for game in games:
@@ -49,12 +49,21 @@ def main() -> None:
             chess960 = read_pgn(game.pgn).board().chess960
             views[key] = game_view(game)
             analyses[key] = {"site": str(game.meta.site), "game_id": game.meta.game_id}
-            analyses[key] |= analysis_view(analysis, chess960)
+            analyses[key] |= analysis_view(analysis, chess960, game.meta)
+            # Branches « Expliquer » / « Meilleur » : meilleure suite de chaque position, jouée
+            # par Python (sans les cases atteignables : pas de coup à la main hors application).
+            for raw, position in zip(analysis.positions, analyses[key]["positions"], strict=True):
+                if position["best_pv"]:
+                    plies = play_line(raw.fen, position["best_pv"], chess960)
+                    lines[f"{raw.fen}|{' '.join(position['best_pv'])}"] = [
+                        {k: v for k, v in p.items() if k not in ("dests", "promotions")}
+                        for p in plies
+                    ]
             report = analysis.report
             summary = ReportSummary(
                 report.engine_name, report.depth, report.white, report.black, datetime.now(UTC)
             )
-            rows.append(meta_to_dict(game.meta) | {"summary": summary_to_dict(summary)})
+            rows.append(meta_to_dict(game.meta) | {"summary": summary_to_dict(summary, game.meta)})
             print(f"{key} : {len(report.moves)} demi-coups")
     accounts = [
         {"site": "chesscom", "username": "pionnier", "game_count": 6},
@@ -68,6 +77,7 @@ def main() -> None:
         f"export const GAMES = {json.dumps(rows, ensure_ascii=False)};\n"
         f"export const VIEWS = {json.dumps(views, ensure_ascii=False)};\n"
         f"export const ANALYSES = {json.dumps(analyses, ensure_ascii=False)};\n"
+        f"export const LINES = {json.dumps(lines, ensure_ascii=False)};\n"
         f"export const START = {json.dumps(board_state(chess.Board()))};\n",
         encoding="utf-8",
     )

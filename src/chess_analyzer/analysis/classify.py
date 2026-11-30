@@ -8,20 +8,32 @@ Formules reprises du code source de Lichess (lila et scalachess) :
   + 1 (« bonus d'incertitude » de Lichess), bornée à [0, 100], et 100 si le coup ne
   perd rien ;
 - **précision de la partie** = moyenne de deux moyennes des précisions : l'une pondérée
-  par la volatilité (écart type des win % sur une fenêtre glissante), l'autre harmonique ;
-- **imprécision / erreur / gaffe** : perte de win % d'au moins 5 / 10 / 15 points
-  (Lichess : 0,1 / 0,2 / 0,3 de « winning chances » entre -1 et 1), et règles
-  particulières pour les mats (mat forcé perdu, mat adverse rendu inévitable).
+  par la volatilité (écart type des win % sur une fenêtre glissante), l'autre harmonique.
 
-Les catégories positives sont propres à Chess.com, dont l'algorithme n'est pas public :
-heuristiques maison, réglables par les constantes ci-dessous.
+La précision, le graphique et la barre d'évaluation gardent le win % de Lichess. Les
+**catégories** suivent Chess.com (« Classification V2 », points attendus selon l'Elo,
+choix de Florian) :
+
+- **chances de gain selon l'Elo** (`expected_points`) : la formule de Lichess avec une pente
+  `k(elo)` (`WIN_SLOPES`), calée par `tools/calibrate_win_curve.py` sur les parties de
+  Florian ; une même perte d'évaluation coûte moins à un débutant (il rend plus souvent
+  l'avantage). Sans Elo : la pente de Lichess (joueurs à 2300) ;
+- **imprécision / erreur / gaffe** : perte d'au moins 5 / 10 / 20 points (seuils de
+  Chess.com : 0,05 / 0,10 / 0,20 point attendu), et règles de Lichess pour les mats (mat
+  forcé perdu, mat adverse rendu inévitable) ;
+- **manqué** : une faute (imprécision, erreur ou gaffe) qui laisse passer une prise ou la
+  punition d'une faute adverse ; sa gravité est gardée (`MoveEval.fault`).
+
+Les catégories positives (brillant, excellent, très bien) ne sont pas publiées par
+Chess.com : heuristiques maison, réglables par les constantes ci-dessous.
 
 Test manuel (analyse un coup avec Stockfish) :
 
-    python -m chess_analyzer.analysis.classify "<FEN>" <coup en SAN ou UCI> [--depth 16]
+    python -m chess_analyzer.analysis.classify "<FEN>" <coup en SAN ou UCI> [--depth 16] [--elo 600]
 """
 
 import argparse
+import itertools
 import math
 import statistics
 import sys
@@ -32,6 +44,7 @@ from dataclasses import replace
 import chess
 
 from chess_analyzer.models import (
+    FAULT_CATEGORIES,
     EngineLine,
     GameReport,
     MissKind,
@@ -47,11 +60,34 @@ from chess_analyzer.models import (
 CP_CEILING = 1000  # évaluation maximale prise en compte (centipions)
 WIN_MULTIPLIER = -0.00368208
 
-INACCURACY_LOSS = 5.0  # pertes de win % (points) à partir desquelles le coup est…
+# Version des règles de classement : un résumé en base d'une version inférieure est remis
+# dans la file de l'analyse d'arrière-plan (1 : seuils de Lichess ; 2 : Chess.com, Elo,
+# « Manqué »).
+CLASSIFICATION_VERSION = 2
+
+# Pente de la courbe des chances de gain (`100 / (1 + exp(-k × cp))`) selon l'Elo du joueur
+# au trait, pour les catégories. Lichess cale k sur des joueurs à 2300 ; en dessous, la table
+# vient de `tools/calibrate_win_curve.py` : 233 parties de Florian, 13 486 positions à
+# profondeur 12 (29/11/2026), une pente par tranche de 200 Elo d'au moins 30 parties, placée
+# au centre de la tranche. Chaque tranche colle mieux aux résultats que la pente de Lichess
+# (perte logarithmique 0,551 contre 0,602 à 200–399, 0,546 / 0,590 à 400–599, 0,534 / 0,548
+# à 1000–1199). Limite : 300 et 500 viennent de Chess.com, 1100 de Lichess (échelles d'Elo
+# différentes) ; entre 1100 et 2300 et au-delà, on interpole. Pente du premier / dernier
+# point en dehors de la table.
+LICHESS_SLOPE = -WIN_MULTIPLIER
+LICHESS_SLOPE_ELO = 2300
+WIN_SLOPES: tuple[tuple[int, float], ...] = (
+    (300, 0.002008),
+    (500, 0.002109),
+    (1100, 0.002630),
+    (LICHESS_SLOPE_ELO, LICHESS_SLOPE),
+)
+
+INACCURACY_LOSS = 5.0  # pertes de chances de gain (points) à partir desquelles le coup est…
 MISTAKE_LOSS = 10.0
-BLUNDER_LOSS = 15.0
+BLUNDER_LOSS = 20.0  # seuils de Chess.com (Lichess : 5 / 10 / 15)
 BEST_MAX_LOSS = 1.0  # …« meilleur coup » s'il ne perd pas plus (bruit du moteur)
-EXCELLENT_MAX_LOSS = 2.0
+EXCELLENT_MAX_LOSS = 2.0  # …« très bien »
 # Entre EXCELLENT_MAX_LOSS et INACCURACY_LOSS : « bon ».
 
 # Mats (règles de Lichess) : selon l'éval en centipions de l'autre côté de la séquence.
@@ -65,17 +101,16 @@ BRILLIANT_MIN_SACRIFICE = 2
 BRILLIANT_MAX_WIN_BEFORE = 90.0
 BRILLIANT_MIN_WIN_AFTER = 50.0
 
-# Occasions manquées (marques en plus de la catégorie), si le coup perd au moins
-# MISSED_MIN_LOSS points de win % :
-# - prise manquée : le meilleur coup gagnait au moins MISSED_CAPTURE_MIN_GAIN points
-#   de matériel (une pièce, pas un simple pion) ;
-# - occasion manquée : le coup adverse précédent était une erreur ou une gaffe.
+# « Manqué » : une faute (perte d'au moins MISSED_MIN_LOSS points) qui laisse passer :
+# - une prise : le meilleur coup gagnait au moins MISSED_CAPTURE_MIN_GAIN points de
+#   matériel (une pièce, pas un simple pion) ;
+# - une occasion : le coup adverse précédent était une erreur ou une gaffe.
 # Si les deux s'appliquent, on garde « prise manquée », la plus précise.
 MISSED_MIN_LOSS = INACCURACY_LOSS
 MISSED_CAPTURE_MIN_GAIN = 2
 
-# Très bon coup : meilleur coup, alors que le 2e meilleur perdait au moins N points
-# (sauf pour conclure un mat forcé, qui reste « meilleur coup »).
+# Excellent (« Great » de Chess.com, seul bon coup) : meilleur coup, alors que le 2e
+# meilleur perdait au moins N points (sauf pour conclure un mat forcé, « meilleur »).
 GREAT_MIN_GAP = 10.0
 
 PIECE_VALUES = {
@@ -110,6 +145,36 @@ def win_percent_from_cp(cp: float) -> float:
 def win_percent(score: Score, color: chess.Color) -> float:
     """Chances de gain (0 à 100) de `color` pour un score (point de vue des blancs)."""
     return win_percent_from_cp(score_to_cp(score, color))
+
+
+def win_slope(elo: int | None) -> float:
+    """Pente `k` de la courbe des chances de gain pour un joueur de cet Elo (`WIN_SLOPES`).
+
+    Sans Elo : la pente de Lichess. Interpolation linéaire entre les points de la table,
+    pente du premier ou du dernier point en dehors.
+    """
+    if elo is None or not WIN_SLOPES:
+        return LICHESS_SLOPE
+    table = sorted(WIN_SLOPES)
+    if elo <= table[0][0]:
+        return table[0][1]
+    if elo >= table[-1][0]:
+        return table[-1][1]
+    for (elo_a, k_a), (elo_b, k_b) in itertools.pairwise(table):
+        if elo_a <= elo <= elo_b:
+            return k_a + (k_b - k_a) * (elo - elo_a) / (elo_b - elo_a)
+    return LICHESS_SLOPE  # pragma: no cover — table triée : un intervalle convient toujours
+
+
+def expected_points(score: Score, color: chess.Color, elo: int | None = None) -> float:
+    """Chances de gain (0 à 100) de `color` **selon son Elo**, pour décider de la catégorie.
+
+    Formule de Lichess avec la pente `win_slope(elo)` ; sans Elo, c'est `win_percent`.
+    """
+    if elo is None:
+        return win_percent(score, color)
+    cp = score_to_cp(score, color)
+    return 100 / (1 + math.exp(-win_slope(elo) * cp))
 
 
 def move_accuracy(win_before: float, win_after: float) -> float:
@@ -240,8 +305,8 @@ def _mate_judgement(before: Score, after: Score | None, color: chess.Color) -> M
     return None
 
 
-def _line_win(line: EngineLine, color: chess.Color) -> float:
-    return win_percent(line.score, color)
+def _line_win(line: EngineLine, color: chess.Color, elo: int | None = None) -> float:
+    return expected_points(line.score, color, elo)
 
 
 def classify(
@@ -251,12 +316,14 @@ def classify(
     win_before: float,
     win_after: float,
     eval_after: Score | None,
+    elo: int | None = None,
 ) -> MoveCategory:
-    """Catégorie du coup `move` joué dans `board` (position avant le coup).
+    """Catégorie du coup `move` joué dans `board` (position avant le coup), sans « Manqué ».
 
     `before` : analyse de la position avant le coup (MultiPV) ; `win_before` /
-    `win_after` : win % du joueur avant et après ; `eval_after` : score après le coup
-    (`None` si la partie est finie).
+    `win_after` : chances de gain du joueur avant et après, **selon son Elo**
+    (`expected_points` avec `elo`) ; `eval_after` : score après le coup (`None` si la partie
+    est finie) ; `elo` : Elo du joueur au trait, pour les autres lignes du moteur.
     """
     color = board.turn
     if board.legal_moves.count() == 1:
@@ -284,7 +351,7 @@ def classify(
         return MoveCategory.EXCELLENT if loss <= EXCELLENT_MAX_LOSS else MoveCategory.GOOD
 
     # Chances de gain sans le sacrifice : celles du 2e meilleur coup s'il est connu.
-    win_without = _line_win(before.lines[1], color) if len(before.lines) >= 2 else win_before
+    win_without = _line_win(before.lines[1], color, elo) if len(before.lines) >= 2 else win_before
     if (
         material_sacrificed(board, move) >= BRILLIANT_MIN_SACRIFICE
         and win_without <= BRILLIANT_MAX_WIN_BEFORE
@@ -296,7 +363,8 @@ def classify(
         played_best
         and not mating  # conclure un mat forcé est simplement le meilleur coup
         and len(before.lines) >= 2
-        and _line_win(before.lines[0], color) - _line_win(before.lines[1], color) >= GREAT_MIN_GAP
+        and _line_win(before.lines[0], color, elo) - _line_win(before.lines[1], color, elo)
+        >= GREAT_MIN_GAP
     ):
         return MoveCategory.GREAT
     return MoveCategory.BEST
@@ -309,14 +377,18 @@ def missed_kind(
     loss: float,
     previous: MoveEval | None,
 ) -> MissKind | None:
-    """Occasion manquée par `move` (voir `MISSED_*`), ou `None`."""
+    """Pourquoi `move` est « Manqué » (voir `MISSED_*`), ou `None`.
+
+    `loss` : perte de chances de gain du coup (selon l'Elo) ; `previous` : coup adverse
+    précédent (une erreur ou une gaffe, même « Manqué », est une faute à punir).
+    """
     if move.uci() == best_move or loss < MISSED_MIN_LOSS:
         return None
     best = chess.Move.from_uci(best_move)
     took_same = board.is_capture(move) and move.to_square == best.to_square
     if not took_same and material_won(board, best) >= MISSED_CAPTURE_MIN_GAIN:
         return MissKind.CAPTURE
-    if previous is not None and previous.category in (MoveCategory.MISTAKE, MoveCategory.BLUNDER):
+    if previous is not None and previous.severity in (MoveCategory.MISTAKE, MoveCategory.BLUNDER):
         return MissKind.OPPORTUNITY
     return None
 
@@ -327,29 +399,46 @@ def evaluate_move(
     before: PositionAnalysis,
     after: PositionAnalysis,
     previous: MoveEval | None = None,
+    ply: int | None = None,
+    elo: int | None = None,
 ) -> MoveEval:
     """Construit le `MoveEval` du coup `move` joué dans `board`.
 
     `before` et `after` sont les analyses des positions avant et après le coup ;
-    `previous` est le coup précédent (de l'adversaire), pour les occasions manquées.
+    `previous` est le coup précédent (de l'adversaire), pour les occasions manquées ;
+    `ply` : rang du coup dans la partie (1 = premier coup joué). Sans `ply`, il est déduit
+    de la FEN, ce qui ne vaut que pour une partie partie de la position initiale.
+    `elo` : Elo du joueur qui joue le coup (catégorie selon son niveau, `expected_points`).
     La position avant ne doit pas être une fin de partie.
+
+    Une faute (imprécision, erreur, gaffe) qui laisse passer une prise ou une occasion
+    devient « Manqué » ; sa gravité est gardée dans `fault`.
     """
     if before.score is None or before.best_move is None:
         raise ValueError("La position avant le coup doit avoir une analyse (partie non finie)")
     color = board.turn
     win_before = win_percent(before.score, color)
+    ep_before = expected_points(before.score, color, elo)
 
     board_after = board.copy(stack=False)
     board_after.push(move)
     eval_after = after.score
-    win_after = (
-        win_percent(eval_after, color)
-        if eval_after is not None
-        else terminal_win_percent(board_after, color)
-    )
+    if eval_after is not None:
+        win_after = win_percent(eval_after, color)
+        ep_after = expected_points(eval_after, color, elo)
+    else:
+        win_after = ep_after = terminal_win_percent(board_after, color)
+
+    category = classify(board, move, before, ep_before, ep_after, eval_after, elo)
+    missed = missed_kind(board, move, before.best_move, max(0.0, ep_before - ep_after), previous)
+    fault = None
+    if missed is not None and category in FAULT_CATEGORIES:
+        category, fault = MoveCategory.MISS, category
+    elif missed is not None:
+        missed = None  # « Manqué » ne s'applique qu'à une faute
 
     return MoveEval(
-        ply=board.ply() + 1,
+        ply=ply if ply is not None else board.ply() + 1,
         san=board.san(move),
         uci=move.uci(),
         fen_before=board.fen(),
@@ -360,10 +449,11 @@ def evaluate_move(
         win_before=win_before,
         win_after=win_after,
         accuracy=move_accuracy(win_before, win_after),
-        category=classify(board, move, before, win_before, win_after, eval_after),
-        missed=missed_kind(
-            board, move, before.best_move, max(0.0, win_before - win_after), previous
-        ),
+        category=category,
+        missed=missed,
+        fault=fault,
+        ep_before=ep_before,
+        ep_after=ep_after,
     )
 
 
@@ -384,12 +474,13 @@ BOOK_REPLACES = frozenset(
 def mark_book_moves(moves: Sequence[MoveEval], book_plies: int) -> list[MoveEval]:
     """Classe « coup théorique » les `book_plies` premiers coups (voir `BOOK_REPLACES`).
 
-    La précision du coup ne change pas (formule de Lichess) ; la marque d'occasion
-    manquée est retirée, puisque le coup suit la théorie.
+    La précision du coup ne change pas (formule de Lichess) ; un « Manqué » dont la gravité
+    est remplacée le devient aussi (le coup suit la théorie), un « Manqué » sur une erreur
+    ou une gaffe reste signalé.
     """
     return [
-        replace(m, category=MoveCategory.BOOK, missed=None)
-        if i < book_plies and m.category in BOOK_REPLACES
+        replace(m, category=MoveCategory.BOOK, missed=None, fault=None)
+        if i < book_plies and m.severity in BOOK_REPLACES
         else m
         for i, m in enumerate(moves)
     ]
@@ -449,6 +540,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("fen", help="position avant le coup (FEN)")
     parser.add_argument("move", help="coup joué, en SAN (Nf3) ou UCI (g1f3)")
     parser.add_argument("--depth", type=int, default=16, help="profondeur (16)")
+    parser.add_argument(
+        "--elo", type=int, help="Elo du joueur au trait (catégorie selon son niveau)"
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -474,12 +568,18 @@ def main(argv: list[str] | None = None) -> int:
         print("Erreur : la partie est déjà finie dans cette position", file=sys.stderr)
         return 1
 
-    m = evaluate_move(board, move, before, after)
+    m = evaluate_move(board, move, before, after, elo=args.elo)
     best = board.san(chess.Move.from_uci(m.best_move))
     after_text = m.eval_after.to_text() if m.eval_after else "fin de partie"
-    print(f"{m.san}{m.category.symbol}  {m.category.label}")
+    fault = f" ({m.fault.label.lower()})" if m.fault else ""
+    print(f"{m.san}{m.category.symbol}  {m.category.label}{fault}")
     print(f"  éval : {m.eval_before.to_text()} → {after_text} (point de vue des blancs)")
     print(f"  chances de gain : {m.win_before:.1f} % → {m.win_after:.1f} %")
+    if args.elo:
+        print(
+            f"  à {args.elo} Elo : {m.expected_before:.1f} % → {m.expected_after:.1f} % "
+            f"(décide de la catégorie)"
+        )
     print(f"  précision : {m.accuracy:.1f} %")
     print(f"  meilleur coup : {best}")
     return 0

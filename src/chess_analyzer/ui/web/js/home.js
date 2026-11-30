@@ -11,6 +11,7 @@ import {
   siteLabel,
   timeControl,
 } from "./format.js";
+import { CATEGORY_COLORS, CATEGORY_LABELS, categoryIcon } from "./icons.js";
 
 // Logos des sites (img/lichess.png, img/chesscom.png) ; texte court en secours.
 const SITE_TAGS = { lichess: "Li", chesscom: "Cc" };
@@ -33,24 +34,24 @@ export function accountColor(meta, accounts) {
   return null;
 }
 
-const FAULTS = [
-  { key: "inaccuracy", symbol: "?!", label: "Imprécisions" },
-  { key: "mistake", symbol: "?", label: "Erreurs" },
-  { key: "blunder", symbol: "??", label: "Gaffes" },
-];
-const MISSES = [
-  { key: "missed_capture", symbol: "◆", label: "Prises manquées" },
-  { key: "missed_opportunity", symbol: "■", label: "Occasions manquées" },
-];
+const FAULTS = ["inaccuracy", "mistake", "blunder"];
 
-/** Petits compteurs colorés (gris si zéro) ; `counts` : { clé: nombre }. */
+/** Compteurs avec l'icône de leur catégorie (estompés si zéro) ; `counts` : { clé: nombre }. */
 function chips(counts, kinds) {
   return kinds
-    .map(({ key, symbol, label }) => {
+    .map((key) => {
       const n = counts?.[key] ?? 0;
-      return `<span class="chip ${n ? key : "zero"}" title="${label}">${n}${symbol}</span>`;
+      const label = CATEGORY_LABELS[key];
+      return `<span class="chip${n ? "" : " zero"}" title="${label} : ${n}" style="color: ${CATEGORY_COLORS[key]}">${categoryIcon(key, 15, label)}${n}</span>`;
     })
     .join("");
+}
+
+/** Classement de la partie (niveau estimé) : le mien / celui de l'adversaire. */
+function ratings(mySide, oppSide) {
+  if (!mySide) return `<span class="pending">…</span>`;
+  const value = (side) => side?.game_rating ?? "—";
+  return `<span class="rating">${value(mySide)}</span><span class="acc-opp">/ ${value(oppSide)}</span>`;
 }
 
 function cells(meta, accounts) {
@@ -64,7 +65,7 @@ function cells(meta, accounts) {
   const oppElo = meta[`${opp}_elo`] ? ` <span class="muted">(${meta[`${opp}_elo`]})</span>` : "";
   const pending = `<span class="pending">…</span>`;
   const faults = s ? chips(mySide.counts, FAULTS) : pending;
-  const missed = s ? chips(mySide.missed, MISSES) : pending;
+  const missed = s ? chips(mySide.counts, ["miss"]) : pending;
   return `
     <td>${shortDate(meta.date)}</td>
     <td>${siteLogo(meta.site)}</td>
@@ -72,6 +73,7 @@ function cells(meta, accounts) {
     <td>${meta[`${me}_elo`] ?? ""}</td>
     <td><span class="badge ${o}" title="${OUTCOME_TEXT[o].label}">${OUTCOME_BADGES[o]}</span></td>
     <td><span class="acc ${accuracyClass(mySide?.accuracy)}">${percent(mySide?.accuracy)}</span><span class="acc-opp">/ ${percent(oppSide?.accuracy)}</span></td>
+    <td>${ratings(mySide, oppSide)}</td>
     <td>${faults}</td>
     <td>${missed}</td>
     <td>${timeControl(meta.time_control)}</td>

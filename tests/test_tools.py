@@ -2,10 +2,14 @@
 
 import importlib.util
 import io
+import math
 import sys
 import wave
 from pathlib import Path
 from types import ModuleType
+
+import pytest
+from conftest import GameFactory
 
 TOOLS = Path(__file__).resolve().parent.parent / "tools"
 
@@ -35,3 +39,94 @@ def test_generated_move_sound() -> None:
     with wave.open(io.BytesIO(sound)) as wav:
         assert (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) == (1, 2, 22050)
         assert 0.05 < wav.getnframes() / wav.getframerate() < 0.2
+
+
+def test_calibrate_win_curve_fit() -> None:
+    """Le calage retrouve la pente de résultats simulés, et la table reste croissante."""
+    import random
+
+    from chess_analyzer.analysis.classify import LICHESS_SLOPE, LICHESS_SLOPE_ELO
+
+    tool = _load("calibrate_win_curve")
+    rng = random.Random(1)
+
+    def simulate(k: float, n: int) -> list[tuple[int, float]]:
+        samples = []
+        for _ in range(n):
+            cp = rng.randint(-1000, 1000)
+            p = 1 / (1 + math.exp(-k * cp))
+            samples.append((cp, 1.0 if rng.random() < p else 0.0))
+        return samples
+
+    assert tool.fit_slope(simulate(0.0015, 4000)) == pytest.approx(0.0015, rel=0.15)
+    assert tool.fit_slope(simulate(0.003, 4000)) == pytest.approx(0.003, rel=0.15)
+    # Une nulle à éval nulle ne déplace rien ; tout nul partout : pente minimale.
+    assert tool.fit_slope([(300, 0.5), (-300, 0.5)]) == pytest.approx(tool.MIN_SLOPE)
+
+    samples = [
+        tool.Sample(f"g{i % 40}", "chesscom", 500, cp, r)
+        for i, (cp, r) in enumerate(simulate(0.0015, 2000))
+    ] + [
+        tool.Sample(f"h{i % 40}", "lichess", 1100, cp, r)
+        for i, (cp, r) in enumerate(simulate(0.0025, 2000))
+    ]
+    fits = tool.fit_bins(samples)
+    assert [f.low for f in fits] == [400, 1000]
+    assert fits[0].loss <= fits[0].lichess_loss  # mieux que la pente de Lichess
+    table = tool.slopes_table(fits)
+    assert table[-1] == (LICHESS_SLOPE_ELO, LICHESS_SLOPE)
+    assert [elo for elo, _ in table] == [500, 1100, LICHESS_SLOPE_ELO]
+    slopes = [k for _, k in table]
+    assert slopes == sorted(slopes)
+    # Pentes qui se croisent : rendues croissantes (moyenne pondérée).
+    crossed = [
+        tool.BinFit(400, 40, 100, 0.003, 0, 0),
+        tool.BinFit(600, 40, 100, 0.002, 0, 0),
+    ]
+    assert tool.slopes_table(crossed)[:2] == [
+        (500, pytest.approx(0.0025)),
+        (700, pytest.approx(0.0025)),
+    ]
+
+
+def test_calibrate_game_rating_fit(tmp_path: Path) -> None:
+    """L'ajustement retrouve des constantes connues et lit le CSV de Florian."""
+    tool = _load("calibrate_game_rating")
+    truth = {"ELO_PER_POINT": 60.0, "EXPECTED_BASE": 50.0, "EXPECTED_PER_ELO": 0.012}
+    observations = []
+    for acc, elo, moves in [
+        (92, 586, 14),
+        (84, 560, 14),
+        (70, 1200, 40),
+        (60, 450, 30),
+        (95, 900, 25),
+    ]:
+        obs = tool.Observation(acc, elo, moves, 0)
+        observations.append(tool.Observation(acc, elo, moves, round(tool.predict(obs, truth))))
+    fitted = tool.fit_constants(observations)
+    assert fitted["ELO_PER_POINT"] == pytest.approx(60, rel=0.01)
+    assert fitted["EXPECTED_BASE"] == pytest.approx(50, abs=0.2)
+    assert tool.rms(observations, fitted) < 1
+    with pytest.raises(ValueError, match="Pas assez"):
+        tool.fit_constants(observations[:1])
+
+    path = tmp_path / "classements.csv"
+    path.write_text(
+        "# relevés sur Chess.com\nid,blancs,noirs\n100000000007,1350,1150\n", encoding="utf-8"
+    )
+    assert tool.read_csv(path) == [("100000000007", 1350, 1150)]
+
+
+def test_calibrate_game_rating_finds_chesscom_link(make_game: GameFactory) -> None:
+    """Le numéro de l'adresse Chess.com (balise `Link`) retrouve la partie gardée par son uuid."""
+    from chess_analyzer.models import Site
+    from chess_analyzer.storage.database import GameDatabase
+
+    tool = _load("calibrate_game_rating")
+    pgn = '[Link "https://www.chess.com/game/live/100000000007"]\n\n1. e4 e5 *\n'
+    game = make_game(game_id="4495220a-uuid", site=Site.CHESSCOM, pgn=pgn)
+    with GameDatabase() as db:
+        db.add_game(game)
+        assert tool.find_game(db, "100000000007") == game
+        assert tool.find_game(db, "4495220a-uuid") == game
+        assert tool.find_game(db, "1234") is None

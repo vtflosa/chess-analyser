@@ -220,20 +220,85 @@ def test_forced_move() -> None:
         (-40, MoveCategory.GOOD),  # ≈ 3,7 points
         (-60, MoveCategory.INACCURACY),  # ≈ 5,5 points
         (-120, MoveCategory.MISTAKE),  # ≈ 11 points
-        (-200, MoveCategory.BLUNDER),  # ≈ 18 points
+        (-200, MoveCategory.MISTAKE),  # ≈ 18 points : gaffe chez Lichess, pas chez Chess.com
+        (-250, MoveCategory.BLUNDER),  # ≈ 21,5 points
     ],
 )
 def test_loss_thresholds(after_cp: int, expected: MoveCategory) -> None:
-    """Catégories selon la perte de win %, pour un coup qui n'est pas celui du moteur."""
+    """Catégories selon la perte de chances de gain (seuils de Chess.com : 5 / 10 / 20),
+    pour un coup qui n'est pas celui du moteur."""
     category = evaluate(START, "a3", [(Score(cp=0), "e2e4")], Score(cp=after_cp))
     assert category is expected
 
 
 def test_thresholds_are_adjustable(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Les seuils sont des constantes modifiables."""
+    """Les seuils sont des constantes modifiables (Chess.com : 5 / 10 / 20 points)."""
+    assert (cl.INACCURACY_LOSS, cl.MISTAKE_LOSS, cl.BLUNDER_LOSS) == (5, 10, 20)
     monkeypatch.setattr(cl, "BLUNDER_LOSS", 50.0)
-    category = evaluate(START, "a3", [(Score(cp=0), "e2e4")], Score(cp=-200))
+    category = evaluate(START, "a3", [(Score(cp=0), "e2e4")], Score(cp=-250))
     assert category is MoveCategory.MISTAKE
+
+
+# --- Chances de gain selon l'Elo ----------------------------------------------------------
+
+SLOPES = ((600, 0.0015), (1200, 0.0025), (cl.LICHESS_SLOPE_ELO, cl.LICHESS_SLOPE))
+
+
+def test_win_slope_interpolation_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pente interpolée entre les points de la table, bornée en dehors ; Lichess sans Elo."""
+    monkeypatch.setattr(cl, "WIN_SLOPES", SLOPES)
+    assert cl.win_slope(None) == cl.LICHESS_SLOPE
+    assert cl.win_slope(400) == 0.0015  # sous la table : premier point
+    assert cl.win_slope(600) == 0.0015
+    assert cl.win_slope(900) == pytest.approx(0.002)
+    assert cl.win_slope(1750) == pytest.approx((0.0025 + cl.LICHESS_SLOPE) / 2)
+    assert cl.win_slope(2300) == cl.LICHESS_SLOPE
+    assert cl.win_slope(2900) == cl.LICHESS_SLOPE  # au-dessus : pente de Lichess
+
+
+def test_table_is_anchored_on_lichess() -> None:
+    """La table calée garde le point de Lichess à 2300 et une pente qui croît avec l'Elo."""
+    table = sorted(cl.WIN_SLOPES)
+    assert (cl.LICHESS_SLOPE_ELO, cl.LICHESS_SLOPE) in table
+    slopes = [k for _, k in table]
+    assert all(0 < k <= cl.LICHESS_SLOPE for k in slopes)
+    assert slopes == sorted(slopes)
+
+
+def test_expected_points_without_elo_is_lichess() -> None:
+    """Sans Elo, les chances de gain sont celles de Lichess ; 50 % à égalité quel que soit l'Elo."""
+    score = Score(cp=150)
+    assert cl.expected_points(score, chess.WHITE) == win_percent(score, chess.WHITE)
+    assert cl.expected_points(Score(cp=0), chess.BLACK, 600) == pytest.approx(50)
+
+
+def test_same_loss_costs_less_for_a_beginner(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Une même perte d'éval coûte moins à 600 qu'à 2300 : la catégorie est plus clémente."""
+    monkeypatch.setattr(cl, "WIN_SLOPES", SLOPES)
+    board, move, fen_after = after_fen(START, "a3")
+    before = analysis(START, (Score(cp=0), "e2e4"))
+    after = analysis(fen_after, (Score(cp=-200), "a1a1"))
+    master = evaluate_move(board, move, before, after, elo=2300)
+    beginner = evaluate_move(board, move, before, after, elo=600)
+    assert master.category is MoveCategory.MISTAKE  # ≈ 17,6 points perdus
+    assert beginner.category is MoveCategory.INACCURACY  # ≈ 7,4 points
+    assert beginner.expected_before - beginner.expected_after < (
+        master.expected_before - master.expected_after
+    )
+
+
+def test_accuracy_ignores_elo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """La précision, le graphique et la barre gardent le win % de Lichess (choix de Florian)."""
+    monkeypatch.setattr(cl, "WIN_SLOPES", SLOPES)
+    board, move, fen_after = after_fen(START, "a3")
+    before = analysis(START, (Score(cp=0), "e2e4"))
+    after = analysis(fen_after, (Score(cp=-200), "a1a1"))
+    plain = evaluate_move(board, move, before, after)
+    beginner = evaluate_move(board, move, before, after, elo=600)
+    assert (beginner.win_before, beginner.win_after) == (plain.win_before, plain.win_after)
+    assert beginner.accuracy == plain.accuracy
+    assert beginner.ep_after != plain.ep_after
+    assert plain.ep_after == plain.win_after  # sans Elo : mêmes valeurs
 
 
 def test_engine_move_is_never_a_mistake() -> None:
@@ -456,10 +521,37 @@ def test_material_won() -> None:
 
 
 def test_missed_capture() -> None:
-    """Pièce en prise non prise, et le coup joué perd ≥ 5 points : prise manquée."""
+    """Pièce en prise non prise, et le coup joué perd ≥ 5 points : « Manqué » (prise)."""
     m = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=300, after_cp=0)
-    assert m.missed is MissKind.CAPTURE
-    assert m.category in (MoveCategory.MISTAKE, MoveCategory.BLUNDER)  # catégorie gardée
+    assert m.category is MoveCategory.MISS
+    assert m.missed is MissKind.CAPTURE  # le pourquoi
+    assert m.fault in (MoveCategory.MISTAKE, MoveCategory.BLUNDER)  # la gravité
+    assert m.severity is m.fault
+
+
+def test_miss_replaces_each_fault() -> None:
+    """« Manqué » remplace l'imprécision, l'erreur et la gaffe, et garde la gravité."""
+    faults = {
+        after_cp: move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=0, after_cp=after_cp)
+        for after_cp in (-60, -120, -300)
+    }
+    assert {m.category for m in faults.values()} == {MoveCategory.MISS}
+    assert [m.fault for m in faults.values()] == [
+        MoveCategory.INACCURACY,
+        MoveCategory.MISTAKE,
+        MoveCategory.BLUNDER,
+    ]
+    good = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=0, after_cp=-40)
+    assert (good.category, good.missed, good.fault) == (MoveCategory.GOOD, None, None)
+
+
+def test_miss_category_label() -> None:
+    """Libellés et titres façon Chess.com."""
+    assert MoveCategory.MISS.label == "Manqué"
+    assert MoveCategory.GREAT.label == "Excellent"
+    assert MoveCategory.EXCELLENT.label == "Très bien"
+    assert MoveCategory.BLUNDER.phrase == "est une gaffe"
+    assert MoveCategory.BEST.phrase == "est le mieux"
 
 
 def test_no_missed_capture_for_a_pawn() -> None:
@@ -487,8 +579,15 @@ def test_missed_opportunity_after_opponent_blunder() -> None:
     )
     m = move_eval(START, "a3", "e2e4", before_cp=300, after_cp=0, previous=blunder)
     assert m.missed is MissKind.OPPORTUNITY
+    assert m.category is MoveCategory.MISS
     good = dataclasses.replace(blunder, category=MoveCategory.BEST)
     assert move_eval(START, "a3", "e2e4", 300, 0, previous=good).missed is None
+    # Une gaffe adverse déjà « Manqué » reste une faute à punir.
+    missed_blunder = dataclasses.replace(
+        blunder, category=MoveCategory.MISS, fault=MoveCategory.BLUNDER
+    )
+    m = move_eval(START, "a3", "e2e4", 300, 0, previous=missed_blunder)
+    assert m.missed is MissKind.OPPORTUNITY
 
 
 def test_missed_capture_wins_over_opportunity() -> None:
@@ -510,6 +609,7 @@ def test_report_counts_missed() -> None:
     """Le rapport compte les occasions manquées par camp."""
     m = move_eval(HANGING_KNIGHT, "a3", "f3e5", before_cp=300, after_cp=0)
     report = build_report([m], "test", 14)
+    assert report.white.count(MoveCategory.MISS) == 1
     assert report.white.count_missed(MissKind.CAPTURE) == 1
     assert report.white.count_missed(MissKind.OPPORTUNITY) == 0
     assert report.black.missed == {}

@@ -7,7 +7,9 @@ Tables :
 - `players` : joueurs (personnes) et leurs pseudos Lichess et/ou Chess.com, qui peuvent
   être différents ; un pseudo appartient à un seul joueur ;
 - `reports` : résumé de la dernière analyse d'une partie (précision, ACPL et compteurs
-  par camp, moteur, profondeur). Les analyses coup par coup ne sont **pas** stockées :
+  par camp, moteur, profondeur, version des règles de classement : un résumé d'une version
+  inférieure à `CLASSIFICATION_VERSION` est réanalysé en arrière-plan, après les parties
+  jamais analysées). Les analyses coup par coup ne sont **pas** stockées :
   la partie est réanalysée à l'ouverture (quelques secondes), ce qui évite de gérer
   les versions du moteur et l'invalidation d'un cache. Mesuré : le résumé ajoute
   ≈ 0,2 Ko par partie (PGN ≈ 2,5 Ko), l'analyse complète en ajouterait ≈ 27 Ko.
@@ -36,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Self
 
+from chess_analyzer.analysis.classify import CLASSIFICATION_VERSION
 from chess_analyzer.models import (
     Game,
     GameMeta,
@@ -113,6 +116,10 @@ MIGRATIONS: tuple[str, ...] = (
         (SELECT s.username FROM sync_state s WHERE s.site = 'lichess' AND s.username = u.username),
         (SELECT s.username FROM sync_state s WHERE s.site = 'chesscom' AND s.username = u.username)
     FROM (SELECT DISTINCT username FROM sync_state ORDER BY username) u;
+    """,
+    # Version des règles de classement du résumé (1 : avant les catégories de Chess.com).
+    """
+    ALTER TABLE reports ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
     """,
 )
 
@@ -322,7 +329,8 @@ class GameDatabase:
         report: GameReport,
         analysed_at: datetime | None = None,
     ) -> ReportSummary:
-        """Enregistre (ou remplace) le résumé de l'analyse d'une partie stockée."""
+        """Enregistre (ou remplace) le résumé de l'analyse d'une partie stockée, avec la
+        version actuelle des règles de classement (`CLASSIFICATION_VERSION`)."""
         summary = ReportSummary(
             engine_name=report.engine_name,
             depth=report.depth,
@@ -336,8 +344,8 @@ class GameDatabase:
                     """
                     INSERT OR REPLACE INTO reports (site, game_id, engine, depth,
                         white_accuracy, white_acpl, white_counts,
-                        black_accuracy, black_acpl, black_counts, analysed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        black_accuracy, black_acpl, black_counts, analysed_at, version)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         str(site),
@@ -351,6 +359,7 @@ class GameDatabase:
                         summary.black.acpl,
                         _counts_to_json(summary.black),
                         _to_text(summary.analysed_at),
+                        CLASSIFICATION_VERSION,
                     ),
                 )
         except sqlite3.IntegrityError as exc:
@@ -382,24 +391,29 @@ class GameDatabase:
         return found
 
     def unanalysed_games(self, limit: int | None = None) -> list[GameMeta]:
-        """Parties sans résumé d'analyse, de la plus récente à la plus ancienne."""
+        """Parties à analyser : sans résumé, puis celles dont le résumé date d'anciennes règles
+        de classement (version < `CLASSIFICATION_VERSION`) ; de la plus récente à la plus
+        ancienne dans chaque groupe."""
         sql = (
             f"SELECT {', '.join('g.' + c.strip() for c in _META_COLUMNS.split(','))} "
             "FROM games g LEFT JOIN reports r ON r.site = g.site AND r.game_id = g.game_id "
-            "WHERE r.game_id IS NULL ORDER BY g.date DESC, g.game_id"
+            "WHERE r.game_id IS NULL OR r.version < ? "
+            "ORDER BY r.game_id IS NOT NULL, g.date DESC, g.game_id"
         )
-        params: list[object] = []
+        params: list[object] = [CLASSIFICATION_VERSION]
         if limit is not None:
             sql += " LIMIT ?"
             params.append(limit)
         return [_meta_from_row(row) for row in self._conn.execute(sql, params)]
 
     def count_unanalysed(self) -> int:
-        """Nombre de parties sans résumé d'analyse."""
+        """Nombre de parties à analyser (sans résumé ou résumé d'anciennes règles)."""
         return int(
             self._conn.execute(
                 "SELECT COUNT(*) FROM games g LEFT JOIN reports r "
-                "ON r.site = g.site AND r.game_id = g.game_id WHERE r.game_id IS NULL"
+                "ON r.site = g.site AND r.game_id = g.game_id "
+                "WHERE r.game_id IS NULL OR r.version < ?",
+                (CLASSIFICATION_VERSION,),
             ).fetchone()[0]
         )
 

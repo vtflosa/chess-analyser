@@ -3,9 +3,11 @@
 Conventions : clés en snake_case, dates en texte ISO 8601 (UTC), enums par leur valeur.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
+from chess_analyzer.analysis.game_rating import game_rating
+from chess_analyzer.config.secrets import provider
 from chess_analyzer.models import (
     GameMeta,
     MissKind,
@@ -80,6 +82,42 @@ def sync_report_to_dict(report: SyncReport) -> dict[str, Any]:
     }
 
 
+def coach_status_to_dict(
+    active: tuple[str, str] | None,
+    preferred: tuple[str, str] | None,
+    reason: str | None,
+    source: str,
+) -> dict[str, Any]:
+    """Modèle du coach en service (barre d'état) : `active` et `preferred` = (fournisseur,
+    modèle). `state` : `ok` (le privilégié répond), `fallback` (un modèle de repli répond),
+    `none` (aucun). `reason` : pourquoi le privilégié n'a pas répondu. `source` : `test`
+    (test des clés) ou `comment` (dernier commentaire)."""
+
+    def model(item: tuple[str, str] | None) -> dict[str, str] | None:
+        if item is None:
+            return None
+        try:
+            label = provider(item[0]).label
+        except ValueError:
+            label = item[0]
+        return {"provider": item[0], "label": label, "model": item[1]}
+
+    if active is None:
+        state = "none"
+    elif active == preferred:
+        state = "ok"
+    else:
+        state = "fallback"
+    return {
+        "state": state,
+        "active": model(active),
+        "preferred": model(preferred),
+        "reason": None if state == "ok" else reason,
+        "source": source,
+        "at": datetime.now(UTC).isoformat(),
+    }
+
+
 def check_to_dict(check: ModelCheck) -> dict[str, Any]:
     """Test d'un modèle du coach (⚙ Paramètres)."""
     return {
@@ -93,8 +131,9 @@ def check_to_dict(check: ModelCheck) -> dict[str, Any]:
     }
 
 
-def side_to_dict(side: SideReport) -> dict[str, Any]:
-    """Bilan d'un camp : précision, ACPL, compteurs par catégorie et occasions manquées.
+def side_to_dict(side: SideReport, elo: int | None = None) -> dict[str, Any]:
+    """Bilan d'un camp : précision, ACPL, compteurs par catégorie, détail des « Manqué » et
+    classement de la partie (`game_rating`, d'après l'Elo `elo` ; `None` sans Elo).
 
     Toutes les catégories et marques sont présentes (0 si aucune), dans l'ordre d'affichage.
     """
@@ -103,15 +142,21 @@ def side_to_dict(side: SideReport) -> dict[str, Any]:
         "acpl": side.acpl,
         "counts": {str(c): side.count(c) for c in MoveCategory},
         "missed": {str(k): side.count_missed(k) for k in MissKind},
+        "game_rating": side_rating(side, elo),
     }
 
 
-def summary_to_dict(summary: ReportSummary) -> dict[str, Any]:
-    """Résumé d'analyse gardé en base."""
+def side_rating(side: SideReport, elo: int | None) -> int | None:
+    """Classement de la partie d'un camp ; le nombre de coups est la somme des compteurs."""
+    return game_rating(side.accuracy, elo, sum(side.counts.values()))
+
+
+def summary_to_dict(summary: ReportSummary, meta: GameMeta | None = None) -> dict[str, Any]:
+    """Résumé d'analyse gardé en base ; avec `meta`, le classement de la partie de chaque camp."""
     return {
         "engine": summary.engine_name,
         "depth": summary.depth,
-        "white": side_to_dict(summary.white),
-        "black": side_to_dict(summary.black),
+        "white": side_to_dict(summary.white, meta.white_elo if meta else None),
+        "black": side_to_dict(summary.black, meta.black_elo if meta else None),
         "analysed_at": _date(summary.analysed_at),
     }

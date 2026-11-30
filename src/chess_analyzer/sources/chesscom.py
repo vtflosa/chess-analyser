@@ -107,7 +107,10 @@ class ChessComSource:
     ) -> Iterator[Game]:
         for url in months:
             for data in self._get_json(url, username).get("games", []):
-                game = game_from_json(data)
+                try:
+                    game = game_from_json(data)
+                except (SourceError, ValueError):
+                    continue  # partie incomplète : sautée, sans arrêter toute la mise à jour
                 if game is None or (since is not None and game.meta.date < since):
                     continue
                 yield game

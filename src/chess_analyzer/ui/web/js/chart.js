@@ -1,14 +1,17 @@
-// Graphique de l'avantage (ECharts) : chances de gain des blancs, points des fautes, clic = coup.
+// Graphique de l'avantage (ECharts) : chances de gain des blancs, points des coups clés aux
+// couleurs de Chess.com (le bilan en dessous sert de légende), clic = coup.
 
 import * as echarts from "../vendor/echarts/echarts.esm.min.js";
+import { CATEGORY_COLORS, CATEGORY_LABELS } from "./icons.js";
 
 const MARKERS = [
-  { key: "inaccuracy", name: "Imprécision", color: "#e6b800", symbol: "circle", size: 9 },
-  { key: "mistake", name: "Erreur", color: "#e68a00", symbol: "circle", size: 11 },
-  { key: "blunder", name: "Gaffe", color: "#df5353", symbol: "circle", size: 13 },
-  { key: "missed_capture", name: "Prise manquée", color: "#b065e0", symbol: "diamond", size: 14 },
-  { key: "missed_opportunity", name: "Occasion manquée", color: "#3d8be0", symbol: "rect", size: 10 },
-];
+  { key: "brilliant", size: 11 },
+  { key: "great", size: 10 },
+  { key: "inaccuracy", size: 9 },
+  { key: "mistake", size: 11 },
+  { key: "miss", size: 11 },
+  { key: "blunder", size: 13 },
+].map((m) => ({ ...m, name: CATEGORY_LABELS[m.key], color: CATEGORY_COLORS[m.key] }));
 
 export function createChart(element, onSelect) {
   const chart = echarts.init(element, null, { renderer: "canvas" });
@@ -33,12 +36,12 @@ export function createChart(element, onSelect) {
       const markerSeries = MARKERS.map((m) => ({
         name: m.name,
         type: "scatter",
-        symbol: m.symbol,
+        symbol: "circle",
         symbolSize: m.size,
         itemStyle: { color: m.color, borderColor: "#161512", borderWidth: 1 },
         z: 5,
         data: analysis.moves
-          .filter((mv) => (m.key.startsWith("missed") ? mv.missed === m.key : mv.category === m.key))
+          .filter((mv) => mv.category === m.key)
           .map((mv) => [mv.ply, analysis.positions[mv.ply].win_white]),
       }));
       chart.setOption(

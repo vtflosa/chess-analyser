@@ -20,19 +20,19 @@ export function createSettings({ status, onChange }) {
 
   /** Statut d'un fournisseur : fonctionne, raison de l'échec (rouge), non configurée… */
   function providerState(p) {
-    if (!p.configured) return { cls: "muted", text: "non configurée" };
+    if (!p.configured) return { cls: "muted", text: p.needs_key ? "non configurée" : "non installé" };
     if (!p.in_chain) return { cls: "muted", text: "✓ configurée (hors chaîne, non testée)" };
     if (testing) return { cls: "testing", text: "test en cours…" };
     const mine = (checks ?? []).filter((c) => c.provider === p.id);
-    if (!mine.length) return { cls: "ok", text: "✓ configurée" };
+    if (!mine.length) return { cls: "ok", text: p.needs_key ? "✓ configurée" : "✓ installé" };
     const ok = mine.find((c) => c.ok);
     if (ok) return { cls: "ok", text: `✓ fonctionne (${seconds(ok.duration_s)})` };
     return { cls: "error", text: mine[0].reason, title: mine[0].detail };
   }
 
   /** Statut d'un modèle de la chaîne (un fournisseur peut avoir un modèle en panne). */
-  function modelState(m, configured) {
-    if (!configured) return { cls: "muted", text: "sans clé : sauté" };
+  function modelState(m, p) {
+    if (!p?.configured) return { cls: "muted", text: p?.needs_key === false ? "non installé : sauté" : "sans clé : sauté" };
     if (testing) return { cls: "testing", text: "test…" };
     const c = (checks ?? []).find((x) => x.model === m.model);
     if (!c) return { cls: "ok", text: "✓ clé" };
@@ -120,6 +120,11 @@ export function createSettings({ status, onChange }) {
     renderSpeech(settings.speech);
     renderSound(settings.sound);
     renderLive(settings.live);
+    if (settings.board) {
+      $("arrows-select").innerHTML = settings.board.arrow_modes
+        .map((m) => option(m.value, m.label, m.value === settings.board.arrows))
+        .join("");
+    }
     $("style-select").innerHTML = settings.styles
       .map(
         (s) =>
@@ -128,8 +133,17 @@ export function createSettings({ status, onChange }) {
       .join("");
     renderChain(settings);
     $("providers").innerHTML = settings.providers
-      .map(
-        (p) => `
+      .map((p) =>
+        p.needs_key === false
+          ? `
+        <div class="provider-row" data-provider="${p.id}">
+          <span>${escapeHtml(p.label)}${p.in_chain ? "" : ' <span class="muted small">(hors chaîne)</span>'}</span>
+          <span class="muted small no-key">pas de clé : ton abonnement Claude, par la commande claude</span>
+          ${stateSpan(providerState(p))}
+          <a class="url" href="${escapeHtml(p.key_url)}" target="_blank" rel="noopener"
+             title="Ouvrir dans le navigateur pour installer Claude Code">${escapeHtml(p.key_url)}</a>
+        </div>`
+          : `
         <div class="provider-row" data-provider="${p.id}">
           <span>${escapeHtml(p.label)}${p.in_chain ? "" : ' <span class="muted small">(hors chaîne)</span>'}</span>
           <input type="password" placeholder="${p.configured ? "Nouvelle clé (remplace l'ancienne)" : "Colle la clé ici"}" autocomplete="off">
@@ -152,7 +166,7 @@ export function createSettings({ status, onChange }) {
       .map((m, i) => {
         const p = byId[m.provider];
         const model = m.model.startsWith(`${m.provider}/`) ? m.model.slice(m.provider.length + 1) : m.model;
-        const state = stateSpan(modelState(m, p?.configured));
+        const state = stateSpan(modelState(m, p));
         return `
         <li data-index="${i}"${p?.configured ? "" : ' class="skipped"'}>
           <span class="rank">${i + 1}</span>
@@ -247,6 +261,16 @@ export function createSettings({ status, onChange }) {
 
   $("move-volume").addEventListener("change", (event) => {
     saveSound({ volume: Number(event.target.value) }, "Volume du son des pièces enregistré.");
+  });
+
+  $("arrows-select").addEventListener("change", async (event) => {
+    try {
+      render(await api.setArrows(event.target.value));
+      status("Choix des flèches enregistré.");
+      onChange("board"); // la position affichée est redessinée
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
   });
 
   $("autoplay-check").addEventListener("change", (event) => {

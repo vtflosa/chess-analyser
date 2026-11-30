@@ -18,7 +18,15 @@ from chess_analyzer.analysis.live import LiveAnalyzer
 from chess_analyzer.config.secrets import MemoryKeyStore
 from chess_analyzer.config.settings import LiveSettings, Settings, SpeechSettings, save_settings
 from chess_analyzer.downloads import ProgressCallback
-from chess_analyzer.models import CoachStyle, Game, Site, SpeechAudio, SpeechEngine
+from chess_analyzer.models import (
+    CoachModel,
+    CoachStyle,
+    Game,
+    MoveCategory,
+    Site,
+    SpeechAudio,
+    SpeechEngine,
+)
 from chess_analyzer.sources import InMemorySource
 from chess_analyzer.speech.tts import Speaker, SpeechError, Synthesizer
 from chess_analyzer.storage.database import GameDatabase
@@ -255,6 +263,23 @@ def test_list_games(api: Api) -> None:
     json.dumps(everything)
 
 
+def test_list_games_sorted(api: Api) -> None:
+    """Tri sur une colonne, vu depuis le compte, avant la pagination."""
+    everyone = api.save_player(None, "Pionnier", "pionnier")
+    api.sync(ACCOUNTS)
+    oldest = api.list_games(sort="date", descending=False)
+    assert [g["game_id"] for g in oldest["games"]] == ["l1", "l2", "l3", "c1"]
+    page = api.list_games(sort="opponent", descending=False, limit=2, offset=1)
+    assert page["total"] == 4
+    assert [g["game_id"] for g in page["games"]] == ["l2", "l3"]  # a, [b, c], d
+    api.save_player(everyone["player_id"], "Pionnier", None)  # Lichess seulement
+    mine = api.list_games(everyone["player_id"], sort="opponent", descending=True)
+    assert mine["total"] == 3
+    assert [g["game_id"] for g in mine["games"]] == ["l3", "l2", "l1"]
+    with pytest.raises(ValueError, match="Tri inconnu"):
+        api.list_games(sort="pseudo")
+
+
 def test_open_game(api: Api) -> None:
     """Ouverture d'une partie : coups, positions, orientation du compte."""
     api.sync(ACCOUNTS)
@@ -287,6 +312,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "analyse_game",
         "set_background_paused",
         "background_status",
+        "coach_status",
+        "start_coach_check",
         "comment",
         "get_settings",
         "set_coach_style",
@@ -304,6 +331,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "live_stop",
         "set_live",
         "set_sound",
+        "set_arrows",
+        "play_line",
     }
 
 
@@ -336,9 +365,19 @@ def test_analyse_game(analysed_api: Api) -> None:
     assert first["arrows"][0]["rank"] == 1 and len(first["arrows"][0]["orig"]) == 2
     assert view["positions"][-1]["eval"] == "1-0"  # position matée
     assert view["moves"][0]["category_label"]
+    # Bilan façon Chess.com : précision par phase, classement de la partie, flèches de
+    # l'entraîneur, meilleure suite en UCI pour les branches.
+    white = view["white"]
+    assert set(white["phases"]) == {"opening", "middlegame", "endgame"}
+    assert white["phases"]["opening"]["accuracy"] is not None
+    assert "game_rating" in white
+    move = view["moves"][0]
+    assert {"phrase", "fault", "ep_before", "ep_after", "coach_arrows", "book_end"} <= set(move)
+    assert isinstance(first["best_pv"], list)
     json.dumps(view)
     games = {g["game_id"]: g for g in analysed_api.list_games()["games"]}
     assert games["l1"]["summary"]["engine"] == "Faux moteur"
+    assert "game_rating" in games["l1"]["summary"]["white"]
     assert games["l2"]["summary"] is None
 
 
@@ -359,6 +398,18 @@ def test_analysis_board(analysed_api: Api) -> None:
     assert ply["san"] == "Nf3" and ply["turn"] == "black"
     with pytest.raises(ValueError, match="Coup impossible"):
         analysed_api.explore_move(start["fen"], "e1e2")
+
+
+def test_play_line(analysed_api: Api) -> None:
+    """Branche « Expliquer » / « Meilleur » : une suite UCI jouée par Python."""
+    start = analysed_api.start_position()
+    plies = analysed_api.play_line(start["fen"], ["e2e4", "e7e5", "g1f3"])
+    assert [p["san"] for p in plies] == ["e4", "e5", "Nf3"]
+    assert [(p["move_number"], p["is_white"]) for p in plies] == [(1, True), (1, False), (2, True)]
+    assert plies[-1]["turn"] == "black" and plies[-1]["dests"]
+    assert analysed_api.play_line(start["fen"], []) == []
+    with pytest.raises(ValueError, match="Coup impossible dans la suite : e7e5"):
+        analysed_api.play_line(start["fen"], ["e2e4", "e7e5", "e7e5"])
 
 
 @pytest.fixture
@@ -458,23 +509,30 @@ class FakeCoach:
     """Faux coach : répond en citant le coup ; compte les appels."""
 
     def __init__(self) -> None:
-        self.requests: list[Any] = []
-        self.checks = 0
-
-    def check(self) -> list[Any]:
         from chess_analyzer.models import ModelCheck
 
-        self.checks += 1
-        return [
+        self.requests: list[Any] = []
+        self.checks = 0
+        self.results = [
             ModelCheck("gemini", "gemini/a", True, None, "fonctionne", "", 0.6),
             ModelCheck("groq", "groq/b", False, "auth", "clé refusée", "Invalid API Key"),
         ]
+        # Modèle qui répond aux commentaires, et ceux sautés avant lui.
+        self.answer = ("gemini", "gemini/test")
+        self.failures: tuple[str, ...] = ()
+
+    def check(self) -> list[Any]:
+        self.checks += 1
+        return self.results
+
+    def preferred(self) -> Any:
+        return CoachModel("gemini", "gemini/test")
 
     def comment(self, request: Any) -> Any:
         from chess_analyzer.models import CoachResponse
 
         self.requests.append(request)
-        return CoachResponse(f"Commentaire de {request.san}.", "gemini", "gemini/test", 0.5)
+        return CoachResponse(f"Commentaire de {request.san}.", *self.answer, 0.5, self.failures)
 
 
 class FakeSynth:
@@ -556,6 +614,7 @@ def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, Memory
         "model": "gemini/test",
         "duration_s": 0.5,
         "failures": [],
+        "fallback": False,
     }
     assert coach.requests[0].san == "Bc4"
     assert coach.requests[0].style is CoachStyle.COACH
@@ -582,14 +641,41 @@ def test_standard_comment_without_llm(
     assert coach.requests == []
 
 
-def test_reanalysis_drops_comments(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
-    """Une nouvelle analyse de la partie invalide ses commentaires (ils pourraient la contredire)."""
+def test_reanalysis_keeps_comments_of_unchanged_moves(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Partie rouverte, coup classé pareil : le commentaire est gardé (pas de nouvel appel LLM)."""
     api, coach, _ = coach_api
     api.analyse_game("lichess", "l1")
     api.comment("lichess", "l1", 3)
     api.analyse_game("lichess", "l1")
     api.comment("lichess", "l1", 3)
-    assert len(coach.requests) == 2
+    assert len(coach.requests) == 1
+
+
+def test_reanalysis_drops_comments_of_changed_moves(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Réanalyse qui classe autrement un coup : son commentaire (contredit) est refait."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    api.comment("lichess", "l1", 4)
+    service = api._analysis
+    assert service is not None
+    original = service.analyse_now
+
+    def reclassified(site: Site, game_id: str) -> Any:
+        analysis = original(site, game_id)
+        moves = list(analysis.report.moves)
+        moves[2] = replace(moves[2], category=MoveCategory.BLUNDER)  # demi-coup 3
+        return replace(analysis, report=replace(analysis.report, moves=tuple(moves)))
+
+    monkeypatch.setattr(service, "analyse_now", reclassified)
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    api.comment("lichess", "l1", 4)
+    assert len(coach.requests) == 3  # seul le demi-coup 3 est recommenté
 
 
 def test_comment_of_an_old_analysis_is_not_cached(
@@ -642,7 +728,9 @@ def test_settings_never_expose_keys(coach_api: tuple[Api, FakeCoach, MemoryKeySt
     providers = {p["id"]: p for p in settings["providers"]}
     assert providers["gemini"]["configured"] is True
     assert providers["groq"]["configured"] is False
-    assert providers["anthropic"]["in_chain"] is False
+    assert providers["anthropic"]["in_chain"] is True  # chaîne par défaut
+    assert providers["claude-code"]["needs_key"] is False
+    assert providers["gemini"]["needs_key"] is True
     assert settings["coach_style"] == "coach"
     assert [s["value"] for s in settings["styles"]] == ["coach", "short", "detailed"]
 
@@ -653,6 +741,8 @@ def test_set_api_key(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
     assert api.set_api_key("groq", "cle-groq") == {"provider": "groq", "configured": True}
     assert keys.get("groq") == "cle-groq"
     assert api.set_api_key("groq", "") == {"provider": "groq", "configured": False}
+    with pytest.raises(ValueError, match="pas de clé"):
+        api.set_api_key("claude-code", "cle")
     with pytest.raises(ValueError, match="inconnu"):
         api.set_api_key("openrouter", "x")
 
@@ -774,6 +864,18 @@ def test_sound_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> Non
         api.set_sound({"volume": "fort"})
     with pytest.raises(ValueError, match="inconnu"):
         api.set_sound({"pitch": 2})
+
+
+def test_arrow_settings(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:
+    """Flèches sur l'échiquier : 4 choix, enregistrés, valeur inconnue refusée."""
+    api, _, _ = coach_api
+    board = api.get_settings()["board"]
+    assert board["arrows"] == "coach+best"
+    assert [m["value"] for m in board["arrow_modes"]] == ["coach+best", "best", "coach", "none"]
+    assert api.set_arrows("best")["board"]["arrows"] == "best"
+    assert api.get_settings()["board"]["arrows"] == "best"
+    with pytest.raises(ValueError, match="flèches"):
+        api.set_arrows("partout")
 
 
 def test_speak_without_speaker(api: Api) -> None:
@@ -950,3 +1052,75 @@ def test_comment_from_the_viewer_side(coach_api: tuple[Api, FakeCoach, MemoryKey
     api.comment("lichess", "l1", 1, "black")
     assert len(coach.requests) == 2  # en cache, par camp
     assert api.speak("lichess", "l1", 1, "black")["audio"].startswith("data:")
+
+
+# --- Coach en service (barre d'état) ------------------------------------------------------
+
+
+def coach_states(publish: Recorder) -> list[dict[str, Any]]:
+    return [value for key, value in publish.events if key == "coach"]
+
+
+def test_coach_status_after_check(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], publish: Recorder
+) -> None:
+    """Test des clés : le premier qui répond est en service ; repli si ce n'est pas le
+    premier qui a sa clé (un maillon sans clé ne compte pas)."""
+    from chess_analyzer.models import ModelCheck
+
+    api, coach, _ = coach_api
+    assert api.coach_status() is None
+    coach.results = [
+        ModelCheck("claude-code", "claude-sonnet-5-5", False, "no_key", "non installé : sauté"),
+        ModelCheck("gemini", "gemini/a", True, None, "fonctionne", "", 0.6),
+    ]
+    api.test_coach(force=True)
+    status = api.coach_status()
+    assert status is not None and status["state"] == "ok" and status["reason"] is None
+    assert status["active"] == {
+        "provider": "gemini",
+        "label": "Gemini (Google)",
+        "model": "gemini/a",
+    }
+    coach.results = [
+        ModelCheck("claude-code", "claude-sonnet-5-5", False, "auth", "connexion à refaire"),
+        ModelCheck("gemini", "gemini/a", True, None, "fonctionne", "", 0.6),
+    ]
+    api.test_coach(force=True)
+    status = coach_states(publish)[-1]
+    assert status["state"] == "fallback" and status["source"] == "test"
+    assert status["preferred"]["label"] == "Claude Code (abonnement)"
+    assert status["reason"] == "Claude Code (abonnement) : connexion à refaire"
+    coach.results = [ModelCheck("gemini", "gemini/a", False, "rate_limit", "quota dépassé")]
+    api.test_coach(force=True)
+    assert coach_states(publish)[-1]["state"] == "none"
+    json.dumps(coach_states(publish))
+
+
+def test_coach_status_after_comment(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], publish: Recorder
+) -> None:
+    """Chaque commentaire du LLM met l'état à jour ; un repli est signalé dans le commentaire."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    first = api.comment("lichess", "l1", 2)  # commentaire standard remplacé : appel au coach
+    assert first["fallback"] is False and coach_states(publish)[-1]["state"] == "ok"
+    coach.answer = ("groq", "groq/b")
+    coach.failures = ("Gemini (Google) : quota dépassé",)
+    api._comments.clear()
+    second = api.comment("lichess", "l1", 2)
+    assert second["fallback"] is True
+    status = coach_states(publish)[-1]
+    assert (status["state"], status["source"]) == ("fallback", "comment")
+    assert status["reason"] == "Gemini (Google) : quota dépassé"
+
+
+def test_start_coach_check_runs_in_background(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], publish: Recorder
+) -> None:
+    api, coach, _ = coach_api
+    assert api.start_coach_check() is True
+    deadline = time.monotonic() + 2
+    while not coach_states(publish) and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert coach.checks == 1 and coach_states(publish)[-1]["state"] == "ok"

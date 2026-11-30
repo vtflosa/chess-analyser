@@ -99,6 +99,7 @@ def main(argv: list[str] | None = None) -> int:
         # litellm s'importe en ≈ 4 s : à l'avance, pour le test des clés et le 1er commentaire.
         threading.Thread(target=preload_llm, name="import-litellm", daemon=True).start()
         api.prepare_standard_audio()  # phrases standards gardées sur disque
+        api.start_coach_check()  # modèle du coach en service (repli ?) dans la barre d'état
 
     webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))
     service.shutdown()
