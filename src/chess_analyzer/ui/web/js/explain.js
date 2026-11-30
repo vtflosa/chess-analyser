@@ -50,8 +50,12 @@ function coachBlock(comment, speech, download) {
   // Modèle de repli (le privilégié n'a pas répondu) : avertissement en orange.
   const fallback = comment.fallback ? " fallback" : "";
   const prefix = comment.fallback ? "⚠ Modèle de repli : " : "";
+  // IA indisponible : la phrase du coup la remplace (💬 la retente).
+  const down = comment.fallback_error
+    ? `<div class="source failures fallback" title="${escapeHtml(comment.fallback_error)}">⚠ IA indisponible (${escapeHtml(comment.fallback_error)}) : 💬 pour réessayer</div>`
+    : "";
   return `<div class="coach">${escapeHtml(comment.text)}
-    <div class="source${fallback}">${prefix}${source}</div>
+    <div class="source${fallback}">${prefix}${source}</div>${down}
     ${comment.failures?.length ? `<div class="source failures${fallback}">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
     ${speechBlock(speech, download)}</div>`;
 }
@@ -132,6 +136,8 @@ export function renderExplanation(
     ready = false,
     variation = null,
     free = false,
+    viewer = "white",
+    opening = null,
   },
 ) {
   if (variation?.moves.length && variation.index > 0) {
@@ -162,6 +168,12 @@ export function renderExplanation(
   const fault = m.fault_label ? ` <span class="fault">(${escapeHtml(m.fault_label.toLowerCase())})</span>` : "";
   const title = `${escapeHtml(moveLabel(p))} ${escapeHtml(m.phrase)}${fault}`;
   const parts = [bubbleHead(categoryIcon(m.category, 24, m.category_label), title, position.eval, color)];
+  // Phrase du coup, façon Chess.com (Python : coach/ideas.py), dans la voix de celui qui regarde.
+  const said = m.text ? (m.is_white === (viewer === "white") ? m.text.self : m.text.opponent) : "";
+  if (said) parts.push(`<div class="idea">${escapeHtml(said)}</div>`);
+  if (m.category === "book" && opening) {
+    parts.push(`<div class="line muted small">Ouverture : ${escapeHtml(opening)}</div>`);
+  }
 
   // Chances de gain selon l'Elo (elles décident de la catégorie), et celles de Lichess en infobulle.
   const delta = Math.round(m.ep_after - m.ep_before);

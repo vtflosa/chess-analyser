@@ -323,11 +323,18 @@ class GamePhase(StrEnum):
 
 
 class CoachArrowColor(StrEnum):
-    """Couleur d'une flèche de l'entraîneur (sens des couleurs de Chess.com)."""
+    """Couleur d'une flèche de l'entraîneur (sens des couleurs de Chess.com).
 
-    ORANGE = "orange"  # l'idée du coup : menaces, attaque à la découverte, ligne ouverte
-    RED = "red"  # danger : pièce laissée en prise
-    BLUE = "blue"  # la meilleure réponse de l'adversaire après une faute
+    `REPLY` (réponse adverse après une faute) est dessinée en rouge si la faute est celle du
+    joueur qui regarde (la menace qui le punit), en bleu si c'est celle de son adversaire (sa
+    chance) : le choix revient à l'affichage, qui connaît le joueur.
+    """
+
+    ORANGE = "orange"  # l'idée du coup : les coups suivants qu'il permet au même camp
+    GREEN = "green"  # après une faute : le coup qu'il fallait jouer
+    REPLY = "reply"  # après une faute : la meilleure réponse de l'adversaire
+    RED = "red"  # réponse à une faute du joueur (affichage)
+    BLUE = "blue"  # réponse à une faute de l'adversaire (affichage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -337,6 +344,58 @@ class CoachArrow:
     orig: str
     dest: str
     color: CoachArrowColor
+
+
+class IdeaKind(StrEnum):
+    """Idée reconnue dans un coup (`coach/ideas.py`), par ordre de priorité d'affichage."""
+
+    MATE = "mate"
+    PREVENTED_MATE = "prevented_mate"  # d'après le moteur
+    TURNING_POINT = "turning_point"  # d'après le moteur
+    MISSED_WIN = "missed_win"  # d'après le moteur
+    RECAPTURE = "recapture"
+    CAPTURE = "capture"
+    EXCHANGE = "exchange"
+    WEAK_PAWNS = "weak_pawns"
+    PASSED_CREATED = "passed_created"
+    PROMOTION = "promotion"
+    CHECK_ESCAPE = "check_escape"
+    FORK = "fork"
+    MATE_THREAT = "mate_threat"
+    DISCOVERED = "discovered"
+    PIN = "pin"
+    THREAT = "threat"
+    FOLLOW_UP = "follow_up"
+    DEFENCE = "defence"
+    SAFETY = "safety"
+    PASSED_PAWN = "passed_pawn"
+    OUTPOST = "outpost"
+    OPEN_FILE = "open_file"
+    CASTLE = "castle"
+    FREED_PIECE = "freed_piece"
+    CASTLING_READY = "castling_ready"
+    DEVELOPMENT = "development"
+    CENTER_PAWN = "center_pawn"
+    BETTER_SQUARE = "better_square"
+    CHECK = "check"
+
+
+@dataclass(frozen=True, slots=True)
+class MoveIdea:
+    """Ce qu'un coup permet ou fait, dit en français et montré par des flèches orange.
+
+    `text_self` : la phrase quand le coup est celui du joueur à qui l'on parle (« Ce coup
+    permet à ton fou d'entrer en jeu. ») ; `text_opponent` : quand c'est celui de son adversaire
+    (« … à son fou … ») ; `infinitive` : la même idée à l'infinitif, sans possessif, pour
+    composer « Ton meilleur coup était de préparer le développement d'un fou. » ; `arrows` :
+    flèches orange, toujours depuis une pièce du camp qui a joué.
+    """
+
+    kind: IdeaKind
+    text_self: str
+    text_opponent: str
+    infinitive: str
+    arrows: tuple[CoachArrow, ...] = ()
 
 
 class MissKind(StrEnum):
@@ -574,6 +633,8 @@ class CoachRequest:
     # remarque d'occasion manquée en clair, calculée d'après la meilleure suite.
     material_before: str = ""
     missed_note: str = ""
+    # Phrase du coup affichée au joueur (`coach/ideas.py`) : l'idée reconnue par le programme.
+    idea: str = ""
 
 
 @dataclass(frozen=True, slots=True)

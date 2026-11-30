@@ -13,7 +13,9 @@ from chess_analyzer.ui.game_view import (
     explore_move,
     game_view,
     legal_dests,
+    material,
     position_view,
+    start_clock,
 )
 
 SCHOLAR = '[Result "1-0"]\n\n1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7# 1-0\n'
@@ -69,6 +71,39 @@ def test_chesscom_pgn_with_clocks(make_game: GameFactory) -> None:
     assert view["plies"][0]["san"] == "e4"
     assert len(view["plies"]) > 40
     assert view["termination"] == "pionnier gagne par abandon"  # traduit
+    # Pendules : temps restant du camp qui vient de jouer ([%clk]), départ d'après la cadence.
+    assert view["clock_start"] == 600
+    assert view["plies"][0]["clock"] == 598.7  # 1. e4 {[%clk 0:09:58.7]}
+    assert all(isinstance(p["clock"], float) for p in view["plies"])
+
+
+def test_no_clock_without_clk(make_game: GameFactory) -> None:
+    view = game_view(make_game(pgn=SCHOLAR))
+    assert all(p["clock"] is None for p in view["plies"])
+
+
+def test_start_clock() -> None:
+    assert start_clock("600") == 600
+    assert start_clock("180+2") == 180
+    assert start_clock("1/86400") is None
+    assert start_clock("-") is None
+
+
+def test_material() -> None:
+    """Pièces prises par chaque camp et avance en points ; une promotion n'est pas une prise."""
+    start = material(chess.Board())
+    assert start == {"white": {"captured": [], "diff": 0}, "black": {"captured": [], "diff": 0}}
+    # Les blancs ont pris un cavalier et deux pions, les noirs un fou et un pion : +1 blancs.
+    board = chess.Board("r1bqkbnr/ppp2ppp/8/8/8/8/PPPP1PPP/RNBQK1NR w KQkq - 0 1")
+    result = material(board)
+    assert result["white"] == {"captured": ["p", "p", "n"], "diff": 1}
+    assert result["black"] == {"captured": ["p", "b"], "diff": 0}
+    # Pion blanc promu en dame : deux dames, sept pions ; ce n'est pas une dame prise.
+    promoted = chess.Board("rnbqkbnr/pppppppp/8/8/8/8/1PPPPPPP/RNBQKBNQ w Qkq - 0 1")
+    assert promoted.pieces(chess.QUEEN, chess.WHITE) and material(promoted)["black"][
+        "captured"
+    ] == ["r"]
+    assert explore_move(chess.STARTING_FEN, "e2e4")["material"] == start
 
 
 def test_view_is_json_serializable(make_game: GameFactory) -> None:

@@ -21,8 +21,10 @@ const USER_COLORS = {
   green: "#9fcf3f",
 };
 const USER_LINE_WIDTH = 11;
-// Flèches de l'entraîneur (orange : idée du coup, rouge : danger, bleu : réponse adverse),
-// mêmes couleurs que les dessins à la main, un peu plus fines que la flèche n°1 de Stockfish.
+// Flèches de l'entraîneur, couleurs de Chess.com (orange : idée du coup ; après une faute,
+// vert : le coup qu'il fallait jouer, rouge ou bleu : la réponse adverse, selon que la faute
+// est la tienne ou celle de l'adversaire), mêmes couleurs que les dessins à la main, un peu
+// plus fines que la flèche n°1 de Stockfish.
 const COACH_LINE_WIDTH = 10;
 
 /**
@@ -82,7 +84,7 @@ export function createBoard(element, onMove = () => {}, onCancel = () => {}) {
           ]),
         ),
         ...Object.fromEntries(
-          ["orange", "red", "blue"].map((name) => [
+          ["orange", "red", "blue", "green"].map((name) => [
             `coach-${name}`,
             { key: `coach-${name}`, color: USER_COLORS[name], opacity: 0.85, lineWidth: COACH_LINE_WIDTH },
           ]),

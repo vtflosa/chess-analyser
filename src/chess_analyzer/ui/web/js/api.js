@@ -66,7 +66,8 @@ export const liveAnalyse = (fen, chess960) => backend.live_analyse(fen, chess960
 export const liveStop = () => backend.live_stop();
 export const setLive = (changes) => backend.set_live(changes);
 // `viewer` : couleur du joueur à qui le coach parle (un coup de l'autre camp = « ton adversaire »).
-export const comment = (site, gameId, ply, viewer) => backend.comment(site, gameId, ply, viewer);
+export const comment = (site, gameId, ply, viewer, retry = false) =>
+  backend.comment(site, gameId, ply, viewer, retry);
 export const getSettings = () => backend.get_settings();
 export const setCoachStyle = (style) => backend.set_coach_style(style);
 export const prepareComments = (site, gameId, color) => backend.prepare_comments(site, gameId, color);

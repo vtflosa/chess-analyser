@@ -174,11 +174,12 @@ class Speaker:
         if self.on_download:
             self.on_download(received, total)
 
-    def speak(self, text: str, keep: bool = False) -> SpeechAudio:
+    def speak(self, text: str, keep: bool = False, phrase: bool = False) -> SpeechAudio:
         """Audio du texte ; `SpeechError` si aucun moteur n'a pu le produire.
 
         Avec un cache : un texte déjà lu avec la même voix est relu depuis le disque ;
-        `keep` le garde pour toujours (phrase standard), sinon il peut être effacé.
+        `keep` le garde pour toujours (phrase générale fixe), `phrase` dans le dossier des
+        phrases de coups (réutilisées d'une partie à l'autre), sinon avec les commentaires.
         """
         text = speakable(text).strip()
         if not text:
@@ -194,7 +195,7 @@ class Speaker:
             except SpeechError as exc:
                 note = f"Voix en ligne indisponible ({exc}) : voix locale utilisée"
             else:
-                self._store(text, audio, keep)
+                self._store(text, audio, keep, phrase)
                 return audio
         if self.cache and (
             cached := self.cache.get(SpeechEngine.PIPER, settings.piper_voice, text)
@@ -205,15 +206,15 @@ class Speaker:
                 audio = self._synthesizer(SpeechEngine.PIPER, settings.piper_voice).synthesize(text)
             except (VoiceError, SpeechError) as exc:
                 raise SpeechError(f"Lecture impossible : {exc}") from exc
-            self._store(text, audio, keep)
+            self._store(text, audio, keep, phrase)
         if note:
             return SpeechAudio(audio.data, audio.mime_type, audio.engine, audio.voice, note)
         return audio
 
-    def _store(self, text: str, audio: SpeechAudio, keep: bool) -> None:
+    def _store(self, text: str, audio: SpeechAudio, keep: bool, phrase: bool = False) -> None:
         if self.cache:
             try:
-                self.cache.put(text, audio, keep)
+                self.cache.put(text, audio, keep, phrase)
             except OSError:
                 pass  # disque plein ou en lecture seule : la lecture continue sans cache
 

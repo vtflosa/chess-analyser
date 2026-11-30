@@ -95,7 +95,7 @@ export function createGameScreen({ status }) {
   // Boutons du panneau d'explication (délégation : le panneau est redessiné).
   $("explain").addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
-    if (action === "comment") requestComment(state.ply);
+    if (action === "comment") requestComment(state.ply, true); // clic : retente l'IA si repli
     else if (action === "speak") speak(state.ply);
     else if (action === "stop-speech") stopSpeech();
     else if (action === "explain") explainBranch();
@@ -161,7 +161,10 @@ export function createGameScreen({ status }) {
   /** Couleur du joueur à qui le coach parle : celle du compte, sinon celle d'en bas. */
   const viewerColor = () => state.myColor ?? state.orientation;
 
-  /** Après l'analyse : préparation (Python, tâche de fond) des fautes du joueur. */
+  /**
+   * Après l'analyse : préparation (Python, tâche de fond) du commentaire et de la voix de
+   * **chacun des coups du joueur** (jamais ceux de l'adversaire), lus en arrivant dessus.
+   */
   async function prepareComments(meta, token) {
     try {
       const { plies } = await api.prepareComments(meta.site, meta.game_id, viewerColor());
@@ -183,8 +186,8 @@ export function createGameScreen({ status }) {
   }
 
   /**
-   * Sur une faute préparée, une fois par arrivée : affiche le commentaire (prioritaire
-   * s'il n'est pas prêt) et le lit.
+   * Sur un coup du joueur, une fois par arrivée : affiche le commentaire (prioritaire s'il
+   * n'est pas prêt) et le lit (phrase du coup, ou commentaire de l'IA sur une faute).
    */
   async function arrive(ply, visit) {
     if (state.visit !== visit || state.handledVisit === visit) return;
@@ -198,7 +201,7 @@ export function createGameScreen({ status }) {
     requestComment(ply); // instantané si prêt ; sinon passe avant la tâche de fond
   }
 
-  async function requestComment(ply) {
+  async function requestComment(ply, retry = false) {
     const meta = state.view?.meta;
     if (!meta || !state.analysis || ply === 0) return;
     const token = state.token;
@@ -207,7 +210,7 @@ export function createGameScreen({ status }) {
     state.speech.delete(ply);
     renderExplain();
     try {
-      const result = await api.comment(meta.site, meta.game_id, ply, viewerColor());
+      const result = await api.comment(meta.site, meta.game_id, ply, viewerColor(), retry);
       if (token !== state.token) return;
       state.comments.set(ply, { status: "done", ...result });
     } catch (error) {
@@ -240,6 +243,8 @@ export function createGameScreen({ status }) {
       ready: state.ready.has(state.ply),
       speech: state.speech.get(state.ply) ?? null,
       download: state.download,
+      viewer: viewerColor(),
+      opening: state.view.meta?.opening ?? null,
     });
   }
 
@@ -253,6 +258,7 @@ export function createGameScreen({ status }) {
       check: p.check,
       dests: p.dests,
       promotions: p.promotions ?? [],
+      material: p.material ?? null,
     };
   }
 
@@ -268,6 +274,7 @@ export function createGameScreen({ status }) {
         check: m.check,
         dests: m.dests,
         promotions: m.promotions ?? [],
+        material: m.material ?? null,
         analysis: m.analysis,
       };
     }
@@ -284,6 +291,32 @@ export function createGameScreen({ status }) {
     return state.analysis?.moves[state.ply - 1] ?? null;
   }
 
+  /** Le coup est-il celui du joueur qui regarde (le compte, sinon le camp du bas) ? */
+  const isViewerMove = (move) => move.is_white === (viewerColor() === "white");
+
+  /** Après une faute, l'entraîneur montre le coup qu'il fallait jouer et la réponse adverse. */
+  const isFault = (move) => move?.coach_arrows.some((a) => a.color === "green" || a.color === "reply");
+
+  /**
+   * Flèches de l'entraîneur à dessiner. La réponse adverse (`reply`) est rouge si la faute est
+   * celle du joueur qui regarde (la menace qui le punit), bleue sinon (sa chance), comme Chess.com.
+   */
+  function coachArrowsOf(move) {
+    if (!move || !showsCoach()) return [];
+    const reply = isViewerMove(move) ? "red" : "blue";
+    return move.coach_arrows.map((a) => (a.color === "reply" ? { ...a, color: reply } : a));
+  }
+
+  /**
+   * Flèches de Stockfish (meilleurs coups de la position affichée). Sur une faute, avec les
+   * flèches de l'entraîneur, elles sont masquées : vert et réponse les remplacent (Chess.com).
+   */
+  function engineArrows(view) {
+    if (!showsBest()) return [];
+    if (showsCoach() && isFault(shownGameMove())) return [];
+    return view?.arrows ?? [];
+  }
+
   /** Échiquier, pièces déplaçables, flèches et barre d'évaluation de la position affichée. */
   function refreshBoard() {
     const shown = displayed();
@@ -296,17 +329,18 @@ export function createGameScreen({ status }) {
     const move = shownGameMove();
     board.show(shown, state.orientation, move?.category ?? null);
     const glyph = move && shown.lastMove ? { square: shown.lastMove[1], category: move.category } : null;
-    board.setCoach(move && showsCoach() ? move.coach_arrows : [], glyph);
+    board.setCoach(coachArrowsOf(move), glyph);
     // Toujours interactif : attraper une pièce suffit pour explorer une variante.
     board.setMovable(shown.turn, shown.dests, shown.promotions);
     $("back-to-game").classList.toggle("shown", Boolean(state.variation) && !state.free);
     // Résultat en direct s'il porte sur cette position, sinon l'analyse de la partie (p. 14).
     const view = state.live?.fen === shown.fen ? state.live.view : shown.analysis;
-    board.setArrows(showsBest() ? (view?.arrows ?? []) : []);
+    board.setArrows(engineArrows(view));
     if (view) evalBar.update(view.win_white, view.eval, state.orientation);
     else if (state.variation?.index > 0 || state.free) evalBar.pending();
     moveList.render(state.view.plies, state.analysis?.moves ?? null, state.variation);
     chart.setCurrent(state.ply);
+    renderPlayers(); // matériel pris et pendules de la position affichée
     renderExplain();
     requestLive(shown.fen);
     renderLive();
@@ -480,10 +514,47 @@ export function createGameScreen({ status }) {
     return token;
   }
 
-  function playerLine(color) {
+  // Pièces prises (celles de l'adversaire), comme à côté des joueurs chez Chess.com.
+  const PIECE_GLYPHS = {
+    white: { p: "♙", n: "♘", b: "♗", r: "♖", q: "♕" },
+    black: { p: "♟", n: "♞", b: "♝", r: "♜", q: "♛" },
+  };
+
+  /** « 8:33 », « 1:02:03 » (secondes restantes). */
+  function clockText(seconds) {
+    const s = Math.max(0, Math.floor(seconds));
+    const h = Math.floor(s / 3600);
+    const mm = String(Math.floor((s % 3600) / 60)).padStart(h ? 2 : 1, "0");
+    const ss = String(s % 60).padStart(2, "0");
+    return h ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  /**
+   * Temps restant du camp `color` au coup affiché de la partie (dernier `[%clk]` de ce camp,
+   * sinon le temps de départ) ; null sans pendule, dans une variante ou sur l'échiquier libre.
+   */
+  function clockAt(color) {
+    const v = state.view;
+    if (state.free || state.variation?.index > 0 || v.clock_start == null) return null;
+    for (let i = state.ply; i >= 1; i -= 1) {
+      const p = v.plies[i - 1];
+      if (p.is_white === (color === "white")) return p.clock ?? null;
+    }
+    return v.clock_start;
+  }
+
+  function playerLine(color, material) {
     const m = state.view.meta;
     const elo = m[`${color}_elo`] ? `<span class="elo">${m[`${color}_elo`]}</span>` : "";
-    return `<span><span class="color-dot ${color}"></span>${escapeHtml(m[color])}${elo}</span>`;
+    const mine = material?.[color];
+    const opponent = color === "white" ? "black" : "white";
+    const pieces = (mine?.captured ?? []).map((k) => PIECE_GLYPHS[opponent][k]).join("");
+    const plus = mine?.diff ? `<span class="diff">+${mine.diff}</span>` : "";
+    const captured = pieces || plus ? `<span class="captured" title="Pièces prises">${pieces}${plus}</span>` : "";
+    const time = clockAt(color);
+    const clock =
+      time == null ? "" : `<span class="clock${state.displayTurn === color ? " running" : ""}">${clockText(time)}</span>`;
+    return `<span class="who"><span class="color-dot ${color}"></span>${escapeHtml(m[color])}${elo}${captured}</span>${clock}`;
   }
 
   function renderPlayers() {
@@ -492,10 +563,12 @@ export function createGameScreen({ status }) {
       $("player-bottom").innerHTML = "";
       return;
     }
+    const shown = displayed();
+    state.displayTurn = shown.turn;
     const bottom = state.orientation;
     const top = bottom === "white" ? "black" : "white";
-    $("player-top").innerHTML = playerLine(top);
-    $("player-bottom").innerHTML = playerLine(bottom);
+    $("player-top").innerHTML = playerLine(top, shown.material);
+    $("player-bottom").innerHTML = playerLine(bottom, shown.material);
   }
 
   function renderHeader() {
@@ -652,7 +725,7 @@ export function createGameScreen({ status }) {
         state.freeAnalysis = value.view;
         state.analysing = false;
       }
-      board.setArrows(showsBest() ? value.view.arrows : []);
+      board.setArrows(engineArrows(value.view));
       evalBar.update(value.view.win_white, value.view.eval, state.orientation);
       renderExplain();
       renderLive();

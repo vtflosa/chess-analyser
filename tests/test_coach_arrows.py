@@ -1,27 +1,33 @@
-"""Flèches de l'entraîneur (orange : idée, rouge : danger, bleu : réponse après une faute)."""
+"""Flèches de l'entraîneur : orange (idée du coup), et après une faute vert (le coup qu'il
+fallait jouer) et réponse adverse (rouge ou bleue selon qui regarde, choisi par l'affichage)."""
 
 import chess
+import pytest
 
 from chess_analyzer.coach.arrows import MAX_ARROWS, coach_arrows, main
 from chess_analyzer.models import CoachArrow, CoachArrowColor, MoveCategory
 
-ORANGE, RED, BLUE = CoachArrowColor.ORANGE, CoachArrowColor.RED, CoachArrowColor.BLUE
+ORANGE, GREEN, REPLY = CoachArrowColor.ORANGE, CoachArrowColor.GREEN, CoachArrowColor.REPLY
 
-# Partie des captures de Chess.com (pionnier – joueur_j), avant 8. dxe5 : le pion prend en e5
-# et attaque le fou d6 et le cavalier f6 (fourchette).
+# Avant 8. dxe5 : le pion prend en e5 et attaque le fou d6 et le cavalier f6 (fourchette).
 BEFORE_DXE5 = "r1bq1rk1/ppp2ppp/2nb1n2/3pp3/3P4/3BPNB1/PPPN1PPP/R2QK2R w KQ - 0 8"
-# Avant 3. e3 : le pion libère la diagonale f1-a6 du fou.
+# Avant 3. e3 : le pion libère le fou f1, qui vient en d3 (comme chez Chess.com).
 BEFORE_E3 = "r1bqkbnr/ppp1pppp/2n5/3p4/3P1B2/8/PPP1PPPP/RN1QKBNR w KQkq - 2 3"
-# Avant 7... e5 (gaffe) : la réponse dxe5 est montrée en bleu.
+# Avant 7... e5 (gaffe) : la réponse dxe5.
 BEFORE_E5 = "r1bq1rk1/ppp2ppp/2nbpn2/3p4/3P4/3BPNB1/PPPN1PPP/R2QK2R b KQ - 5 7"
-AFTER_E4_E5 = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
 
 
-def arrows(fen: str, san: str, category: MoveCategory | None = None, reply: str | None = None):
+def arrows(
+    fen: str,
+    san: str,
+    category: MoveCategory | None = None,
+    reply: str | None = None,
+    best: str | None = None,
+) -> list[tuple[CoachArrowColor, str, str]]:
     board = chess.Board(fen)
     return [
         (a.color, a.orig, a.dest)
-        for a in coach_arrows(board, board.parse_san(san), category, reply)
+        for a in coach_arrows(board, board.parse_san(san), category, reply, best)
     ]
 
 
@@ -32,9 +38,9 @@ def test_fork_gives_two_orange_arrows() -> None:
     ]
 
 
-def test_pawn_move_opens_the_bishop_line() -> None:
-    """e2-e3 : flèche orange f1-a6, comme sur la capture de Chess.com."""
-    assert arrows(BEFORE_E3, "e3", MoveCategory.BEST) == [(ORANGE, "f1", "a6")]
+def test_pawn_move_frees_the_bishop_to_its_development_square() -> None:
+    """e2-e3 : flèche f1-d3 (case de développement), plus jusqu'au bout de la diagonale."""
+    assert arrows(BEFORE_E3, "e3", MoveCategory.BEST) == [(ORANGE, "f1", "d3")]
 
 
 def test_discovered_attack() -> None:
@@ -43,42 +49,45 @@ def test_discovered_attack() -> None:
     assert (ORANGE, "d1", "d5") in arrows(fen, "Nf4")
 
 
-def test_hanging_piece_is_red() -> None:
-    """Fou laissé en prise en a6 : flèche rouge du pion b7 (l'attaquant le moins cher)."""
-    assert arrows(AFTER_E4_E5, "Ba6", MoveCategory.MISTAKE, "b8c6")[:2] == [
-        (BLUE, "b8", "c6"),
-        (RED, "b7", "a6"),
+def test_no_red_hanging_piece_arrow_on_good_moves() -> None:
+    """Plus de flèche rouge « pièce en prise » : le rouge ne vient que de la réponse à une faute."""
+    fen = "rnbqkbnr/pppp1ppp/8/4p3/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2"
+    assert all(color is ORANGE for color, _, _ in arrows(fen, "Ba6"))
+
+
+@pytest.mark.parametrize(
+    "category",
+    [MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.MISS, MoveCategory.BLUNDER],
+)
+def test_fault_shows_best_move_and_reply(category: MoveCategory) -> None:
+    """Après une faute : le coup qu'il fallait jouer en vert, la réponse adverse ; pas d'orange."""
+    assert arrows(BEFORE_E5, "e5", category, "d4e5", "d8e7") == [
+        (GREEN, "d8", "e7"),
+        (REPLY, "d4", "e5"),
     ]
 
 
-def test_even_exchange_is_not_a_danger() -> None:
-    """Prendre une pièce défendue par une pièce de même valeur : pas de flèche rouge."""
-    fen = "4k3/8/2n5/1p6/8/5B2/8/4K3 w - - 0 1"
-    assert all(color is not RED for color, _, _ in arrows(fen, "Bxc6+"))
+def test_good_move_has_no_reply_arrow() -> None:
+    result = arrows(BEFORE_E5, "e5", MoveCategory.GOOD, "d4e5", "d8e7")
+    assert all(color is ORANGE for color, _, _ in result)
 
 
-def test_fault_shows_the_reply_in_blue() -> None:
-    """Après la gaffe 7... e5, seule la réponse dxe5 est montrée (pas de ligne ouverte)."""
-    assert arrows(BEFORE_E5, "e5", MoveCategory.BLUNDER, "d4e5") == [(BLUE, "d4", "e5")]
-    assert arrows(BEFORE_E5, "e5", MoveCategory.MISS, "d4e5") == [(BLUE, "d4", "e5")]
-    # Pas de réponse en bleu pour un bon coup ; la ligne ouverte du fou c8 est montrée.
-    assert arrows(BEFORE_E5, "e5", MoveCategory.GOOD, "d4e5") == [(ORANGE, "c8", "h3")]
-
-
-def test_duplicates_removed_and_limited() -> None:
-    """Réponse = prise de la pièce en prise : une seule flèche (la bleue) ; 3 au plus."""
-    result = arrows(AFTER_E4_E5, "Ba6", MoveCategory.BLUNDER, "b7a6")
-    assert result == [(BLUE, "b7", "a6")]
-    assert MAX_ARROWS == 3
+def test_reply_equal_to_best_move_is_drawn_once() -> None:
+    """Le meilleur coup et la réponse sur les mêmes cases : une seule flèche (verte)."""
+    fen = "4k3/8/8/8/8/8/4r3/R3K3 w - - 0 1"
+    assert arrows(fen, "Kd1", MoveCategory.MISTAKE, "e1e2", "e1e2") == [(GREEN, "e1", "e2")]
 
 
 def test_coach_arrow_is_a_dataclass() -> None:
     board = chess.Board(BEFORE_E3)
-    first = coach_arrows(board, board.parse_san("e3"))[0]
-    assert first == CoachArrow("f1", "a6", ORANGE)
+    assert coach_arrows(board, board.parse_san("e3")) == [CoachArrow("f1", "d3", ORANGE)]
+    assert MAX_ARROWS == 3
 
 
-def test_cli(capsys) -> None:
+def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
     assert main([BEFORE_DXE5, "dxe5"]) == 0
     assert "e5 → d6" in capsys.readouterr().out
+    assert main([BEFORE_E5, "e5", "--best", "d8e7", "--reply", "d4e5"]) == 0
+    out = capsys.readouterr().out
+    assert "green  d8 → e7" in out and "reply  d4 → e5" in out
     assert main(["pas une fen", "e4"]) == 1

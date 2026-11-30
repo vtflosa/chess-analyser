@@ -377,6 +377,7 @@ def test_analyse_game(analysed_api: Api) -> None:
     assert "game_rating" in white
     move = view["moves"][0]
     assert {"phrase", "fault", "ep_before", "ep_after", "coach_arrows", "book_end"} <= set(move)
+    assert set(move["text"]) == {"self", "opponent"} and move["text"]["self"]
     assert isinstance(first["best_pv"], list)
     json.dumps(view)
     games = {g["game_id"]: g for g in analysed_api.list_games()["games"]}
@@ -632,7 +633,8 @@ def test_comment_uses_analysis_and_cache(coach_api: tuple[Api, FakeCoach, Memory
 def test_standard_comment_without_llm(
     coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Coup théorique, meilleur ou bon coup : commentaire standard, sans appel au coach."""
+    """Coup théorique, meilleur ou bon coup : la phrase du coup (`coach/ideas.py`), sans appel
+    au coach."""
     from chess_analyzer.coach import standard
 
     monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
@@ -641,7 +643,7 @@ def test_standard_comment_without_llm(
     result = api.comment("lichess", "l1", 1)  # 1. e4 : coup théorique
     assert result["provider"] == "standard"
     assert result["provider_label"] == "Commentaire standard"
-    assert "théori" in result["text"]
+    assert "prend le centre" in result["text"]  # 1. e4 : pion central, fou libéré
     assert coach.requests == []
 
 
@@ -904,7 +906,7 @@ def test_standard_audio_prepared_and_kept(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Changer de voix pré-génère les 24 phrases standards ; ensuite, plus de synthèse."""
+    """Changer de voix pré-génère les phrases générales fixes ; ensuite, plus de synthèse."""
     # (le faux edge-tts de ces tests est toujours hors ligne)
     from chess_analyzer.coach import standard
     from chess_analyzer.speech.cache import AudioCache
@@ -918,9 +920,11 @@ def test_standard_audio_prepared_and_kept(
     api.set_speech({"piper_voice": "fr_FR-tom-medium"})
     wait_prepared(api)
     standard_dir = tmp_path / "audio" / "standard" / "piper-fr_FR-tom-medium"
-    assert len(list(standard_dir.iterdir())) == 24
+    assert len(list(standard_dir.iterdir())) == len(standard.all_standard_texts())
 
-    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
+    # Un coup sans idée reconnue : phrase générale fixe, déjà sur disque.
+    general = standard.all_standard_texts()[0]
+    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", lambda *a, **k: general)
     api.analyse_game("lichess", "l1")
     assert api.comment("lichess", "l1", 1)["provider"] == "standard"
     before = sum(len(s.texts) for s in synths)
@@ -948,11 +952,8 @@ def test_prepare_comments_only_for_my_side(
     publish: Recorder,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Seulement les fautes du camp demandé ; commentaires ensuite servis depuis le cache."""
-    from chess_analyzer.models import MoveCategory
-
-    # Le faux moteur ne fait pas de fautes : toutes les catégories comptent ici.
-    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
+    """Tous les coups du camp demandé, jamais ceux de l'adversaire ; commentaires ensuite
+    servis depuis le cache."""
     api, coach, _ = coach_api
     api.analyse_game("lichess", "l1")  # 1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#
     assert api.prepare_comments("lichess", "l1", "white") == {"plies": [1, 3, 5, 7]}
@@ -971,9 +972,8 @@ def test_user_request_during_preparation_is_not_duplicated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Demander le coup que la tâche de fond génère déjà : un seul appel au coach."""
-    from chess_analyzer.models import CoachResponse, MoveCategory
+    from chess_analyzer.models import CoachResponse
 
-    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
     api, coach, _ = coach_api
     started, release = threading.Event(), threading.Event()
     original = coach.comment
@@ -1003,9 +1003,8 @@ def test_stop_comments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Retour à la liste : la préparation s'arrête (ce qui est prêt reste en cache)."""
-    from chess_analyzer.models import CoachResponse, MoveCategory
+    from chess_analyzer.models import CoachResponse
 
-    monkeypatch.setattr("chess_analyzer.ui.api.PREPARED_CATEGORIES", frozenset(MoveCategory))
     api, coach, _ = coach_api
     started, release = threading.Event(), threading.Event()
     original = coach.comment
@@ -1220,3 +1219,74 @@ def test_update_loop_publishes_notes_then_stops_when_ready(
         "current": "aaaaaaa",
         "titles": ["Titre"],
     }
+
+
+# --- Lecture de chaque coup du joueur, repli quand l'IA ne répond pas ----------------------
+
+
+def test_prepare_comments_without_coach_prepares_the_move_sentences(
+    analysed_api: Api, publish: Recorder
+) -> None:
+    """Sans coach : chaque coup du joueur reçoit quand même sa phrase (lue à l'arrivée)."""
+    analysed_api.analyse_game("lichess", "l1")
+    assert analysed_api.prepare_comments("lichess", "l1", "black") == {"plies": [2, 4, 6]}
+    assert wait_comments(publish)["ready"] == [2, 4, 6]
+    comment = analysed_api.comment("lichess", "l1", 2, "black")
+    assert comment["provider"] == "standard" and comment["text"]
+
+
+def test_ai_failure_falls_back_to_the_move_sentence(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """L'IA ne répond pas : la phrase du coup la remplace ; la partie est notée « IA
+    indisponible » (pas de 2e appel) ; un clic sur 💬 (`retry`) la retente."""
+    from chess_analyzer.coach.llm_client import CoachError
+
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    original = coach.comment
+    calls: list[str] = []
+
+    def broken(request: Any) -> Any:
+        calls.append(request.san)
+        raise CoachError("quota dépassé")
+
+    monkeypatch.setattr(coach, "comment", broken)
+    first = api.comment("lichess", "l1", 1, "white")
+    assert first["provider"] == "standard" and first["retry"] is True
+    assert first["fallback_error"] == "quota dépassé"
+    assert first["provider_label"] == "Phrase du coup (IA indisponible)"
+    assert first["text"]  # la phrase du coup
+    api.comment("lichess", "l1", 3, "white")
+    assert calls == ["e4"]  # pas de nouvel appel pour le coup suivant
+    monkeypatch.setattr(coach, "comment", original)
+    retried = api.comment("lichess", "l1", 1, "white", retry=True)
+    assert retried["provider"] == "gemini" and "retry" not in retried
+    assert api.comment("lichess", "l1", 3, "white", retry=True)["provider"] == "gemini"
+
+
+def test_move_sentence_audio_goes_to_the_phrases_cache(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    synths: list[FakeSynth],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """La phrase d'un coup est gardée dans `phrases/` et relue ensuite sans synthèse (elle se
+    répète d'une partie à l'autre) ; un commentaire de l'IA va dans `comments/`."""
+    from chess_analyzer.coach import standard
+    from chess_analyzer.speech.cache import AudioCache
+
+    api, _, _ = coach_api
+    assert api._speaker is not None
+    api._speaker.cache = AudioCache(tmp_path / "audio")
+    monkeypatch.setattr("chess_analyzer.speech.tts.installed_voice", lambda voice: tmp_path)
+    monkeypatch.setattr("chess_analyzer.ui.api.standard_comment_for", standard.standard_comment_for)
+    api.analyse_game("lichess", "l1")
+    assert api.comment("lichess", "l1", 1)["provider"] == "standard"
+    api.speak("lichess", "l1", 1)
+    phrases = list((tmp_path / "audio" / "phrases").iterdir())
+    assert len(phrases) == 1
+    api._audio.clear()  # cache mémoire vidé : relu depuis le disque
+    before = sum(len(s.texts) for s in synths)
+    api.speak("lichess", "l1", 1)
+    assert sum(len(s.texts) for s in synths) == before

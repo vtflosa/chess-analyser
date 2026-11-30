@@ -393,6 +393,26 @@ def test_audio_cache_prunes_comments_but_keeps_standard(tmp_path: Path) -> None:
     assert cache.get(SpeechEngine.PIPER, "v", "standard") is not None  # jamais effacé
 
 
+def test_audio_cache_phrases_have_their_own_limit(tmp_path: Path) -> None:
+    """Phrases des coups (`phrases/`) : limite à part, n'évincent pas les commentaires."""
+    import os
+
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path, max_bytes=1000, max_phrase_bytes=250)
+    cache.put("commentaire", SpeechAudio(b"c" * 200, "audio/wav", SpeechEngine.PIPER, "v"))
+    for i in range(3):
+        cache.put(
+            f"p{i}", SpeechAudio(b"x" * 100, "audio/wav", SpeechEngine.PIPER, "v"), phrase=True
+        )
+        for path in (tmp_path / "phrases").iterdir():  # dates distinctes
+            os.utime(path, (path.stat().st_mtime - 10, path.stat().st_mtime - 10))
+    assert len(list((tmp_path / "phrases").iterdir())) == 2
+    assert cache.get(SpeechEngine.PIPER, "v", "p0") is None  # la plus ancienne
+    assert cache.get(SpeechEngine.PIPER, "v", "p2") is not None
+    assert cache.get(SpeechEngine.PIPER, "v", "commentaire") is not None
+
+
 def test_speaker_reads_from_disk_cache(tmp_path: Path) -> None:
     """Un texte déjà lu n'est pas resynthétisé, même par un autre `Speaker` (session suivante)."""
     from chess_analyzer.speech.cache import AudioCache

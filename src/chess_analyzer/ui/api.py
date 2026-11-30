@@ -26,6 +26,7 @@ import chess
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.analysis.live import LiveAnalyzer, LiveUpdate, hash_choices
 from chess_analyzer.coach.claude_code import find_claude
+from chess_analyzer.coach.ideas import text_for
 from chess_analyzer.coach.llm_client import Coach, CoachError
 from chess_analyzer.coach.prompt import build_request
 from chess_analyzer.coach.standard import (
@@ -48,7 +49,6 @@ from chess_analyzer.models import (
     CoachStyle,
     GameAnalysis,
     GameMeta,
-    MoveCategory,
     MoveEval,
     Player,
     Site,
@@ -93,11 +93,8 @@ RESTART_DELAY_S = 0.3
 KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
 COACH_CHECK_TTL_S = 600
-# Fautes dont le commentaire et la voix sont préparés en tâche de fond (choix de Florian),
-# « Manqué » compris (une imprécision, une erreur ou une gaffe qui laisse passer une prise).
-PREPARED_CATEGORIES = frozenset(
-    {MoveCategory.INACCURACY, MoveCategory.MISTAKE, MoveCategory.MISS, MoveCategory.BLUNDER}
-)
+# Commentaire remplacé par la phrase du coup quand l'IA ne répond pas.
+FALLBACK_LABEL = "Phrase du coup (IA indisponible)"
 # edge-tts fait partie des dépendances : réinstaller le paquet s'il manque.
 EDGE_INSTALL_HINT = 'pip install -e "."'
 SourcesFactory = Callable[[], Sequence[GameSource]]
@@ -150,6 +147,9 @@ class Api:
     ) -> None:
         self._db_path = db_path
         self._restart = restart  # relance de l'application (installation), donné par app.py
+        self._general_texts = frozenset(all_standard_texts())
+        # Parties dont l'IA n'a pas répondu (raison) : la phrase du coup la remplace.
+        self._llm_down: dict[tuple[Site, str], str] = {}
         self._update_status: dict[str, Any] | None = None
         self._analysis = analysis
         self._coach = coach
@@ -430,15 +430,21 @@ class Api:
     # --- Coach ---------------------------------------------------------------------------
 
     def comment(
-        self, site: str, game_id: str, ply: int, viewer: str | None = None
+        self,
+        site: str,
+        game_id: str,
+        ply: int,
+        viewer: str | None = None,
+        retry: bool = False,
     ) -> dict[str, Any]:
         """Commentaire du demi-coup `ply` (demande de l'utilisateur : passe avant la tâche de fond).
 
         `viewer` : couleur (« white » / « black ») du joueur à qui le coach parle ; un coup de
-        l'autre camp est commenté du point de vue de « ton adversaire ».
+        l'autre camp est commenté du point de vue de « ton adversaire ». `retry` (clic sur 💬) :
+        retente l'IA si le commentaire gardé est la phrase du coup prise en repli.
         """
         with self._preparer.priority():
-            return self._comment(site, game_id, int(ply), viewer)
+            return self._comment(site, game_id, int(ply), viewer, bool(retry))
 
     def _comment_key(self, site: str, game_id: str, ply: int, viewer: str | None) -> CommentKey:
         parsed = _parse_site(site)
@@ -448,31 +454,65 @@ class Api:
         return (parsed, game_id, int(ply), style, viewer)
 
     def _comment(
-        self, site: str, game_id: str, ply: int, viewer: str | None = None
+        self,
+        site: str,
+        game_id: str,
+        ply: int,
+        viewer: str | None = None,
+        retry: bool = False,
     ) -> dict[str, Any]:
         """Un seul calcul à la fois par commentaire (tâche de fond ou utilisateur)."""
         key = self._comment_key(site, game_id, ply, viewer)
         with self._cache_lock:
             lock = self._comment_locks.setdefault(key, threading.Lock())
         with lock:  # si la tâche de fond le génère déjà, on attend son résultat (en cache)
-            return self._compute_comment(key)
+            return self._compute_comment(key, retry)
 
-    def _compute_comment(self, key: CommentKey) -> dict[str, Any]:
+    def _sentence_comment(
+        self,
+        analysis: GameAnalysis,
+        ply: int,
+        viewer: str | None,
+        chess960: bool,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        """La phrase du coup (`coach/ideas.py`) comme commentaire ; `error` : l'IA n'a pas
+        répondu, la phrase la remplace (`retry` : un clic sur 💬 la retentera)."""
+        move = analysis.report.moves[ply - 1]
+        text = text_for(analysis, ply - 1, chess960)
+        by_opponent = viewer is not None and (viewer == "white") != move.is_white
+        result: dict[str, Any] = {
+            "text": text.opponent_text if by_opponent else text.self_text,
+            "provider": STANDARD_PROVIDER,
+            "provider_label": STANDARD_LABEL,
+            "model": "",
+            "duration_s": 0.0,
+            "failures": [],
+        }
+        if error is not None:
+            result |= {"provider_label": FALLBACK_LABEL, "fallback_error": error, "retry": True}
+        return result
+
+    def _compute_comment(self, key: CommentKey, retry: bool = False) -> dict[str, Any]:
         """Commentaire d'un demi-coup d'une partie analysée (mis en cache).
 
-        Coup théorique, meilleur, excellent ou bon coup : commentaire standard préparé
-        (`provider` = "standard", sans appel au LLM). Sinon, le coach LLM.
+        Coup théorique, meilleur, très bien ou bon coup : la phrase du coup (`provider` =
+        "standard", sans appel au LLM). Sinon, le coach LLM ; s'il ne répond pas (quota, clé,
+        réseau, pas de coach), la phrase du coup le remplace et la partie est notée « IA
+        indisponible » : les coups suivants prennent la phrase sans rappeler le LLM, jusqu'à
+        un nouvel essai demandé (`retry`, clic sur 💬).
         """
         parsed_site, game_id, ply, style, viewer = key
+        game = (parsed_site, game_id)
         with self._cache_lock:
             cached = self._comments.get(key)
-            kept = self._analyses.get((parsed_site, game_id))
-        if cached:
+            kept = self._analyses.get(game)
+        if cached and not (retry and cached.get("retry")):
             return cached
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
-        standard = standard_comment_for(analysis, ply, viewer=viewer)  # phrase au hasard
+        standard = standard_comment_for(analysis, ply, viewer=viewer, chess960=chess960)
         if standard is not None:
             result: dict[str, Any] = {
                 "text": standard,
@@ -482,9 +522,12 @@ class Api:
                 "duration_s": 0.0,
                 "failures": [],
             }
+        elif self._coach is None:
+            result = self._sentence_comment(analysis, ply, viewer, chess960, "aucun coach")
+        elif game in self._llm_down and not retry:
+            reason = self._llm_down[game]
+            result = self._sentence_comment(analysis, ply, viewer, chess960, reason)
         else:
-            if self._coach is None:
-                raise RuntimeError("Coach indisponible")
             request = build_request(analysis, ply, meta, style, chess960, viewer)
             preferred = self._coach.preferred()
             pref = (preferred.provider, preferred.model) if preferred else None
@@ -492,7 +535,16 @@ class Api:
                 response = self._coach.comment(request)
             except CoachError as exc:
                 self._set_coach_status(coach_status_to_dict(None, pref, str(exc), "comment"))
-                raise
+                with self._cache_lock:
+                    self._llm_down[game] = str(exc)
+                result = self._sentence_comment(analysis, ply, viewer, chess960, str(exc))
+                with self._cache_lock:
+                    current = self._analyses.get(game)
+                    if current is not None and current[0] is analysis:
+                        self._comments[key] = result
+                return result
+            with self._cache_lock:
+                self._llm_down.pop(game, None)
             active = (response.provider, response.model)
             reason = response.failures[0] if response.failures else None
             self._set_coach_status(coach_status_to_dict(active, pref, reason, "comment"))
@@ -521,11 +573,13 @@ class Api:
             return self._speak(site, game_id, int(ply), viewer)
 
     def prepare_comments(self, site: str, game_id: str, color: str) -> dict[str, Any]:
-        """Prépare en tâche de fond commentaires et voix des fautes du camp `color`.
+        """Prépare en tâche de fond commentaires et voix de **tous les coups** du camp `color`.
 
-        Imprécisions, erreurs et gaffes de « white » ou « black » (le joueur du compte),
-        dans l'ordre de la partie ; remplace la préparation en cours. Progression publiée
-        dans `comments`. Renvoie `{plies}` : les demi-coups visés.
+        Chaque coup de « white » ou « black » (le joueur du compte, jamais l'adversaire), dans
+        l'ordre de la partie : la phrase du coup (théorique, meilleur, très bien, bon) ou le
+        commentaire du coach (fautes, brillant, excellent, forcé ; la phrase en repli), puis sa
+        voix. Le JS lit le commentaire en arrivant sur le coup. Remplace la préparation en
+        cours. Progression publiée dans `comments`. Renvoie `{plies}` : les demi-coups visés.
         """
         if color not in ("white", "black"):
             raise ValueError(f"Couleur inconnue : {color}")
@@ -533,13 +587,7 @@ class Api:
             kept = self._analyses.get((_parse_site(site), game_id))
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
-        if self._coach is None:
-            return {"plies": []}
-        plies = [
-            m.ply
-            for m in kept[0].report.moves
-            if m.is_white == (color == "white") and m.category in PREPARED_CATEGORIES
-        ]
+        plies = [m.ply for m in kept[0].report.moves if m.is_white == (color == "white")]
         with self._cache_lock:
             self._viewers[(_parse_site(site), game_id)] = color
         self._preparer.start(site, game_id, plies)
@@ -586,9 +634,12 @@ class Api:
             self._speaker.update(speech)
             self._speaker.on_download = self._download_progress(speech.piper_voice)
             try:
-                # Phrase standard : audio gardé pour toujours sur disque.
-                keep = comment.get("provider") == STANDARD_PROVIDER
-                audio = self._speaker.speak(comment["text"], keep=keep)
+                # Phrase générale fixe : gardée pour toujours (pré-générée au démarrage) ;
+                # phrase propre au coup : dossier des phrases, réutilisées d'une partie à
+                # l'autre ; commentaire de l'IA : cache des commentaires.
+                keep = comment["text"] in self._general_texts
+                phrase = not keep and comment.get("provider") == STANDARD_PROVIDER
+                audio = self._speaker.speak(comment["text"], keep=keep, phrase=phrase)
             finally:
                 self._publish("speech", {"status": "idle"})
             encoded = base64.b64encode(audio.data).decode("ascii")

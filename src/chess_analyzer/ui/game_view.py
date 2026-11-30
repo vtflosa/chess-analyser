@@ -11,10 +11,15 @@ from typing import Any
 import chess
 
 from chess_analyzer.analysis.arrows import DEFAULT_ARROWS, best_move_arrows
-from chess_analyzer.analysis.classify import material_won, terminal_win_percent, win_percent
+from chess_analyzer.analysis.classify import (
+    PIECE_VALUES,
+    material_won,
+    terminal_win_percent,
+    win_percent,
+)
 from chess_analyzer.analysis.game_analyzer import read_pgn
 from chess_analyzer.analysis.phases import phase_accuracy, phase_icon
-from chess_analyzer.coach.arrows import coach_arrows
+from chess_analyzer.coach.ideas import text_for
 from chess_analyzer.models import (
     Game,
     GameAnalysis,
@@ -76,15 +81,49 @@ def promotion_moves(board: chess.Board) -> list[str]:
     return sorted({move.uci()[:4] for move in board.legal_moves if move.promotion})
 
 
+# Pièces de chaque camp au départ (pour en déduire les pièces prises).
+_START_COUNT = {chess.PAWN: 8, chess.KNIGHT: 2, chess.BISHOP: 2, chess.ROOK: 2, chess.QUEEN: 1}
+# Ordre d'affichage des pièces prises, comme Chess.com : pions d'abord.
+_CAPTURE_ORDER = (chess.PAWN, chess.KNIGHT, chess.BISHOP, chess.ROOK, chess.QUEEN)
+
+
+def material(board: chess.Board) -> dict[str, Any]:
+    """Pièces prises par chaque camp et différence de matériel, comme à côté des joueurs chez
+    Chess.com : `{"white": {"captured": ["p", "n"], "diff": 2}, "black": {…}}` ; `captured` =
+    pièces adverses prises (lettres python-chess), `diff` = avance en points (0 si en retard).
+
+    Une pièce en trop par rapport au départ vient d'une promotion : elle compte comme un pion
+    du camp (pas comme une pièce prise à l'adversaire).
+    """
+    values = {pt: PIECE_VALUES[pt] for pt in _CAPTURE_ORDER}
+    missing: dict[chess.Color, list[str]] = {}
+    points: dict[chess.Color, int] = {}
+    for color in (chess.WHITE, chess.BLACK):
+        count = {pt: len(board.pieces(pt, color)) for pt in _CAPTURE_ORDER}
+        promoted = sum(max(0, count[pt] - _START_COUNT[pt]) for pt in _CAPTURE_ORDER[1:])
+        lost: list[str] = []
+        for pt in _CAPTURE_ORDER:
+            start = _START_COUNT[pt] - (promoted if pt == chess.PAWN else 0)
+            lost += [chess.piece_symbol(pt)] * max(0, start - count[pt])
+        missing[color] = lost
+        points[color] = sum(values[pt] * count[pt] for pt in _CAPTURE_ORDER)
+    diff = points[chess.WHITE] - points[chess.BLACK]
+    return {
+        "white": {"captured": missing[chess.BLACK], "diff": max(0, diff)},
+        "black": {"captured": missing[chess.WHITE], "diff": max(0, -diff)},
+    }
+
+
 def board_state(board: chess.Board) -> dict[str, Any]:
-    """Position à afficher : FEN, échec, trait, cases atteignables (`legal_dests`) et coups de
-    promotion (`promotion_moves`)."""
+    """Position à afficher : FEN, échec, trait, cases atteignables (`legal_dests`), coups de
+    promotion (`promotion_moves`) et matériel pris (`material`)."""
     return {
         "fen": board.fen(),
         "check": board.is_check(),
         "turn": "white" if board.turn == chess.WHITE else "black",
         "dests": legal_dests(board),
         "promotions": promotion_moves(board),
+        "material": material(board),
     }
 
 
@@ -209,20 +248,35 @@ def position_view(
     }
 
 
+def start_clock(time_control: str) -> int | None:
+    """Temps de départ de chaque joueur en secondes (« 600+5 » → 600), `None` sans pendule
+    (correspondance « 1/86400 », « - »)."""
+    base = time_control.partition("+")[0]
+    return int(base) if base.isdigit() else None
+
+
 def game_view(game: Game, username: str | None = None) -> dict[str, Any]:
     """Positions et coups d'une partie, prêts à afficher.
 
     `orientation` est la couleur jouée par `username` (blancs par défaut). La position
-    de départ respecte les balises `FEN`/`SetUp` et le Chess960.
+    de départ respecte les balises `FEN`/`SetUp` et le Chess960. Pendules : `clock` de chaque
+    demi-coup (secondes restantes du camp qui a joué, `[%clk]` du PGN, `None` sans) et
+    `clock_start` (temps de départ, d'après la cadence).
     """
     parsed = read_pgn(game.pgn)
     board = parsed.board()
     start = board_state(board)
-    plies = [ply_dict(board, move, ply) for ply, move in enumerate(parsed.mainline_moves(), 1)]
+    plies = []
+    for ply, node in enumerate(parsed.mainline(), 1):
+        entry = ply_dict(board, node.move, ply)
+        clock = node.clock()  # [%clk] : temps restant du camp qui vient de jouer
+        entry["clock"] = None if clock is None else round(clock, 1)
+        plies.append(entry)
     color = game.meta.color_of(username) if username else None
     return {
         "meta": meta_to_dict(game.meta),
         "start": start,
+        "clock_start": start_clock(game.meta.time_control),
         "plies": plies,
         "orientation": color or "white",
         "chess960": board.chess960,
@@ -254,7 +308,10 @@ def analysis_view(
     - `moves[i]` : demi-coup i + 1 avec catégorie (et sa `phrase` façon Chess.com, la
       gravité `fault` d'un « Manqué »), précision, détail du manqué, meilleur coup en SAN,
       chances de gain avant/après (win % de Lichess) et selon l'Elo (`ep_*`), flèches de
-      l'entraîneur (`coach_arrows`), `book_end` (dernier coup théorique) ;
+      l'entraîneur (`coach_arrows` : `orange` idée du coup, `green` coup qu'il fallait jouer,
+      `reply` réponse adverse après une faute), phrase du coup (`text` : `self` si le coup est
+      celui du joueur qui regarde, `opponent` sinon, `coach/ideas.py`), `book_end` (dernier
+      coup théorique) ;
     - `white` / `black` : bilan de chaque camp, précision par phase (`phases`) et classement
       de la partie (`game_rating`, d'après l'Elo de `meta`).
     """
@@ -267,8 +324,8 @@ def analysis_view(
     for i, m in enumerate(report_moves):
         board = chess.Board(m.fen_before, chess960=chess960)
         best = chess.Move.from_uci(m.best_move)
-        reply = analysis.positions[i + 1].best_move if i + 1 < len(analysis.positions) else None
-        arrows = coach_arrows(board, chess.Move.from_uci(m.uci), m.category, reply)
+        text = text_for(analysis, i, chess960)
+        arrows = text.arrows
         moves.append(
             {
                 "ply": m.ply,
@@ -283,6 +340,7 @@ def analysis_view(
                 "coach_arrows": [
                     {"orig": a.orig, "dest": a.dest, "color": str(a.color)} for a in arrows
                 ],
+                "text": {"self": text.self_text, "opponent": text.opponent_text},
                 "ep_before": round(m.expected_before, 1),
                 "ep_after": round(m.expected_after, 1),
                 "missed": str(m.missed) if m.missed else None,

@@ -88,6 +88,16 @@ def test_request_contains_engine_facts(request_for: Callable[..., CoachRequest])
     assert f"Catégorie selon le moteur : {r.category}." in text
 
 
+def test_request_contains_the_move_idea(request_for: Callable[..., CoachRequest]) -> None:
+    """La phrase du coup affichée au joueur (`coach/ideas.py`) est donnée au LLM, dans la voix
+    de celui à qui il parle."""
+    mine, theirs = request_for(viewer="white"), request_for(viewer="black")
+    assert mine.idea.startswith("Tu as laissé passer une occasion de capturer")
+    assert theirs.idea.startswith("Ton adversaire a manqué une occasion de capturer")
+    facts = build_messages(mine)[1]["content"]
+    assert "Idée du coup, déjà affichée au joueur" in facts and mine.idea in facts
+
+
 def test_opponent_move_is_commented_from_the_opponent_side(
     request_for: Callable[..., CoachRequest],
 ) -> None:

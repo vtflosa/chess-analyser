@@ -239,10 +239,11 @@
         <tr><td><span data-cat-icon="forced"></span> Forcé</td><td>Le seul coup légal</td></tr>
       </table>
       <table class="keys">
-        <tr><td><span class="swatch engine"></span> Flèches vertes</td><td>Les deux meilleurs coups de Stockfish ; la 2e est plus fine selon son écart avec la 1re</td></tr>
-        <tr><td><span class="swatch orange"></span> Flèche orange</td><td>Entraîneur : l'idée du coup (pièce menacée, fourchette, attaque à la découverte, ligne ouverte)</td></tr>
-        <tr><td><span class="swatch red"></span> Flèche rouge</td><td>Entraîneur : danger, une pièce laissée en prise</td></tr>
-        <tr><td><span class="swatch blue"></span> Flèche bleue</td><td>Entraîneur : après une faute, la meilleure réponse de l'adversaire</td></tr>
+        <tr><td><span class="swatch engine"></span> Flèches vertes foncées</td><td>Les deux meilleurs coups de Stockfish ; la 2e est plus fine selon son écart avec la 1re (masquées sur une faute quand l'entraîneur est affiché)</td></tr>
+        <tr><td><span class="swatch orange"></span> Flèche orange</td><td>Entraîneur : ce que le coup permet ensuite au camp qui l'a joué (fourchette, coup suivant gagnant, fou libéré vers sa case, pion passé vers la promotion, colonne ouverte, avant-poste…), avec la phrase qui l'explique</td></tr>
+        <tr><td><span class="swatch green"></span> Flèche verte</td><td>Entraîneur, après une faute : le coup qu'il fallait jouer</td></tr>
+        <tr><td><span class="swatch red"></span> Flèche rouge</td><td>Entraîneur, après <b>ta</b> faute : la réponse de l'adversaire qui la punit</td></tr>
+        <tr><td><span class="swatch blue"></span> Flèche bleue</td><td>Entraîneur, après une faute de <b>l'adversaire</b> : ta chance, le coup qui la punit</td></tr>
         <tr><td>💡 Expliquer</td><td>Joue la meilleure suite après le coup, en <b>branche</b> dans la liste des coups</td></tr>
         <tr><td>★ Meilleur</td><td>Joue le coup qu'il fallait et sa suite, en branche</td></tr>
         <tr><td>Branche</td><td><kbd>←</kbd> <kbd>→</kbd> ou un clic sur ses coups pour la parcourir ; <kbd>Échap</kbd> ou « ↩ Retour à la partie » pour revenir</td></tr>
@@ -297,8 +298,9 @@
     <section>
       <h3>Commentaire du coach</h3>
       <p class="small">
-        « 💬 Commentaire » explique le coup affiché (IA) et le lit à voix haute ; tes imprécisions,
-        erreurs, manqués et gaffes sont préparés à l'avance et lus en arrivant dessus. « ⏹ Stop » coupe la
+        « 💬 Commentaire » explique le coup affiché et le lit à voix haute. <b>Chacun de tes coups</b>
+        (jamais ceux de l'adversaire) est préparé à l'avance et lu en arrivant dessus : la phrase du coup, ou
+        l'explication de l'IA sur tes imprécisions, erreurs, manqués et gaffes (la phrase si l'IA ne répond pas). « ⏹ Stop » coupe la
         lecture, « 🔊 Réécouter » la relance. Clés API, style et voix : ⚙ Paramètres.
       </p>
     </section>

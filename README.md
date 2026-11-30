@@ -21,8 +21,10 @@ flèches, précision, classement de la partie. Un **coach** (IA) explique les co
 - **Revue façon Chess.com** : Brillant, Excellent, Meilleur, Très bien, Bon, Théorique,
   Imprécision, Erreur, Manqué, Gaffe, avec leurs icônes, sur l'échiquier et dans la liste des
   coups ; précision, classement de la partie et phases de jeu ; graphique de l'avantage.
-- **Coach** : « 💬 Commentaire » explique le coup affiché (pourquoi c'est une faute, ce qu'il
-  fallait jouer) et le lit à voix haute ; tes fautes sont préparées à l'avance.
+- **Coach** : chacun de tes coups (jamais ceux de l'adversaire) est commenté et **lu à voix
+  haute en arrivant dessus** : la phrase du coup, ou l'explication de l'IA sur tes fautes
+  (pourquoi c'est une faute, ce qu'il fallait jouer), préparées à l'avance ; « 💬 Commentaire »
+  pour les autres coups.
 - **Échiquier d'analyse** : joue tes propres coups depuis n'importe quelle position, ils forment
   une branche analysée en direct ; les règles (roque, prise en passant, promotion…) sont
   vérifiées par python-chess.
@@ -128,9 +130,21 @@ ni écrites dans un fichier.
   calculées **selon l'Elo du joueur** (courbe calée sur des parties réelles :
   `python tools/calibrate_win_curve.py`). « Manqué » : une faute qui laisse passer une prise
   ou la punition d'une faute adverse.
+- **Une phrase pour chaque coup**, des deux camps, sans IA : « Ce coup permet à ton fou d'entrer
+  en jeu », « Une reprise évidente », « Fourchette ! Ton fou attaque le roi adverse et la tour
+  adverse à la fois » ; sur une faute : « Ton meilleur coup était de développer un cavalier. Tu
+  as permis à ton adversaire de prendre un avant-poste avec un cavalier. »
 - **Échiquier** : cases du coup à la couleur de sa catégorie, icône sur la case d'arrivée,
-  flèches vertes de Stockfish et flèches de l'entraîneur (orange : idée du coup, rouge : pièce
-  en prise, bleue : réponse de l'adversaire après une faute) ; choix dans ⚙ Paramètres.
+  flèches vertes foncées de Stockfish et flèches de l'entraîneur, aux couleurs de Chess.com :
+  **orange**, ce que le coup permet ensuite (fourchette, fou libéré vers sa case, pion passé vers
+  la promotion, colonne ouverte, avant-poste…) ; après une faute, **vert** le coup qu'il fallait
+  jouer, **rouge** la réponse adverse qui punit ta faute, **bleu** ta chance après une faute de
+  l'adversaire. Choix dans ⚙ Paramètres.
+- **Joueurs** : pièces prises et avance en points (+3), pendule de chacun au coup affiché.
+- Les flèches orange d'une prise montrent aussi la suite d'échanges (la reprise adverse), comme
+  Chess.com ; les phrases reconnaissent aussi les idées vues par le moteur (« Ton adversaire t'a
+  empêché de mater », « Ce coup change le cours de la partie ! », « Tu as manqué le seul coup
+  qui tenait »).
 - **Liste des coups** : icônes des coups clés, coup en cours remonté en haut ; **💡 Expliquer**
   et **★ Meilleur** jouent la meilleure suite en branche, comme les coups joués à la main.
 - **Bilan** : précision, nombre de coups par catégorie, **classement de la partie** (niveau

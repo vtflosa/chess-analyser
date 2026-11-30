@@ -309,6 +309,20 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
   justify-content: space-between;
 }
 .player .elo { color: var(--muted); margin-left: 6px; }
+.player .who { display: inline-flex; align-items: baseline; min-width: 0; }
+/* Pièces prises et avance en points, comme Chess.com. */
+.player .captured { margin-left: 10px; color: var(--muted); font-size: 1.3rem; line-height: 1; letter-spacing: -3px; }
+.player .captured .diff { letter-spacing: 0; margin-left: 6px; font-size: 0.82rem; }
+/* Pendule du camp, au coup affiché ; celle du camp au trait est mise en avant. */
+.player .clock {
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--muted);
+}
+.player .clock.running { color: var(--text-strong); background: #3a3733; }
 .controls { display: flex; gap: 6px; margin-top: 6px; }
 /* Coordonnées (a-h, 1-8) plus grandes que celles de chessground (9 px), selon la taille
    de l'échiquier. */
@@ -443,6 +457,8 @@ ol.moves .branch {
 }
 .bubble-title { flex: 1; min-width: 0; }
 .bubble-head .fault { font-weight: 400; font-size: 0.9rem; }
+/* Phrase du coup (idée reconnue), juste sous le titre de la bulle. */
+.idea { margin: 2px 0 8px; color: var(--text-strong); line-height: 1.35; }
 .eval-box {
   flex: none;
   padding: 2px 8px;

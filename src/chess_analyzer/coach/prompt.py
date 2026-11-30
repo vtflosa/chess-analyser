@@ -8,6 +8,7 @@ gain, meilleur coup et sa suite, phase de jeu, niveau (Elo). Aucun pseudo n'est 
 import chess
 
 from chess_analyzer.analysis.phases import game_phase
+from chess_analyzer.coach.ideas import text_for
 from chess_analyzer.coach.tactics import (
     hanging_text,
     material_balance_text,
@@ -190,6 +191,7 @@ def build_request(
     played = chess.Move.from_uci(move.uci)
     played_board = board.copy(stack=False)
     played_board.push(played)
+    text = text_for(analysis, ply - 1, chess960)
     return CoachRequest(
         move_number=move.move_number,
         is_white=move.is_white,
@@ -222,6 +224,7 @@ def build_request(
         by_opponent=by_opponent,
         material_before=material_balance_text(board),
         missed_note=missed_note,
+        idea=text.opponent_text if by_opponent else text.self_text,
     )
 
 
@@ -229,6 +232,10 @@ def _tactical_facts(request: CoachRequest) -> list[str]:
     """Faits tactiques calculés (`coach/tactics.py`), seulement ceux qui existent."""
     side = "blanches" if request.is_white else "noires"
     facts = [
+        (
+            "Idée du coup, déjà affichée au joueur (pars de là, sans la répéter mot pour mot)",
+            request.idea,
+        ),
         ("Ce que le coup joué menace", request.played_threats),
         (f"Pièces {side} laissées en prise après le coup joué", request.hanging_after),
         ("Ce que le meilleur coup menaçait", request.best_threats),
