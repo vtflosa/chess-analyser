@@ -246,6 +246,7 @@ export function createGameScreen({ status }) {
       viewer: viewerColor(),
       opening: state.view.meta?.opening ?? null,
     });
+    moveList.settle();
   }
 
   function positionAt(ply) {
@@ -332,7 +333,7 @@ export function createGameScreen({ status }) {
     board.setCoach(coachArrowsOf(move), glyph);
     // Toujours interactif : attraper une pièce suffit pour explorer une variante.
     board.setMovable(shown.turn, shown.dests, shown.promotions);
-    $("back-to-game").classList.toggle("shown", Boolean(state.variation) && !state.free);
+    $("game").classList.toggle("in-variation", Boolean(state.variation) && !state.free);
     // Résultat en direct s'il porte sur cette position, sinon l'analyse de la partie (p. 14).
     const view = state.live?.fen === shown.fen ? state.live.view : shown.analysis;
     board.setArrows(engineArrows(view));
@@ -342,6 +343,7 @@ export function createGameScreen({ status }) {
     chart.setCurrent(state.ply);
     renderPlayers(); // matériel pris et pendules de la position affichée
     renderExplain();
+    $("explain").scrollTop = 0; // autre coup : l'explication se lit depuis le début
     requestLive(shown.fen);
     renderLive();
     // Défilement après les panneaux du dessous : leur hauteur fixe celle de la liste.
@@ -364,7 +366,11 @@ export function createGameScreen({ status }) {
 
   /** Bloc « analyse en direct » : moteur, profondeur, vitesse, temps et les lignes. */
   function renderLive() {
-    const element = $("live");
+    drawLive($("live"));
+    moveList.settle();
+  }
+
+  function drawLive(element) {
     const l = state.live;
     if (l?.error) {
       element.innerHTML = `<div class="live-head error">${escapeHtml(l.error)}</div>`;
@@ -417,6 +423,7 @@ export function createGameScreen({ status }) {
     if (!state.view || !ucis?.length) return;
     const fen = positionAt(base).fen;
     const returnTo = state.ply;
+    const before = state.variation;
     const token = state.token;
     let plies;
     try {
@@ -426,6 +433,8 @@ export function createGameScreen({ status }) {
       return;
     }
     if (token !== state.token || !plies.length) return;
+    // Autre coup affiché pendant l'appel : une réponse tardive y ramènerait de force.
+    if (state.ply !== returnTo || state.variation !== before) return;
     stopSpeech();
     clearTimeout(state.autoTimer);
     state.ply = base;
@@ -576,6 +585,7 @@ export function createGameScreen({ status }) {
     if (state.free) {
       $("game-title").innerHTML =
         `Échiquier libre <span class="muted">déplace les pièces : les deux meilleurs coups s'affichent après chaque coup</span>`;
+      $("game-title").title = "";
       $("opening").textContent = "";
       $("result-line").textContent = "";
       return;
@@ -585,11 +595,13 @@ export function createGameScreen({ status }) {
     $("game-title").innerHTML =
       `<span class="color-dot white"></span>${escapeHtml(m.white)}${elo("white")} – ` +
       `<span class="color-dot black"></span>${escapeHtml(m.black)}${elo("black")} ` +
-      `<b>${escapeHtml(m.result)}</b>` +
       `<span class="muted">${siteLabel(m.site)} · ${timeControl(m.time_control)} · ${longDate(m.date)}</span>`;
     $("opening").textContent = [m.eco, m.opening].filter(Boolean).join(" · ") || "Ouverture inconnue";
     const termination = state.view.termination ? ` — ${state.view.termination}` : "";
-    $("result-line").textContent = `${m.result}${termination}`;
+    $("result-line").innerHTML = `<b>${escapeHtml(m.result)}</b>${escapeHtml(termination)}`;
+    // Fenêtre étroite : textes coupés, complets en infobulle.
+    $("game-title").title = $("game-title").textContent;
+    $("result-line").title = $("result-line").textContent;
   }
 
   /** Bilan façon Chess.com : précision, catégories, classement de la partie, phases de jeu. */

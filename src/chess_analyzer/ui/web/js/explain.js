@@ -10,27 +10,28 @@ const megabytes = (n) => Math.round(n / 1e6);
 /**
  * Commandes de lecture à voix haute.
  * `speech` : { status: "loading" | "playing" | "ready" | "error", note, error } ou null ;
- * `download` : { voice, received, total } pendant le téléchargement d'une voix, sinon null.
+ * `download` : { voice, received, total } pendant le téléchargement d'une voix, sinon null ;
+ * `source` : qui a écrit le commentaire, à droite du bouton (une ligne de gagnée).
  */
-function speechBlock(speech, download) {
+function speechBlock(speech, download, source) {
   const listen = (label) =>
     `<button type="button" data-action="speak" title="Lire le commentaire à voix haute">🔊 ${label}</button>`;
   const note = speech?.note ? `<div class="speech-note">${escapeHtml(speech.note)}</div>` : "";
-  if (!speech) return `<div class="speech">${listen("Écouter")}</div>`;
+  if (!speech) return `<div class="speech">${listen("Écouter")}${source}</div>`;
   if (speech.status === "loading") {
     const text = download?.total
       ? `Téléchargement de la voix : ${megabytes(download.received)} / ${megabytes(download.total)} Mo…`
       : "Préparation de la voix…";
-    return `<div class="speech"><span class="muted">${text}</span></div>`;
+    return `<div class="speech"><span class="muted">${text}</span>${source}</div>`;
   }
   if (speech.status === "playing") {
     return `<div class="speech"><button type="button" data-action="stop-speech" title="Arrêter la lecture">⏹ Stop</button>
-      <span class="muted small">lecture…</span></div>${note}`;
+      <span class="muted small">lecture…</span>${source}</div>${note}`;
   }
   if (speech.status === "error") {
-    return `<div class="speech">${listen("Réessayer")}<span class="speech-error">${escapeHtml(speech.error)}</span></div>`;
+    return `<div class="speech">${listen("Réessayer")}<span class="speech-error">${escapeHtml(speech.error)}</span>${source}</div>`;
   }
-  return `<div class="speech">${listen("Réécouter")}</div>${note}`;
+  return `<div class="speech">${listen("Réécouter")}${source}</div>${note}`;
 }
 
 /**
@@ -54,10 +55,11 @@ function coachBlock(comment, speech, download) {
   const down = comment.fallback_error
     ? `<div class="source failures fallback" title="${escapeHtml(comment.fallback_error)}">⚠ IA indisponible (${escapeHtml(comment.fallback_error)}) : 💬 pour réessayer</div>`
     : "";
-  return `<div class="coach">${escapeHtml(comment.text)}
-    <div class="source${fallback}">${prefix}${source}${comment.stored && comment.fallback ? " (💬 pour redemander)" : ""}</div>${down}
+  const again = comment.stored && comment.fallback ? " (💬 pour redemander)" : "";
+  const author = `<span class="source${fallback}">${prefix}${source}${again}</span>`;
+  return `<div class="coach">${escapeHtml(comment.text)}${down}
     ${comment.failures?.length ? `<div class="source failures${fallback}">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
-    ${speechBlock(speech, download)}</div>`;
+    ${speechBlock(speech, download, author)}</div>`;
 }
 
 /** Boutons sous l'explication : branches (Expliquer, Meilleur) et commentaire du coach. */

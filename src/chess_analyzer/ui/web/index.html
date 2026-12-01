@@ -76,12 +76,20 @@
   <!-- ============ Écran de partie ============ -->
   <section id="game" class="screen" hidden>
     <header class="topbar game-topbar">
-      <button id="back-button" type="button" title="Retour à la liste (Échap)">← Parties</button>
-      <div id="game-title" class="game-title"></div>
-      <button id="back-to-game" class="board-mode" type="button"
-              title="Quitter la variante et revenir à la position de la partie (Échap)">↩ Retour à la partie</button>
-      <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
-      <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
+      <div class="game-head">
+        <button id="back-button" type="button" title="Retour à la liste (Échap)">← Parties</button>
+        <div id="game-title" class="game-title"></div>
+      </div>
+      <!-- Au milieu : le résultat, ou « Retour à la partie » pendant une variante (même place). -->
+      <div class="game-middle">
+        <div id="result-line" class="result-line"></div>
+        <button id="back-to-game" class="board-mode" type="button"
+                title="Quitter la variante et revenir à la position de la partie (Échap)">↩ Retour à la partie</button>
+      </div>
+      <div class="game-head end">
+        <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
+        <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
+      </div>
     </header>
 
     <div class="game-layout">
@@ -115,7 +123,6 @@
       <aside class="panel right-panel">
         <div id="opening" class="opening muted small"></div>
         <ol id="moves" class="moves"></ol>
-        <div id="result-line" class="result-line"></div>
         <div id="live" class="live" aria-live="polite"></div>
         <div id="explain" class="explain"></div>
       </aside>

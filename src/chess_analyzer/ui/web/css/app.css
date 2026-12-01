@@ -101,8 +101,7 @@ input::placeholder { color: var(--muted); }
 /* Boutons « Échiquier d'analyse » (accueil) et « Retour à la partie » : au milieu de la barre. */
 .topbar .board-mode { margin-inline: auto; }
 /* Pendant une variante, sur l'écran de partie : bien visible. */
-#back-to-game { background: #3c5a1c; border-color: #629924; color: #fff; visibility: hidden; }
-#back-to-game.shown { visibility: visible; } /* caché sans décaler la barre (⚙ reste à droite) */
+#back-to-game { background: #3c5a1c; border-color: #629924; color: #fff; }
 
 /* --- Accueil : tableau des parties ---------------------------------------------- */
 .home-body {
@@ -215,8 +214,21 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .empty { padding: 16px 10px; }
 
 /* --- Écran de partie ------------------------------------------------------------- */
-.game-topbar { gap: 20px; }
-.game-title { color: var(--text-strong); }
+/* Barre : partie à gauche, résultat au milieu de la fenêtre, boutons à droite. Le milieu est
+   exactement centré s'il y a la place (côtés de même largeur), sinon décalé, puis coupé. */
+.game-topbar { gap: 20px; flex-wrap: nowrap; }
+.game-head { display: flex; align-items: center; gap: 20px; flex: 1 1 0; min-width: max-content; }
+.game-head.end { justify-content: flex-end; gap: 16px; }
+.game-middle { display: grid; justify-items: center; align-items: center; min-width: 0; }
+.game-middle > * { grid-area: 1 / 1; max-width: 100%; }
+#back-to-game, #game.in-variation .result-line { visibility: hidden; }
+#game.in-variation #back-to-game { visibility: visible; }
+.result-line { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.game-title { color: var(--text-strong); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 1350px) {
+  .game-head:not(.end) { min-width: 0; }
+  .game-middle { flex: none; max-width: 32vw; }
+}
 .game-title .muted { margin-left: 10px; }
 
 .game-layout {
@@ -403,7 +415,7 @@ ol.moves {
   padding: 0;
   overflow-y: auto;
   flex: 1;
-  min-height: 0;
+  min-height: 130px; /* ≈ 5 rangées : un long commentaire ne fait jamais disparaître les coups */
   display: grid;
   grid-template-columns: 3em 1fr 1fr;
   align-content: start;
@@ -417,6 +429,8 @@ ol.moves .num {
 ol.moves .move { padding: 3px 8px; cursor: pointer; color: var(--text-strong); white-space: nowrap; }
 ol.moves .move:hover { background: var(--panel-2); }
 ol.moves .move.current { background: #263a50; }
+/* Dans une branche : le coup de la partie d'où elle a été ouverte. */
+ol.moves .move.origin { background: #2b2f33; box-shadow: inset 3px 0 0 #2f6ec4; }
 /* Coup clé : icône devant le coup, coup de la couleur de sa catégorie (comme Chess.com). */
 ol.moves .move.key { display: flex; align-items: center; gap: 5px; color: var(--cat); font-weight: 600; }
 /* Branche (variante) : rangée pleine largeur sous son coup de départ, le coup affiché en bleu. */
@@ -433,16 +447,11 @@ ol.moves .branch {
 .branch .bmove { cursor: pointer; padding: 1px 4px; border-radius: 3px; margin-right: 2px; }
 .branch .bmove:hover { background: var(--panel-2); }
 .branch .bmove.current { background: #2f6ec4; color: #fff; }
-.result-line {
-  text-align: center;
-  padding: 8px;
-  border-top: 1px solid var(--border);
-  color: var(--text-strong);
-}
 .explain {
   border-top: 1px solid var(--border);
   padding: 10px 12px 12px;
   min-height: 150px;
+  overflow-y: auto; /* fenêtre basse et long commentaire : l'explication défile */
   line-height: 1.45;
 }
 /* Titre façon bulle de Chess.com : icône, « 7… e5 est une gaffe », éval dans un cadre. */
@@ -485,7 +494,7 @@ ol.moves .branch {
 /* Échiquier libre (sans partie) : ni graphique, ni bilan ; la liste ne montre que la variante. */
 .free-help { display: none; padding: 12px; line-height: 1.5; }
 #game.free .free-help { display: block; }
-#game.free .chart, #game.free .sides, #game.free .opening, #game.free .result-line { display: none; }
+#game.free .chart, #game.free .sides, #game.free .opening { display: none; }
 
 /* --- Barre d'état ---------------------------------------------------------------- */
 .status {
@@ -617,6 +626,7 @@ kbd {
 .coach .source.failures { margin-top: 2px; font-style: italic; }
 .coach.error { color: #ff8080; }
 .coach.loading { color: var(--muted); font-style: italic; }
+.coach .speech .source { margin: 0 0 0 auto; text-align: right; }
 .coach .speech { margin-top: 8px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .coach .speech-note { margin-top: 4px; font-size: 0.78rem; color: var(--muted); font-style: italic; }
 .coach .speech-error { font-size: 0.8rem; color: #ff8080; }
