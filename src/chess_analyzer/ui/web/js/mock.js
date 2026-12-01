@@ -43,6 +43,8 @@ function playerDict(p) {
   return { ...p, accounts, game_count };
 }
 
+const mockCache = { maxMb: 500, empty: false };
+
 export const mockApi = {
   onState(key, callback) {
     (listeners[key] ??= []).push(callback);
@@ -140,6 +142,28 @@ export const mockApi = {
   async live_stop() {},
   async set_live(changes) {
     Object.assign(mockSettings.live, changes);
+    return mockSettings;
+  },
+  // Cache disque factice : parts de cache_budget.py.
+  async cache_usage() {
+    const parts = [["comments", "Commentaires audio de l'IA", 55, 96], ["phrases", "Phrases audio", 30, 41],
+      ["games", "Analyses des parties, textes de l'IA", 10, 2.4], ["live", "Analyse en direct", 5, 1.1]];
+    const MB = 1024 * 1024;
+    const items = parts.map(([key, label, share, used]) => ({
+      key, label, bytes: mockCache.empty ? 0 : used * MB, limit_bytes: (mockCache.maxMb * MB * share) / 100 }));
+    return { max_mb: mockCache.maxMb, choices: [300, 400, 500, 600, 700, 800, 900, 1000], items,
+      used_bytes: items.reduce((sum, i) => sum + i.bytes, 0), standard_bytes: 0.5 * MB };
+  },
+  async set_cache_budget(maxMb) {
+    mockCache.maxMb = maxMb;
+    return this.cache_usage();
+  },
+  async clear_cache() {
+    mockCache.empty = true;
+    return this.cache_usage();
+  },
+  async delete_voice(name) {
+    Object.assign(mockSettings.speech.piper_voices.find((v) => v.name === name) ?? {}, { installed: false });
     return mockSettings;
   },
   async prepare_comments() {

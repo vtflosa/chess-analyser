@@ -27,6 +27,10 @@ from chess_analyzer.models import (
 )
 
 BEST_LINE_PLIES = 6
+
+# À augmenter quand les consignes ou les faits envoyés changent vraiment : les commentaires
+# gardés en base sont alors redemandés à l'IA (quota) quand on rouvre leur partie.
+PROMPT_VERSION = 1
 # Demi-coups des suites décrits en clair (les petits LLM n'y lisent pas la notation : sans ça,
 # aucun ne voyait que 6...Be7 7. e5 Nd5 sauvait le cavalier, comparaison v4 du 28/11/2026).
 CLEAR_LINE_PLIES = 4

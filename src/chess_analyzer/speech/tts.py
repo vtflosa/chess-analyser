@@ -170,6 +170,13 @@ class Speaker:
                 self._synthesizers[key] = self._factory(engine, voice, self._progress)
             return self._synthesizers[key]
 
+    def forget_voice(self, voice: str) -> None:
+        """Voix Piper supprimée : libère son modèle et son audio standard."""
+        with self._lock:
+            self._synthesizers.pop((SpeechEngine.PIPER, voice), None)
+        if self.cache:
+            self.cache.forget_voice(SpeechEngine.PIPER, voice)
+
     def _progress(self, received: int, total: int | None) -> None:
         if self.on_download:
             self.on_download(received, total)

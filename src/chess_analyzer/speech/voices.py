@@ -18,7 +18,13 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from chess_analyzer.downloads import DownloadError, ProgressCallback, check_sha256, download_file
+from chess_analyzer.downloads import (
+    STAGING_PREFIX,
+    DownloadError,
+    ProgressCallback,
+    check_sha256,
+    download_file,
+)
 
 # Commit du dépôt rhasspy/piper-voices (API Hugging Face, champ `sha`), vérifié le 2026-11-24.
 VOICES_COMMIT = "e5349433ed883a32f893a434dc43a6c66b95ef7c"
@@ -139,7 +145,7 @@ def install_voice(
         if on_progress:
             on_progress(done + received, total)
 
-    with tempfile.TemporaryDirectory(dir=root, prefix=".install-") as tmp:
+    with tempfile.TemporaryDirectory(dir=root, prefix=STAGING_PREFIX) as tmp:
         staging = Path(tmp) / name
         staging.mkdir()
         for f in info.files:
@@ -157,6 +163,22 @@ def install_voice(
             shutil.rmtree(target)
         staging.rename(target)
     return target / info.model_file
+
+
+def remove_voice(name: str) -> bool:
+    """Supprime une voix installée (elle pourra être retéléchargée) ; `False` si absente.
+
+    Le dossier est d'abord renommé : une lecture en cours ne voit jamais une voix à moitié
+    effacée, et un effacement interrompu est terminé au démarrage (`remove_stale_staging`).
+    """
+    voice_info(name)  # VoiceError si la voix est inconnue
+    folder = voices_dir() / name
+    if not folder.is_dir():
+        return False
+    trash = Path(tempfile.mkdtemp(dir=voices_dir(), prefix=STAGING_PREFIX))
+    folder.rename(trash / name)
+    shutil.rmtree(trash, ignore_errors=True)
+    return True
 
 
 def main(argv: list[str] | None = None) -> int:

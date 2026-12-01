@@ -178,3 +178,84 @@ def test_real_stockfish_goes_deeper() -> None:
     assert depths[-1] > depths[0] >= 1
     assert len(rec.updates[-1].analysis.lines) == 2
     assert elapsed < 3
+
+
+# --- Recherche interrompue, réglages, moteur inactif ----------------------------------------
+
+
+def test_stop_publishes_no_final_result() -> None:
+    """Recherche coupée par `stop` : pas de résultat final (il serait gardé, trop peu profond)."""
+    engine = FakeLiveEngine(depths=50, delay=0.05)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.updates)
+    analyzer.stop()
+    wait_until(lambda: rec.busy[-1] is False)
+    analyzer.shutdown()
+    assert not any(u.done for u in rec.updates)
+
+
+def test_stop_before_the_search_begins() -> None:
+    """`stop` pendant que le moteur prépare la recherche : elle continuait jusqu'au bout."""
+
+    class SlowStart(FakeLiveEngine):
+        def analysis(self, *args: Any, **kwargs: Any) -> Any:
+            time.sleep(0.2)
+            return super().analysis(*args, **kwargs)
+
+    analyzer, rec = make(SlowStart(depths=50, delay=0.05))
+    analyzer.request(chess.STARTING_FEN)
+    time.sleep(0.05)
+    analyzer.stop()
+    wait_until(lambda: rec.busy == [True, False])
+    analyzer.shutdown()
+    assert len(rec.updates) <= 1
+
+
+def test_update_carries_the_settings_of_its_search() -> None:
+    engine = FakeLiveEngine(depths=3)
+    analyzer, rec = make(engine)
+    analyzer.request(chess.STARTING_FEN)
+    assert rec.final.wait(5)
+    analyzer.update_settings(LiveSettings(time_s=12, lines=3, threads=1, hash_mb=16))
+    analyzer.shutdown()
+    assert rec.updates[-1].settings.time_s == 8
+
+
+def test_idle_engine_is_closed_then_restarted() -> None:
+    engines: list[FakeLiveEngine] = []
+    rec = Recorder()
+
+    def factory(settings: LiveSettings) -> FakeLiveEngine:
+        engines.append(FakeLiveEngine(depths=2))
+        return engines[-1]
+
+    analyzer = LiveAnalyzer(
+        LiveSettings(8, 1, 1, 16), factory, on_update=rec.update, min_interval_s=0, idle_s=0.1
+    )
+    analyzer.request(chess.STARTING_FEN)
+    assert rec.final.wait(5)
+    wait_until(lambda: engines[0].closed)
+    rec.final.clear()
+    analyzer.request(AFTER_E4)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+    assert len(engines) == 2
+
+
+def test_no_request_is_lost_when_the_wait_expires() -> None:
+    """Position demandée juste quand l'attente expire : analysée, jamais perdue."""
+    rec = Recorder()
+    analyzer = LiveAnalyzer(
+        LiveSettings(8, 1, 1, 16),
+        lambda s: FakeLiveEngine(depths=1),
+        on_update=rec.update,
+        min_interval_s=0,
+        idle_s=0.002,
+    )
+    for _ in range(400):
+        rec.final.clear()
+        analyzer.request(chess.STARTING_FEN)
+        assert rec.final.wait(5)
+        time.sleep(0.0018)
+    analyzer.shutdown()

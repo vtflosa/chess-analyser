@@ -16,12 +16,15 @@ Test manuel (analyse la partie avec Stockfish, puis commente un demi-coup) :
 """
 
 import argparse
+import os
 import re
 import sys
+import threading
 import time
-from collections.abc import Sequence
-from concurrent.futures import Future
-from typing import Any, Protocol
+from collections.abc import Callable, Sequence
+from concurrent.futures import FIRST_COMPLETED, Future, wait
+from functools import partial
+from typing import Any, Protocol, TypeVar
 
 from chess_analyzer.config.secrets import CLAUDE_CODE, KeyStore, provider
 from chess_analyzer.models import (
@@ -43,6 +46,12 @@ DEFAULT_TIMEOUT_S = 30.0
 CHECK_TIMEOUT_S = 4.0
 CHECK_PROMPT = [{"role": "user", "content": "Réponds juste : OK"}]
 CHECK_DETAIL_MAX = 300
+# Processus de test à part : temps en plus pour démarrer Python et importer litellm (≈ 3 s).
+REMOTE_START_S = 10.0
+# Moteurs testés au démarrage : le principal et le 1er repli.
+MAIN_ENGINES = 2
+# Après l'import de litellm : un appel lancé avant a-t-il répondu pendant ce temps ?
+LATE_ANSWER_S = 0.01
 # Large : certains modèles (Gemini récents, gpt-oss) « réfléchissent » sur ce budget.
 MAX_TOKENS = 2048
 TEMPERATURE = 0.4
@@ -88,6 +97,10 @@ def failure_reason(provider_id: str, kind: str, message: str = "") -> str:
     return reason
 
 
+# Test de modèles dans un autre processus : `(modèles, délai) -> résultats, dans l'ordre`.
+RemoteCheck = Callable[[Sequence[CoachModel], float], list[ModelCheck]]
+
+
 class ProviderError(Exception):
     """Échec d'un appel à un fournisseur ; `kind` est une clé de `KIND_LABELS`."""
 
@@ -115,9 +128,41 @@ def model_params(model: str) -> dict[str, Any]:
     return {"temperature": TEMPERATURE}
 
 
+T = TypeVar("T")
+
+# litellm télécharge à chaque import, depuis GitHub, une table de prix dont on ne se sert pas :
+# la copie livrée avec le paquet suffit (une connexion et ≈ 50 Mo de moins).
+os.environ.setdefault("LITELLM_LOCAL_MODEL_COST_MAP", "True")
+
+
 def preload() -> None:
-    """Importe litellm (≈ 4 s) à l'avance, dans un thread au démarrage de l'application."""
+    """Importe litellm (≈ 3 s, ≈ 250 Mo) : seulement quand un modèle en a besoin."""
     import litellm  # noqa: F401
+
+
+def litellm_loaded() -> bool:
+    """litellm est-il déjà importé (ou en cours d'import) dans ce processus ?"""
+    return "litellm" in sys.modules
+
+
+def _in_thread(call: Callable[[], T]) -> Future[T]:
+    """Lance `call` dans un thread qui n'empêche pas l'application de se fermer.
+
+    Ceux de `ThreadPoolExecutor` sont attendus à la sortie de Python : fermer la fenêtre
+    pendant un appel lent laissait le processus vivant jusqu'à sa réponse (30 s au plus).
+    """
+    future: Future[T] = Future()
+
+    def run() -> None:
+        try:
+            result = call()
+        except BaseException as exc:  # noqa: BLE001 — transmise par le Future
+            future.set_exception(exc)
+        else:
+            future.set_result(result)
+
+    threading.Thread(target=run, name="coach", daemon=True).start()
+    return future
 
 
 class LiteLLMClient:
@@ -209,15 +254,21 @@ class Coach:
         timeout: float = DEFAULT_TIMEOUT_S,
         quick_timeout: float = QUICK_TIMEOUT_S,
         claude_code: Any = None,
+        remote_check: RemoteCheck | None = None,
+        loader: Callable[[], None] = preload,
     ) -> None:
         """`claude_code` : client de Claude Code (`ClaudeCodeClient` par défaut), avec
-        `available()` ; les autres fournisseurs passent par `client` (litellm par défaut)."""
+        `available()` ; les autres fournisseurs passent par `client` (litellm par défaut).
+        `remote_check` : test de modèles dans un processus à part (`check_worker.run`) ;
+        `loader` : import de litellm."""
         self.models = tuple(models)
         self._keys = keys
         self._client = client
         self._claude_code = claude_code
         self._timeout = timeout
         self._quick_timeout = quick_timeout
+        self._remote_check = remote_check
+        self._loader = loader
 
     def _credential(self, m: CoachModel) -> str | None:
         """Clé du modèle (`""` pour Claude Code installé), ou `None` s'il faut le sauter."""
@@ -232,6 +283,22 @@ class Coach:
         compte pas. Si un autre modèle répond, c'est un **repli**.
         """
         return next((m for m in self.models if self._credential(m) is not None), None)
+
+    def _needs_litellm(self, m: CoachModel) -> bool:
+        """Ce modèle passe-t-il par litellm, pas encore importé ?"""
+        real = self._client is None or isinstance(self._client, LiteLLMClient)
+        return m.provider != CLAUDE_CODE and real and not litellm_loaded()
+
+    def preload_for(self, m: CoachModel) -> None:
+        """Importe litellm si ce modèle passe par lui (≈ 3 s)."""
+        if self._needs_litellm(m):
+            self._loader()
+
+    def preload_if_preferred(self) -> None:
+        """Importe litellm si le modèle privilégié passe par lui (Claude Code absent)."""
+        preferred = self.preferred()
+        if preferred is not None:
+            self.preload_for(preferred)
 
     def _claude_code_client(self) -> Any:
         if self._claude_code is None:
@@ -256,8 +323,6 @@ class Coach:
         attend les appels encore en cours jusqu'à `timeout` secondes (échéance stricte :
         litellm dépasse parfois son propre délai).
         """
-        from concurrent.futures import ThreadPoolExecutor
-
         from chess_analyzer.coach.prompt import build_messages
 
         messages = build_messages(request)
@@ -275,19 +340,22 @@ class Coach:
 
         failures: list[str] = []
         pending: dict[Future[str], tuple[CoachModel, float]] = {}
-        # Threads non attendus à la sortie : un appel lent se termine seul en arrière-plan.
-        pool = ThreadPoolExecutor(max_workers=len(chain), thread_name_prefix="coach")
-        try:
-            for m, key in chain:
-                pending[pool.submit(call, m, key)] = (m, time.monotonic())
-                response = self._first_answer(pending, self._quick_timeout, failures)
+        for m, key in chain:
+            if self._needs_litellm(m):
+                # Import avant de lancer le chronomètre : compté dans `quick_timeout`, il
+                # ferait appeler le modèle suivant pour rien (quota). Un appel plus lent a
+                # pu répondre entre-temps.
+                self._loader()
+                response = self._first_answer(pending, LATE_ANSWER_S, failures)
                 if response:
                     return response
-            response = self._first_answer(pending, timeout, failures)
+            pending[_in_thread(partial(call, m, key))] = (m, time.monotonic())
+            response = self._first_answer(pending, self._quick_timeout, failures)
             if response:
                 return response
-        finally:
-            pool.shutdown(wait=False, cancel_futures=True)
+        response = self._first_answer(pending, timeout, failures)
+        if response:
+            return response
         for m, _ in pending.values():
             failures.append(f"{_label(m.provider)} : {KIND_LABELS['timeout']}")
         raise CoachError("Commentaire impossible — " + " · ".join(failures))
@@ -304,8 +372,6 @@ class Coach:
         un appel lent qui répond pendant l'attente d'un suivant l'emporte. Les modèles
         encore en cours au moment de la réponse sont signalés « délai dépassé ».
         """
-        from concurrent.futures import FIRST_COMPLETED, wait
-
         deadline = time.monotonic() + wait_s
         while pending and (left := deadline - time.monotonic()) > 0:
             done, _ = wait(pending, timeout=left, return_when=FIRST_COMPLETED)
@@ -335,62 +401,106 @@ class Coach:
                 )
         return None
 
-    def check(self, timeout: float = CHECK_TIMEOUT_S) -> list[ModelCheck]:
-        """Teste chaque modèle de la chaîne (en parallèle) : répond-il avec sa clé ?
+    def check(
+        self,
+        timeout: float = CHECK_TIMEOUT_S,
+        models: Sequence[CoachModel] | None = None,
+        isolate: bool = True,
+    ) -> list[ModelCheck]:
+        """Teste chaque modèle (toute la chaîne par défaut, en parallèle) : répond-il ?
 
         Un modèle sans clé n'est pas appelé (`no_key`). Le message d'erreur du fournisseur
-        est gardé (tronqué) sans jamais contenir la clé.
+        est gardé (tronqué) sans jamais contenir la clé. Les modèles de litellm sont testés
+        dans un processus à part tant que litellm n'est pas importé ici (≈ 250 Mo) ;
+        `isolate=False` : tout dans ce processus.
         """
-        from concurrent.futures import ThreadPoolExecutor, wait
-
-        def one(m: CoachModel) -> ModelCheck:
-            key = self._credential(m)
-            if key is None:
-                reason = "non installé : sauté" if m.provider == CLAUDE_CODE else "sans clé : sauté"
-                return ModelCheck(m.provider, m.model, False, "no_key", reason)
-            started = time.monotonic()
-            try:
-                text = self._client_for(m).complete(CHECK_PROMPT, m.model, key, timeout)
-            except ProviderError as exc:
-                detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
-                reason = failure_reason(m.provider, exc.kind, str(exc))
-                return ModelCheck(m.provider, m.model, False, exc.kind, reason, detail)
-            except Exception as exc:  # noqa: BLE001 — erreur inattendue : affichée, pas levée
-                detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
-                return ModelCheck(m.provider, m.model, False, "other", KIND_LABELS["other"], detail)
-            duration = round(time.monotonic() - started, 2)
-            if not text.strip():
-                return ModelCheck(m.provider, m.model, False, "empty", KIND_LABELS["empty"])
-            return ModelCheck(m.provider, m.model, True, None, "fonctionne", "", duration)
-
-        models = list(self.models)
-        if not models:
-            return []
-        if any(m.provider != CLAUDE_CODE for m in models) and (
-            self._client is None or isinstance(self._client, LiteLLMClient)
-        ):
-            import litellm  # noqa: F401 — import (≈ 4 s) avant de lancer le chronomètre
+        chain = list(self.models if models is None else models)
+        remote = [
+            m
+            for m in chain
+            if isolate and self._needs_litellm(m) and self._credential(m) is not None
+        ]
+        if not isolate and any(self._needs_litellm(m) for m in chain):
+            self._loader()  # avant de lancer le chronomètre
 
         # Échéance stricte : litellm ne respecte pas toujours `timeout` (vu : 31 s pour 10).
         # Un modèle sans réponse à temps est déclaré « délai dépassé » ; son appel se
         # termine seul en arrière-plan.
-        pool = ThreadPoolExecutor(max_workers=len(models))
-        futures = [pool.submit(one, m) for m in models]
-        done, _ = wait(futures, timeout=timeout)
-        pool.shutdown(wait=False, cancel_futures=True)
-        return [
-            f.result()
-            if f in done
-            else ModelCheck(
-                m.provider,
-                m.model,
-                False,
-                "timeout",
-                KIND_LABELS["timeout"],
-                f"Pas de réponse en {timeout:.0f} s",
-            )
-            for f, m in zip(futures, models, strict=True)
-        ]
+        local = {m: _in_thread(partial(self._check_one, m, timeout)) for m in chain
+                 if m not in remote}  # fmt: skip
+        far = _in_thread(partial(self._remote(), remote, timeout)) if remote else None
+        wait(local.values(), timeout=timeout)
+        results = {m: f.result() for m, f in local.items() if f.done()}
+        if far is not None:
+            try:
+                results |= dict(zip(remote, far.result(timeout + REMOTE_START_S), strict=True))
+            except Exception as exc:  # noqa: BLE001 — processus de test en échec : affiché
+                kind = "timeout" if isinstance(exc, TimeoutError) else "other"
+                for m in remote:
+                    results[m] = ModelCheck(m.provider, m.model, False, kind, KIND_LABELS[kind])
+        return [results.get(m) or _timed_out(m, timeout) for m in chain]
+
+    def _remote(self) -> RemoteCheck:
+        if self._remote_check is None:
+            from chess_analyzer.coach import check_worker
+
+            self._remote_check = check_worker.run
+        return self._remote_check
+
+    def _check_one(self, m: CoachModel, timeout: float) -> ModelCheck:
+        key = self._credential(m)
+        if key is None:
+            reason = "non installé : sauté" if m.provider == CLAUDE_CODE else "sans clé : sauté"
+            return ModelCheck(m.provider, m.model, False, "no_key", reason)
+        started = time.monotonic()
+        try:
+            text = self._client_for(m).complete(CHECK_PROMPT, m.model, key, timeout)
+        except ProviderError as exc:
+            detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
+            reason = failure_reason(m.provider, exc.kind, str(exc))
+            return ModelCheck(m.provider, m.model, False, exc.kind, reason, detail)
+        except Exception as exc:  # noqa: BLE001 — erreur inattendue : affichée, pas levée
+            detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
+            return ModelCheck(m.provider, m.model, False, "other", KIND_LABELS["other"], detail)
+        duration = round(time.monotonic() - started, 2)
+        if not text.strip():
+            return ModelCheck(m.provider, m.model, False, "empty", KIND_LABELS["empty"])
+        return ModelCheck(m.provider, m.model, True, None, "fonctionne", "", duration)
+
+    def check_main(self, timeout: float = CHECK_TIMEOUT_S) -> list[ModelCheck]:
+        """Test du démarrage, avec le moins d'appels possible (quota) : le moteur principal et
+        le 1er repli (un moteur = un fournisseur), puis le reste de la chaîne seulement si
+        aucun des deux ne répond.
+
+        Un moteur fonctionne si l'un de ses modèles répond : son modèle suivant n'est testé
+        que si le précédent échoue. Résultats dans l'ordre de la chaîne, sans les modèles non
+        testés.
+        """
+        engines: dict[str, list[CoachModel]] = {}
+        for m in self.models:
+            if self._credential(m) is not None:
+                engines.setdefault(m.provider, []).append(m)
+        left = list(engines.values())[:MAIN_ENGINES]
+        results: dict[CoachModel, ModelCheck] = {}
+        while batch := [models[0] for models in left if models]:
+            checked = dict(zip(batch, self.check(timeout, batch), strict=True))
+            results |= checked
+            left = [models[1:] for models in left if models and not checked[models[0]].ok]
+        if not any(c.ok for c in results.values()):
+            others = [m for m in self.models if m not in results]
+            results |= dict(zip(others, self.check(timeout, others), strict=True))
+        return [results[m] for m in self.models if m in results]
+
+
+def _timed_out(m: CoachModel, timeout: float) -> ModelCheck:
+    return ModelCheck(
+        m.provider,
+        m.model,
+        False,
+        "timeout",
+        KIND_LABELS["timeout"],
+        f"Pas de réponse en {timeout:.0f} s",
+    )
 
 
 def _hide(text: str, key: str) -> str:

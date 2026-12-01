@@ -49,8 +49,9 @@ Le script :
    `chess-analyzer`.
 
 Testé sur Linux Mint 22 (Ubuntu 24.04). Place nécessaire : environ 700 Mo (dépendances Python
-≈ 510 Mo, Stockfish ≈ 100 Mo), plus 60 Mo par voix locale si tu en choisis une. Relancer la même
-commande répare l'installation sans toucher à tes parties ni à tes réglages.
+≈ 510 Mo, Stockfish ≈ 100 Mo), plus 60 Mo par voix locale si tu en choisis une, et le cache
+disque (300 Mo à 1 Go au plus, 500 Mo par défaut, réglable). Relancer la même commande répare
+l'installation sans toucher à tes parties ni à tes réglages.
 
 ## Premiers pas
 
@@ -108,8 +109,8 @@ Tout est rangé sur ton ordinateur. Ce qui en sort :
 | Vers | Quoi | Quand |
 |---|---|---|
 | Lichess, Chess.com | ton pseudo (pour télécharger tes parties) | mise à jour de la liste |
-| le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire |
-| Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts (Piper reste local) |
+| le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire, coups clés de la partie ouverte (préparés d'avance), court test au démarrage (sans partie) |
+| Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts, préparée d'avance (Piper reste local) |
 | GitHub | rien de personnel (vérification des mises à jour, téléchargements) | démarrage, toutes les 30 min |
 
 Les clés API restent dans le trousseau du système (GNOME Keyring) et ne sont jamais affichées
@@ -117,10 +118,18 @@ ni écrites dans un fichier.
 
 | Emplacement | Contenu |
 |---|---|
-| `~/.local/share/chess_analyzer/games.sqlite` | tes parties et le résumé de leur analyse |
+| `~/.local/share/chess_analyzer/games.sqlite` | tes parties, leurs analyses et les commentaires de l'IA déjà reçus |
 | `~/.local/share/chess_analyzer/engines/`, `voices/`, `speech/` | Stockfish, voix Piper, audios des commentaires |
 | `~/.local/share/chess_analyzer/app/` | le programme (versions, environnement Python, journal) |
 | `~/.config/chess_analyzer/config.toml` | tes réglages |
+
+### Cache disque
+
+Ce qui coûte du temps ou du quota est gardé : une partie déjà analysée se rouvre tout de suite,
+sans relancer Stockfish ni réinterroger l'IA, et sa voix est relue depuis le disque. La taille se
+règle dans ⚙ Paramètres (300 Mo à 1 Go), avec l'occupation de chaque usage et un bouton pour le
+vider. Une fois plein, ce qui a servi le moins récemment est effacé ; tes parties ne le sont
+jamais.
 
 ## Revue de partie (comme Chess.com)
 

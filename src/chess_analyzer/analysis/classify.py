@@ -249,7 +249,7 @@ def _exchange(board: chess.Board, move: chess.Move) -> tuple[int, int]:
 
     after = board.copy(stack=False)
     after.push(move)
-    captures = [m for m in after.legal_moves if m.to_square == move.to_square]
+    captures = list(after.generate_legal_moves(to_mask=chess.BB_SQUARES[move.to_square]))
     if not captures:
         return gained, 0
     cheapest = min(PIECE_VALUES[after.piece_type_at(m.from_square) or chess.PAWN] for m in captures)

@@ -84,6 +84,71 @@ export function createSettings({ status, onChange }) {
           }`;
   }
 
+  let shownVoices = null;
+
+  /** Voix Piper installées que l'on peut supprimer (toutes sauf celle choisie). */
+  function renderVoices(speech) {
+    const others = speech.piper_voices.filter((v) => v.installed && v.name !== speech.piper_voice);
+    const html = others
+      .map(
+        (v) => `<div data-voice="${escapeHtml(v.name)}">
+          <span class="muted small">Voix locale installée, non utilisée : ${escapeHtml(v.label)} (${v.size_mb} Mo)</span>
+          <button type="button">Supprimer</button></div>`,
+      )
+      .join("");
+    if (html === shownVoices) return; // ne pas annuler une confirmation en cours (fin du test des clés)
+    shownVoices = html;
+    $("installed-voices").innerHTML = html;
+  }
+
+  /** Bouton à confirmer par un 2e clic dans les 4 s ; renvoie `true` au 2e clic. */
+  function confirmed(button, question) {
+    if (button.dataset.armed) {
+      clearTimeout(Number(button.dataset.armed));
+      delete button.dataset.armed;
+      return true;
+    }
+    const label = button.textContent;
+    button.textContent = question;
+    button.dataset.armed = setTimeout(() => {
+      delete button.dataset.armed;
+      button.textContent = label;
+    }, 4000);
+    return false;
+  }
+
+  // --- Cache disque ---------------------------------------------------------------------
+
+  const mega = (bytes) => {
+    if (bytes > 0 && bytes < 1024 * 1024) return `${Math.ceil(bytes / 1024)} Ko`;
+    const mb = bytes / (1024 * 1024);
+    return `${mb.toLocaleString("fr-FR", { maximumFractionDigits: mb < 10 ? 1 : 0 })} Mo`;
+  };
+
+  function renderCache(usage) {
+    $("cache-size").value = usage.max_mb;
+    $("cache-size-text").textContent = megabytes(usage.max_mb);
+    $("cache-usage").innerHTML = usage.items
+      .map((item) => {
+        const percent = Math.min(100, (100 * item.bytes) / item.limit_bytes);
+        return `<span>${escapeHtml(item.label)}</span>
+          <span class="bar"><span style="width:${percent.toFixed(1)}%"></span></span>
+          <span class="size">${mega(item.bytes)} / ${mega(item.limit_bytes)}</span>`;
+      })
+      .join("");
+    $("cache-text").textContent =
+      `Utilisé : ${mega(usage.used_bytes)} sur ${megabytes(usage.max_mb)}. ` +
+      `Toujours gardé en plus : phrases générales, ${mega(usage.standard_bytes)}.`;
+  }
+
+  async function refreshCache() {
+    try {
+      renderCache(await api.cacheUsage());
+    } catch (error) {
+      $("cache-text").textContent = error?.message ?? String(error);
+    }
+  }
+
   function renderSound(sound) {
     configureSound(sound);
     $("move-sound-check").checked = sound.move;
@@ -119,6 +184,7 @@ export function createSettings({ status, onChange }) {
   function render(settings) {
     shownSettings = settings;
     renderSpeech(settings.speech);
+    renderVoices(settings.speech);
     renderSound(settings.sound);
     renderLive(settings.live);
     if (settings.board) {
@@ -192,6 +258,7 @@ export function createSettings({ status, onChange }) {
         await refresh();
         dialog.showModal();
         runTest(); // affichage tout de suite, statuts testés ensuite
+        refreshCache();
       } catch (error) {
         status(error?.message ?? String(error), true);
       }
@@ -286,6 +353,49 @@ export function createSettings({ status, onChange }) {
   $("voice-select").addEventListener("change", (event) => {
     const field = $("engine-select").value === "edge" ? "edge_voice" : "piper_voice";
     saveSpeech({ [field]: event.target.value }, "Voix enregistrée.");
+  });
+
+  $("installed-voices").addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button) return;
+    const name = button.closest("[data-voice]").dataset.voice;
+    const voice = shownSettings.speech.piper_voices.find((v) => v.name === name);
+    if (!confirmed(button, `Supprimer ${voice?.size_mb ?? ""} Mo ?`)) return;
+    try {
+      render(await api.deleteVoice(name));
+      status("Voix supprimée.");
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
+  });
+
+  // Taille du cache : valeur affichée pendant le glissement, appliquée au lâcher (une baisse
+  // efface tout de suite ce qui dépasse).
+  $("cache-size").addEventListener("input", (event) => {
+    $("cache-size-text").textContent = megabytes(Number(event.target.value));
+  });
+  $("cache-size").addEventListener("change", async (event) => {
+    try {
+      renderCache(await api.setCacheBudget(Number(event.target.value)));
+      status("Taille du cache disque enregistrée.");
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+      refreshCache();
+    }
+  });
+  $("clear-cache-button").addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (!confirmed(button, "Tout effacer ? L'IA sera réinterrogée")) return;
+    button.textContent = "Vider le cache";
+    button.disabled = true;
+    try {
+      renderCache(await api.clearCache());
+      status("Cache disque vidé.");
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   $("chain").addEventListener("click", async (event) => {

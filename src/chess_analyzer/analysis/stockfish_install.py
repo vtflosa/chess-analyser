@@ -26,7 +26,13 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from chess_analyzer.downloads import DownloadError, ProgressCallback, check_sha256, download_file
+from chess_analyzer.downloads import (
+    STAGING_PREFIX,
+    DownloadError,
+    ProgressCallback,
+    check_sha256,
+    download_file,
+)
 
 STOCKFISH_VERSION = "19"
 RELEASE_TAG = "sf_19"
@@ -129,7 +135,7 @@ def install_stockfish(force: bool = False, on_progress: ProgressCallback | None 
         return existing
 
     engines_dir().mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=engines_dir(), prefix=".install-") as tmp:
+    with tempfile.TemporaryDirectory(dir=engines_dir(), prefix=STAGING_PREFIX) as tmp:
         tmp_dir = Path(tmp)
         archive = tmp_dir / asset.archive
         url = DOWNLOAD_URL.format(tag=RELEASE_TAG, name=asset.archive)

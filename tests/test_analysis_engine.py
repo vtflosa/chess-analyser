@@ -6,6 +6,7 @@ ignorés s'il est introuvable (`pytest -m "not engine"` pour les exclure).
 
 import os
 import stat
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -252,13 +253,15 @@ def test_pool_start_failure_closes_started_engines(
     """Si un moteur du pool ne démarre pas, les précédents sont arrêtés."""
     started: list[str] = []
     closed: list[str] = []
+    lock = threading.Lock()  # les moteurs démarrent en parallèle
 
     class FakeEngine:
         def __init__(self, path: Path, threads: int, hash_mb: int) -> None:
-            if len(started) == 2:
-                raise EngineError("plus de mémoire")
-            started.append(f"moteur {len(started)}")
-            self.label = started[-1]
+            with lock:
+                if len(started) == 2:
+                    raise EngineError("plus de mémoire")
+                started.append(f"moteur {len(started)}")
+                self.label = started[-1]
 
         def close(self) -> None:
             closed.append(self.label)
@@ -267,7 +270,20 @@ def test_pool_start_failure_closes_started_engines(
     monkeypatch.setattr(eng, "StockfishEngine", FakeEngine)
     with pytest.raises(EngineError, match="mémoire"):
         eng.open_engines(4)
-    assert closed == ["moteur 0", "moteur 1"]
+    assert sorted(closed) == ["moteur 0", "moteur 1"]
+
+
+def test_pool_starts_in_parallel(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Six moteurs démarrent en même temps : chacun attend les cinq autres pour continuer."""
+    barrier = threading.Barrier(6, timeout=5)
+
+    class FakeEngine:
+        def __init__(self, path: Path, threads: int, hash_mb: int) -> None:
+            barrier.wait()
+
+    monkeypatch.setattr(eng, "find_stockfish", lambda configured=None: tmp_path / "sf")
+    monkeypatch.setattr(eng, "StockfishEngine", FakeEngine)
+    assert len(eng.open_engines(6).engines) == 6
 
 
 @pytest.mark.usefixtures("no_stockfish")

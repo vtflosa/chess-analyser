@@ -6,6 +6,7 @@
 """
 
 import argparse
+import os
 import subprocess
 import sys
 import threading
@@ -18,6 +19,21 @@ TITLE = "Analyseur d'échecs"
 # la classe de fenêtre (WM_CLASS), à reprendre dans `StartupWMClass` d'un raccourci .desktop.
 ICON = WEB_DIR / "img" / "icon.png"
 PROGRAM_NAME = "chess-analyzer"
+# Attente de chaque tâche de fond à la fermeture (normalement bien moins de 0,5 s).
+SHUTDOWN_TIMEOUT_S = 2.0
+
+
+def leave() -> None:
+    """Termine le processus sans attendre les threads restants.
+
+    Tout ce qui compte est déjà arrêté ou enregistré (base et fichiers audio sont écrits de
+    façon atomique). Laisser Python se terminer pendant une synthèse Piper fait planter le
+    processus (« terminate called without an active exception » : ses threads C++ sont coupés
+    net) et y perd une vingtaine de secondes. Stockfish s'arrête seul avec ses tubes.
+    """
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -52,7 +68,6 @@ def main(argv: list[str] | None = None) -> int:
 
     from chess_analyzer.analysis.live import LiveAnalyzer
     from chess_analyzer.coach.llm_client import Coach
-    from chess_analyzer.coach.llm_client import preload as preload_llm
     from chess_analyzer.config.secrets import KeyringStore
     from chess_analyzer.config.settings import default_settings_path, load_settings
     from chess_analyzer.speech.cache import AudioCache
@@ -61,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     from chess_analyzer.ui.api import Api
 
     windows: list[Any] = []
+    closing = threading.Event()
 
     def restart() -> None:
         """Relance par le lanceur (qui prend la version installée par la mise à jour), puis
@@ -74,18 +90,23 @@ def main(argv: list[str] | None = None) -> int:
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        closing.set()
         if windows:
             windows[0].destroy()
 
     def publish(key: str, value: Any) -> None:
-        """Transmet une valeur au JavaScript via l'état partagé de la fenêtre."""
-        if windows:
+        """Transmet une valeur au JavaScript via l'état partagé de la fenêtre.
+
+        Plus rien dès que la fenêtre se ferme : pywebview attendrait pour toujours la réponse
+        d'une page qui n'existe plus, et la fermeture attendrait ce thread (10 s mesurées).
+        """
+        if windows and not closing.is_set():
             setattr(windows[0].state, key, value)
 
     # Le service d'analyse démarre une fois la fenêtre affichée et s'arrête à sa fermeture.
     service = AnalysisService(args.db, publish=publish)
     # Coach : clés dans le trousseau, chaîne de modèles dans le fichier de paramètres.
-    # litellm (≈ 5 s d'import) n'est chargé qu'au premier commentaire.
+    # litellm (≈ 3 s d'import, ≈ 250 Mo) n'est chargé que si un modèle en a besoin.
     keys = KeyringStore()
     settings_path = default_settings_path()
     settings = load_settings(settings_path)
@@ -118,18 +139,22 @@ def main(argv: list[str] | None = None) -> int:
             background_color="#161512",
         )
     )
+    windows[0].events.closing += closing.set
     windows[0].events.closed += service.shutdown
     windows[0].events.closed += live.shutdown
+    windows[0].events.closed += api.shutdown
 
     def on_start() -> None:
         service.start()
-        # litellm s'importe en ≈ 4 s : à l'avance, pour le test des clés et le 1er commentaire.
-        threading.Thread(target=preload_llm, name="import-litellm", daemon=True).start()
+        api.start_maintenance()  # fichiers abandonnés, cache disque sous sa taille
         api.prepare_standard_audio()  # phrases standards gardées sur disque
         api.start_coach_check()  # modèle du coach en service (repli ?) dans la barre d'état
         api.start_update_check()  # mises à jour automatiques (installation seulement)
 
     webview.start(on_start, debug=args.debug, http_server=True, icon=str(ICON))
-    service.shutdown()
-    live.shutdown()
+    closing.set()
+    service.shutdown(SHUTDOWN_TIMEOUT_S)
+    live.shutdown(SHUTDOWN_TIMEOUT_S)
+    api.shutdown()
+    leave()
     return 0

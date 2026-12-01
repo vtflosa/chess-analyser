@@ -6,6 +6,8 @@ temporaire et ne met le résultat en place qu'après la vérification de l'empre
 """
 
 import hashlib
+import shutil
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +20,10 @@ ProgressCallback = Callable[[int, int | None], None]
 
 CHUNK_SIZE = 1 << 16
 TIMEOUT_S = 60.0
+# Dossiers temporaires d'installation (Stockfish, voix), et âge au-delà duquel ils sont
+# considérés comme abandonnés (application fermée brutalement).
+STAGING_PREFIX = ".install-"
+STAGING_MAX_AGE_S = 3600.0
 
 
 class DownloadError(Exception):
@@ -69,3 +75,17 @@ def check_sha256(path: Path, expected: str) -> None:
             "L'empreinte du fichier téléchargé ne correspond pas : fichier corrompu "
             "ou modifié. Installation annulée."
         )
+
+
+def remove_stale_staging(root: Path, max_age_s: float = STAGING_MAX_AGE_S) -> int:
+    """Efface les dossiers d'installation abandonnés de `root` ; renvoie leur nombre."""
+    removed = 0
+    limit = time.time() - max_age_s
+    for folder in root.glob(f"{STAGING_PREFIX}*"):
+        try:
+            if folder.is_dir() and not folder.is_symlink() and folder.stat().st_mtime < limit:
+                shutil.rmtree(folder, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed

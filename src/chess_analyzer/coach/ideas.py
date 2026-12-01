@@ -271,7 +271,7 @@ class _Move:
 
 def _cheapest_capture(board: chess.Board, square: chess.Square) -> chess.Move | None:
     """La prise légale sur `square` par la pièce la moins chère du camp au trait."""
-    captures = [mv for mv in board.legal_moves if mv.to_square == square]
+    captures = list(board.generate_legal_moves(to_mask=chess.BB_SQUARES[square]))
     if not captures:
         return None
     return min(captures, key=lambda mv: _value(board, mv.from_square) or 100)

@@ -142,6 +142,7 @@
         <select id="voice-select" aria-label="Voix"></select>
       </div>
       <p class="muted small" id="speech-text"></p>
+      <div id="installed-voices" class="installed-voices"></div>
     </section>
     <section>
       <h3>Analyse en direct</h3>
@@ -165,8 +166,8 @@
       <select id="arrows-select" aria-label="Flèches sur l'échiquier"></select>
       <p class="muted small">
         Meilleurs coups : les deux flèches vertes de Stockfish, la 2e plus fine selon son écart avec la
-        1re. Entraîneur : orange pour l'idée du coup, rouge pour une pièce laissée en prise, bleu pour
-        la meilleure réponse de l'adversaire après une faute (comme la revue de Chess.com).
+        1re. Entraîneur : orange pour l'idée du coup ; après une faute, vert pour le coup qu'il fallait
+        jouer, rouge pour la réponse qui punit ta faute, bleu pour ta chance (comme Chess.com).
       </p>
     </section>
     <section>
@@ -195,6 +196,22 @@
         erreur (quota, service surchargé, abonnement requis…) fait passer au suivant.
       </p>
       <ol id="chain" class="chain"></ol>
+    </section>
+    <section>
+      <h3 class="with-action">Cache disque
+        <button id="clear-cache-button" type="button" title="Efface tout sauf l'audio standard">Vider le cache</button>
+      </h3>
+      <p class="muted small">
+        Garde ce qui coûte du temps ou du quota : analyses, commentaires de l'IA et leur voix, phrases,
+        analyse en direct. Plus il est grand, plus de parties se rouvrent sans rien refaire. Une fois
+        plein, ce qui a servi le moins récemment est effacé.
+      </p>
+      <div class="live-grid">
+        <label for="cache-size">Taille maximale</label>
+        <input type="range" id="cache-size" min="300" max="1000" step="100"><span id="cache-size-text"></span>
+      </div>
+      <div id="cache-usage" class="cache-usage"></div>
+      <p class="muted small" id="cache-text"></p>
     </section>
   </dialog>
 

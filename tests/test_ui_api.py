@@ -337,6 +337,12 @@ def test_private_helpers_are_not_exposed() -> None:
         "set_sound",
         "set_arrows",
         "play_line",
+        "delete_voice",
+        "cache_usage",
+        "set_cache_budget",
+        "clear_cache",
+        "start_maintenance",
+        "shutdown",
     }
 
 
@@ -518,6 +524,8 @@ class FakeCoach:
 
         self.requests: list[Any] = []
         self.checks = 0
+        self.main_checks = 0
+        self.preloaded: list[CoachModel] = []
         self.results = [
             ModelCheck("gemini", "gemini/a", True, None, "fonctionne", "", 0.6),
             ModelCheck("groq", "groq/b", False, "auth", "clé refusée", "Invalid API Key"),
@@ -529,6 +537,16 @@ class FakeCoach:
     def check(self) -> list[Any]:
         self.checks += 1
         return self.results
+
+    def check_main(self) -> list[Any]:
+        self.main_checks += 1
+        return self.results
+
+    def preload_if_preferred(self) -> None:
+        pass
+
+    def preload_for(self, model: CoachModel) -> None:
+        self.preloaded.append(model)
 
     def preferred(self) -> Any:
         return CoachModel("gemini", "gemini/test")
@@ -687,13 +705,23 @@ def test_reanalysis_drops_comments_of_changed_moves(
 def test_comment_of_an_old_analysis_is_not_cached(
     coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
 ) -> None:
-    """Partie réanalysée pendant l'appel au LLM : le commentaire n'est pas gardé en cache."""
+    """Partie reclassée pendant l'appel au LLM : le commentaire n'est pas gardé en cache."""
     api, coach, _ = coach_api
     api.analyse_game("lichess", "l1")
     original = coach.comment
+    service = api._analysis
+    assert service is not None
+    analyse = service.analyse_now
+
+    def reclassified(site: Site, game_id: str) -> Any:
+        analysis = analyse(site, game_id)
+        moves = list(analysis.report.moves)
+        moves[2] = replace(moves[2], category=MoveCategory.BLUNDER)  # demi-coup 3
+        return replace(analysis, report=replace(analysis.report, moves=tuple(moves)))
 
     def reanalysed_meanwhile(request: Any) -> Any:
         coach.comment = original  # type: ignore[method-assign]
+        service.analyse_now = reclassified  # type: ignore[method-assign]
         api.analyse_game("lichess", "l1")
         return original(request)
 
@@ -702,6 +730,37 @@ def test_comment_of_an_old_analysis_is_not_cached(
     assert api._comments == {}
     api.comment("lichess", "l1", 3)
     assert len(coach.requests) == 2  # recalculé avec la nouvelle analyse
+
+
+def test_reopening_during_a_comment_does_not_ask_twice(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Partie rouverte (même analyse) pendant l'appel au LLM : un seul appel, gardé. Le verrou
+    du commentaire était retiré, et l'IA pouvait être appelée deux fois (quota)."""
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    original = coach.comment
+    started, release = threading.Event(), threading.Event()
+
+    def slow(request: Any) -> Any:
+        started.set()
+        release.wait(5)
+        return original(request)
+
+    coach.comment = slow  # type: ignore[method-assign]
+    threads = [threading.Thread(target=api.comment, args=("lichess", "l1", 3))]
+    threads[0].start()
+    started.wait(5)
+    api.analyse_game("lichess", "l1")
+    threads.append(threading.Thread(target=api.comment, args=("lichess", "l1", 3)))
+    threads[1].start()
+    time.sleep(0.1)
+    release.set()
+    for thread in threads:
+        thread.join(5)
+    assert len(coach.requests) == 1
+    (kept,) = api._comments.values()
+    assert "stored" not in kept  # le résultat de l'appel en cours, gardé en mémoire
 
 
 def test_caches_of_forgotten_games_are_dropped(
@@ -1149,8 +1208,7 @@ def test_coach_status_after_comment(
     assert first["fallback"] is False and coach_states(publish)[-1]["state"] == "ok"
     coach.answer = ("groq", "groq/b")
     coach.failures = ("Gemini (Google) : quota dépassé",)
-    api._comments.clear()
-    second = api.comment("lichess", "l1", 2)
+    second = api.comment("lichess", "l1", 4)
     assert second["fallback"] is True
     status = coach_states(publish)[-1]
     assert (status["state"], status["source"]) == ("fallback", "comment")
@@ -1165,7 +1223,10 @@ def test_start_coach_check_runs_in_background(
     deadline = time.monotonic() + 2
     while not coach_states(publish) and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert coach.checks == 1 and coach_states(publish)[-1]["state"] == "ok"
+    assert coach_states(publish)[-1]["state"] == "ok"
+    assert (coach.main_checks, coach.checks) == (1, 0)  # test réduit (quota)
+    api.test_coach()  # ⚙ Paramètres : toute la chaîne, le test du démarrage ne suffit pas
+    assert coach.checks == 1 and coach.preloaded == []
 
 
 # --- Mises à jour automatiques ------------------------------------------------------------
@@ -1290,3 +1351,449 @@ def test_move_sentence_audio_goes_to_the_phrases_cache(
     before = sum(len(s.texts) for s in synths)
     api.speak("lichess", "l1", 1)
     assert sum(len(s.texts) for s in synths) == before
+
+
+# --- Cache disque : commentaires, direct, budget, voix ------------------------------------------
+
+
+def second_session(api: Api, db_path: Path, tmp_path: Path, publish: Recorder, coach: Any) -> Api:
+    """L'application relancée : même base et mêmes paramètres, mémoire vide, aucun moteur."""
+
+    def no_engine() -> list[FakeEngine]:
+        raise AssertionError("aucun moteur ne devait démarrer")
+
+    return Api(
+        db_path,
+        publish=publish,
+        analysis=AnalysisService(db_path, no_engine, publish, depth=6),
+        coach=coach,
+        keys=MemoryKeyStore({}),
+        settings_path=tmp_path / "config.toml",
+        speaker=api._speaker,
+    )
+
+
+def test_next_session_asks_nothing_again(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    db_path: Path,
+    tmp_path: Path,
+    publish: Recorder,
+) -> None:
+    """Application relancée : ni Stockfish, ni appel à l'IA pour une partie déjà revue."""
+    api, _, _ = coach_api
+    view = api.analyse_game("lichess", "l1")
+    first = api.comment("lichess", "l1", 3, "white")
+
+    other = FakeCoach()
+    again = second_session(api, db_path, tmp_path, publish, other)
+    states = len(coach_states(publish))
+    assert again.analyse_game("lichess", "l1") == view
+    assert again.comment("lichess", "l1", 3, "white") == first | {"stored": True}
+    assert other.requests == []
+    assert len(coach_states(publish)) == states  # l'état du coach ne change pas
+    again.comment("lichess", "l1", 3, "black")  # autre joueur : autre commentaire
+    again.set_coach_style("short")
+    again.comment("lichess", "l1", 3, "white")  # autre style aussi
+    assert len(other.requests) == 2
+
+
+def test_new_prompt_version_asks_again(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    api._comments.clear()
+    monkeypatch.setattr("chess_analyzer.ui.api.PROMPT_VERSION", 99)
+    api.comment("lichess", "l1", 3)
+    assert len(coach.requests) == 2
+
+
+def test_stored_comment_works_while_the_ai_is_down(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """IA en panne : un commentaire gardé reste affiché ; la phrase de repli n'est pas gardée."""
+    from chess_analyzer.coach.llm_client import CoachError
+
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    original = coach.comment
+
+    def broken(request: Any) -> Any:
+        raise CoachError("quota dépassé")
+
+    monkeypatch.setattr(coach, "comment", broken)
+    assert "fallback_error" in api.comment("lichess", "l1", 5)
+    api._comments.clear()
+    assert api.comment("lichess", "l1", 3)["provider"] == "gemini"
+    monkeypatch.setattr(coach, "comment", original)
+    api._llm_down.clear()
+    assert api.comment("lichess", "l1", 5)["provider"] == "gemini"
+
+
+def test_stored_fallback_comment_can_be_asked_again(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Réponse d'un modèle de repli : relue telle quelle, mais 💬 redemande au privilégié ; en
+    cas d'échec, l'ancienne réponse est gardée (pas la phrase du coup)."""
+    from chess_analyzer.coach.llm_client import CoachError
+
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    coach.answer = ("groq", "groq/b")
+    api.comment("lichess", "l1", 3)
+    api._comments.clear()
+    assert api.comment("lichess", "l1", 3)["provider"] == "groq"
+    assert len(coach.requests) == 1
+
+    original = coach.comment
+
+    def broken(request: Any) -> Any:
+        raise CoachError("quota dépassé")
+
+    monkeypatch.setattr(coach, "comment", broken)
+    assert api.comment("lichess", "l1", 3, retry=True)["provider"] == "groq"
+    monkeypatch.setattr(coach, "comment", original)
+    coach.answer = ("gemini", "gemini/test")
+    assert api.comment("lichess", "l1", 3, retry=True)["provider"] == "gemini"
+    api._comments.clear()
+    assert api.comment("lichess", "l1", 3)["provider"] == "gemini"
+
+
+def test_ai_down_mark_expires(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """« IA indisponible » : réessayée après 5 min, ou en rouvrant la partie (restait jusqu'à la
+    fin de la session)."""
+    from chess_analyzer.coach.llm_client import CoachError
+
+    api, coach, _ = coach_api
+    api.analyse_game("lichess", "l1")
+    calls: list[str] = []
+
+    def broken(request: Any) -> Any:
+        calls.append(request.san)
+        raise CoachError("quota dépassé")
+
+    monkeypatch.setattr(coach, "comment", broken)
+    api.comment("lichess", "l1", 1)
+    api.comment("lichess", "l1", 3)
+    assert len(calls) == 1
+    monkeypatch.setattr("chess_analyzer.ui.api.LLM_RETRY_S", 0)
+    api.comment("lichess", "l1", 5)
+    assert len(calls) == 2
+    monkeypatch.setattr("chess_analyzer.ui.api.LLM_RETRY_S", 300)
+    api.analyse_game("lichess", "l1")  # rouverte
+    api.comment("lichess", "l1", 7)
+    assert len(calls) == 3
+
+
+def test_stored_comment_of_a_deleted_game(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Compte retiré pendant l'appel à l'IA : le commentaire est renvoyé, sans erreur."""
+    api, coach, _ = coach_api
+    player = api.save_player(None, "Pionnier", None)
+    api.analyse_game("lichess", "l1")
+    original = coach.comment
+
+    def deleted_meanwhile(request: Any) -> Any:
+        api.delete_player(player["player_id"])
+        return original(request)
+
+    monkeypatch.setattr(coach, "comment", deleted_meanwhile)
+    assert api.comment("lichess", "l1", 3)["text"] == "Commentaire de Bc4."
+
+
+def test_key_moves_are_prepared_first(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    publish: Recorder,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Coups commentés par l'IA d'abord (5 et 7), puis les phrases, chaque groupe dans l'ordre."""
+    api, _, _ = coach_api
+    service = api._analysis
+    assert service is not None
+    original = service.analyse_now
+
+    def with_faults(site: Site, game_id: str) -> Any:
+        analysis = original(site, game_id)
+        moves = list(analysis.report.moves)
+        for i, move in enumerate(moves):
+            category = MoveCategory.BLUNDER if i in (4, 6) else MoveCategory.BEST
+            moves[i] = replace(move, category=category)
+        return replace(analysis, report=replace(analysis.report, moves=tuple(moves)))
+
+    monkeypatch.setattr(service, "analyse_now", with_faults)
+    api.analyse_game("lichess", "l1")
+    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [5, 7, 1, 3]}
+    wait_comments(publish)
+
+
+def test_check_finished_after_a_key_change_is_not_kept(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Clé changée pendant un test : son résultat (ancienne clé) n'est pas gardé 10 min."""
+    api, coach, _ = coach_api
+    original = coach.check
+
+    def key_changed_meanwhile() -> Any:
+        api.set_api_key("gemini", "nouvelle-cle-de-test")
+        return original()
+
+    coach.check = key_changed_meanwhile  # type: ignore[method-assign]
+    api.test_coach()
+    coach.check = original  # type: ignore[method-assign]
+    api.test_coach()
+    assert coach.checks == 2
+
+
+def test_live_result_is_read_from_disk(
+    live_api: tuple[Api, FakeLiveEngine], publish: Recorder
+) -> None:
+    """Position déjà analysée (session précédente) : publiée sans relancer Stockfish, même si
+    les numéros de coups diffèrent (même position dans une autre partie)."""
+    api, engine = live_api
+    api.live_analyse(chess.STARTING_FEN)
+    wait_until(lambda: finals(publish))
+    with api._db() as db:
+        wait_until(lambda: db.storage_sizes()["live"] > 0)
+    first = finals(publish)[-1]
+    api._positions.clear()  # application relancée
+
+    api.live_analyse(chess.STARTING_FEN)
+    assert finals(publish)[-1] == first
+    other = chess.STARTING_FEN.replace("0 1", "3 7")
+    api.live_analyse(other)
+    assert finals(publish)[-1]["fen"] == other
+    assert finals(publish)[-1]["view"]["best_line"].startswith("7.")
+    assert len(engine.calls) == 1
+
+    api.live_analyse(chess.STARTING_FEN.replace("0 1", "60 90"))  # 50 coups proches : à part
+    wait_until(lambda: len(engine.calls) == 2)
+
+
+def test_live_result_depends_on_the_settings(
+    live_api: tuple[Api, FakeLiveEngine], publish: Recorder
+) -> None:
+    api, engine = live_api
+
+    def finished(count: int) -> None:
+        """Recherche finie, gardée et thread au repos : changer un réglage pendant une recherche
+        relance la position (voulu), ce qui fausserait le compte."""
+        assert api._live is not None
+        live = api._live
+        wait_until(lambda: len(finals(publish)) == count and live._current is None)
+
+    api.live_analyse(chess.STARTING_FEN)
+    finished(1)
+    api.set_live({"threads": 1})  # moins de cœurs : moins profond, à refaire
+    api._positions.clear()
+    api.live_analyse(chess.STARTING_FEN)
+    finished(2)
+    assert len(engine.calls) == 2
+    api.set_live({"threads": 2})
+    api._positions.clear()
+    api.live_analyse(chess.STARTING_FEN)  # mêmes réglages que la première fois : relue
+    finished(3)
+    assert len(engine.calls) == 2
+
+
+def test_strange_fen_is_not_kept(live_api: tuple[Api, FakeLiveEngine], publish: Recorder) -> None:
+    api, _ = live_api
+    api.live_analyse("n'importe quoi")
+    wait_until(lambda: [v for k, v in publish.events if k == "live" and v["error"]])
+    with api._db() as db:
+        assert db.storage_sizes()["live"] == 0
+
+
+@pytest.fixture
+def cache_api(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path) -> tuple[Api, Path]:
+    """Api avec un cache audio : 10 commentaires de l'IA, 10 phrases et un audio standard."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    api, _, _ = coach_api
+    assert api._speaker is not None
+    cache = AudioCache(tmp_path / "audio")
+    api._speaker.cache = cache
+    for i in range(10):
+        audio = SpeechAudio(b"x" * 1000, "audio/wav", SpeechEngine.PIPER, "v")
+        cache.put(f"commentaire {i}", audio)
+        cache.put(f"phrase {i}", audio, phrase=True)
+    cache.put("standard", audio, keep=True)
+    api.analyse_game("lichess", "l1")
+    api.comment("lichess", "l1", 3)
+    return api, tmp_path / "audio"
+
+
+def test_cache_usage(cache_api: tuple[Api, Path]) -> None:
+    api, _ = cache_api
+    usage = api.cache_usage()
+    json.dumps(usage)
+    assert usage["max_mb"] == 500 and usage["choices"] == [300, 400, 500, 600, 700, 800, 900, 1000]
+    items = {i["key"]: i for i in usage["items"]}
+    assert items["comments"]["bytes"] == items["phrases"]["bytes"] == 10_000
+    assert items["games"]["bytes"] > 0 and items["live"]["bytes"] == 0
+    assert usage["standard_bytes"] == 1000  # hors budget
+    assert usage["used_bytes"] == sum(i["bytes"] for i in usage["items"])
+    assert sum(i["limit_bytes"] for i in usage["items"]) == 500 * 1024 * 1024
+
+
+def test_lowering_the_cache_prunes_and_raising_keeps(
+    cache_api: tuple[Api, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Baisse : élagage tout de suite selon les parts ; hausse : rien n'est effacé."""
+    api, _ = cache_api
+    monkeypatch.setattr("chess_analyzer.cache_budget._MB", 30)  # « 300 Mo » = 9 000 octets
+    usage = api.set_cache_budget(300)
+    items = {i["key"]: i for i in usage["items"]}
+    assert usage["max_mb"] == 300
+    assert 0 < items["comments"]["bytes"] <= 4950  # 55 %
+    assert 0 < items["phrases"]["bytes"] <= 2700  # 30 %
+    assert items["games"]["bytes"] <= 900  # 10 %
+    assert usage["standard_bytes"] == 1000
+    raised = {i["key"]: i["bytes"] for i in api.set_cache_budget(1000)["items"]}
+    assert raised == {key: item["bytes"] for key, item in items.items()}
+    assert api.cache_usage()["max_mb"] == 1000
+
+
+@pytest.mark.parametrize("value", [0, 250, 350, 1100, "500", True, None])
+def test_invalid_cache_size(cache_api: tuple[Api, Path], value: Any) -> None:
+    api, _ = cache_api
+    with pytest.raises(ValueError, match="Taille du cache"):
+        api.set_cache_budget(value)
+    assert api.cache_usage()["max_mb"] == 500
+
+
+def test_clear_cache(cache_api: tuple[Api, Path], db_path: Path) -> None:
+    """Tout est vidé sauf l'audio standard et les parties ; la partie ouverte reste utilisable."""
+    api, _ = cache_api
+    usage = api.clear_cache()
+    assert usage["used_bytes"] == 0 and usage["standard_bytes"] == 1000
+    assert api._comments == {} and not api._audio
+    with GameDatabase(db_path) as db:
+        assert db.count_games() == 3
+    assert api.comment("lichess", "l1", 3)["text"]  # redemandé à l'IA
+
+
+def test_settings_limit_the_audio_cache_from_the_start(db_path: Path, tmp_path: Path) -> None:
+    from chess_analyzer.speech.cache import AudioCache
+
+    save_settings(replace(Settings(), cache_mb=300), tmp_path / "config.toml")
+    cache = AudioCache(tmp_path / "audio")
+    Api(
+        db_path,
+        settings_path=tmp_path / "config.toml",
+        speaker=Speaker(SpeechSettings(), cache=cache),
+    )
+    assert cache.max_bytes == 165 * 1024 * 1024
+    assert cache.max_phrase_bytes == 90 * 1024 * 1024
+
+
+def test_cache_is_pruned_every_so_often(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, _, _ = coach_api
+    pruned = threading.Event()
+    monkeypatch.setattr(api, "_apply_cache_budget", pruned.set)
+    monkeypatch.setattr("chess_analyzer.ui.api.PRUNE_EVERY_GAMES", 2)
+    api.analyse_game("lichess", "l1")
+    assert not pruned.wait(0.1)
+    api.analyse_game("lichess", "l2")
+    assert pruned.wait(2)
+
+
+def test_startup_maintenance(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path
+) -> None:
+    """Fichiers abandonnés effacés ; ceux d'une écriture en cours (récents) gardés."""
+    import os
+
+    from chess_analyzer.speech.cache import AudioCache
+
+    api, _, _ = coach_api
+    assert api._speaker is not None
+    api._speaker.cache = AudioCache(tmp_path / "audio")
+    old, new = tmp_path / "audio/comments/old.part", tmp_path / "audio/comments/new.part"
+    old.parent.mkdir(parents=True)
+    staging = [tmp_path / "data/chess_analyzer" / d / ".install-x" for d in ("voices", "engines")]
+    for folder in staging:
+        folder.mkdir(parents=True)
+    old.write_bytes(b"x")
+    new.write_bytes(b"x")
+    for path in (old, *staging):
+        os.utime(path, (time.time() - 7200, time.time() - 7200))
+    api.start_maintenance()
+    wait_until(lambda: not any(p.exists() for p in (old, *staging)))
+    assert new.exists()
+
+
+def test_delete_voice(coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path) -> None:
+    """Une voix non choisie est supprimée ; la voix choisie est refusée."""
+    from chess_analyzer.speech.voices import PIPER_VOICES
+
+    api, _, _ = coach_api
+    for voice in PIPER_VOICES.values():
+        folder = tmp_path / "data/chess_analyzer/voices" / voice.name
+        folder.mkdir(parents=True)
+        for f in voice.files:
+            (folder / f.name).write_bytes(b"x")
+    chosen, other = "fr_FR-siwis-medium", "fr_FR-tom-medium"
+    with pytest.raises(ValueError, match="celle choisie"):
+        api.delete_voice(chosen)
+    with pytest.raises(ValueError, match="inconnue"):
+        api.delete_voice("../../etc")
+    voices = {v["name"]: v for v in api.delete_voice(other)["speech"]["piper_voices"]}
+    assert voices[chosen]["installed"] and not voices[other]["installed"]
+    assert not list((tmp_path / "data/chess_analyzer/voices").glob(".install-*"))
+    api.delete_voice(other)  # déjà absente : sans effet
+
+
+def test_shutdown_stops_background_work(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+) -> None:
+    """Fermeture pendant la préparation des commentaires : elle s'arrête."""
+    api, coach, _ = coach_api
+    original = coach.comment
+
+    def slow(request: Any) -> Any:
+        time.sleep(0.05)
+        return original(request)
+
+    coach.comment = slow  # type: ignore[method-assign]
+    api.analyse_game("lichess", "l1")
+    api.prepare_comments("lichess", "l1", "white")
+    started = time.monotonic()
+    api.shutdown()
+    assert time.monotonic() - started < 2
+    thread = api._preparer._thread
+    assert thread is not None and not thread.is_alive()
+    assert len(coach.requests) < 4
+
+
+def test_shutdown_stops_the_standard_audio(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
+    synths: list[FakeSynth],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from chess_analyzer.speech.cache import AudioCache
+
+    api, _, _ = coach_api
+    assert api._speaker is not None
+    api._speaker.cache = AudioCache(tmp_path / "audio")
+    monkeypatch.setattr("chess_analyzer.speech.tts.installed_voice", lambda voice: tmp_path)
+    original = FakeSynth.synthesize
+
+    def slow(self: FakeSynth, text: str) -> SpeechAudio:
+        time.sleep(0.05)
+        return original(self, text)
+
+    monkeypatch.setattr(FakeSynth, "synthesize", slow)
+    api.prepare_standard_audio()
+    time.sleep(0.12)
+    api.shutdown()
+    wait_until(lambda: api._prepare_thread is None)
+    assert sum(len(s.texts) for s in synths) < 26
+    assert not list((tmp_path / "audio").rglob("*.part"))

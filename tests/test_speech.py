@@ -6,6 +6,7 @@ Les téléchargements sont simulés par respx ; un seul test utilise vraiment Pi
 
 import hashlib
 import io
+import threading
 import wave
 from pathlib import Path
 
@@ -468,3 +469,143 @@ def test_prepare_does_not_download_a_piper_voice(
     speaker = Speaker(PIPER, factory, cache=AudioCache(tmp_path / "cache"))
     assert speaker.prepare(["Un."], PIPER) == 0
     assert factory.created == {}
+
+
+# --- Limites, ménage et courses du cache audio ------------------------------------------------
+
+
+def wav(size: int = 100) -> SpeechAudio:
+    return SpeechAudio(b"x" * size, "audio/wav", SpeechEngine.PIPER, "v")
+
+
+def test_audio_cache_limits_can_change(tmp_path: Path) -> None:
+    """`set_limits` + `prune_all` : élagage tout de suite ; l'audio standard n'est pas touché."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    for i in range(10):
+        cache.put(f"c{i}", wav())
+        cache.put(f"p{i}", wav(), phrase=True)
+    cache.put("standard", wav(5000), keep=True)
+    cache.set_limits(phrases=300, comments=600)
+    assert cache.sizes() == {"comments": 1000, "phrases": 1000, "standard": 5000}
+    assert cache.prune_all() > 0
+    sizes = cache.sizes()
+    assert 0 < sizes["comments"] <= 600 and 0 < sizes["phrases"] <= 300
+    assert sizes["standard"] == 5000
+
+
+def test_audio_cache_never_exceeds_its_limit(tmp_path: Path) -> None:
+    """Total suivi sans relire le dossier : juste, même pour un texte réécrit ou au démarrage."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path, max_bytes=1000)
+    for i in range(60):
+        cache.put(f"c{i % 25}", wav(100 + i % 7))
+        assert cache.sizes()["comments"] <= 1000
+    again = AudioCache(tmp_path, max_bytes=500)  # application relancée avec une part plus petite
+    again.put("neuf", wav())
+    assert again.sizes()["comments"] <= 500
+    assert again.get(SpeechEngine.PIPER, "v", "neuf") is not None  # le nouveau est gardé
+
+
+def test_audio_cache_does_not_scan_at_each_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Loin de la limite, un nouvel audio ne relit pas tout le dossier (milliers de fichiers)."""
+    from chess_analyzer.speech import cache as module
+
+    cache = module.AudioCache(tmp_path)
+    cache.put("a", wav())
+    scans: list[Path] = []
+    monkeypatch.setattr(module, "_folder_size", lambda folder: scans.append(folder) or 0)
+    monkeypatch.setattr(cache, "_prune", lambda *a: scans.append(tmp_path) or 0)
+    for i in range(20):
+        cache.put(f"b{i}", wav())
+    assert scans == []
+
+
+def test_audio_cache_race_never_leaves_an_empty_audio(tmp_path: Path) -> None:
+    """Lecture pendant un élagage : `touch` recréait un fichier vide, servi ensuite comme audio
+    (phrase muette pour toujours)."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path, max_bytes=3000)
+    stop = threading.Event()
+
+    def read() -> None:
+        while not stop.is_set():
+            for i in range(12):
+                audio = cache.get(SpeechEngine.PIPER, "v", f"t{i}")
+                assert audio is None or audio.data
+
+    threads = [threading.Thread(target=read) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for n in range(1500):
+        cache.put(f"t{n % 12}", wav(1000))
+    stop.set()
+    for thread in threads:
+        thread.join()
+    assert not [p for p in tmp_path.rglob("*.wav") if p.stat().st_size == 0]
+
+
+def test_audio_cache_file_pruned_while_being_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """La même course, à coup sûr : le fichier est effacé juste après avoir été lu."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    cache.put("a", wav())
+    read_bytes = Path.read_bytes
+
+    def read_then_pruned(self: Path) -> bytes:
+        data = read_bytes(self)
+        self.unlink()
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_then_pruned)
+    audio = cache.get(SpeechEngine.PIPER, "v", "a")
+    assert audio is not None and len(audio.data) == 100
+    assert list((tmp_path / "comments").iterdir()) == []
+
+
+def test_audio_cache_repairs_an_empty_file(tmp_path: Path) -> None:
+    """Fichier vide laissé par l'ancienne version : ignoré et effacé, l'audio sera refait."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    cache.put("a", wav())
+    (path,) = (tmp_path / "comments").iterdir()
+    path.write_bytes(b"")
+    assert cache.get(SpeechEngine.PIPER, "v", "a") is None
+    assert not path.exists()
+
+
+def test_audio_cache_clear(tmp_path: Path) -> None:
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path, max_bytes=250)
+    cache.put("c", wav())
+    cache.put("p", wav(), phrase=True)
+    cache.put("s", wav(), keep=True)
+    (tmp_path / "comments" / "x.part").write_bytes(b"x")  # écriture en cours
+    cache.clear()
+    assert cache.sizes() == {"comments": 0, "phrases": 0, "standard": 100}
+    assert (tmp_path / "comments" / "x.part").exists()
+    cache.put("c", wav())  # le total suivi est reparti de zéro
+    cache.put("d", wav())
+    assert cache.sizes()["comments"] == 200
+
+
+def test_forget_voice(tmp_path: Path) -> None:
+    from chess_analyzer.speech.cache import AudioCache
+
+    cache = AudioCache(tmp_path)
+    factory = Factory()
+    speaker = Speaker(PIPER, factory, cache=cache)
+    speaker.speak("Bonjour", keep=True)
+    speaker.forget_voice(PIPER.piper_voice)
+    assert cache.get(SpeechEngine.PIPER, PIPER.piper_voice, "Bonjour") is None
+    assert speaker._synthesizers == {}

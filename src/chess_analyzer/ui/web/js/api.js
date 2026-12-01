@@ -83,3 +83,7 @@ export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, 
 export const setSpeech = (changes) => backend.set_speech(changes);
 export const setSound = (changes) => backend.set_sound(changes);
 export const setArrows = (mode) => backend.set_arrows(mode);
+export const deleteVoice = (name) => backend.delete_voice(name);
+export const cacheUsage = () => backend.cache_usage();
+export const setCacheBudget = (maxMb) => backend.set_cache_budget(maxMb);
+export const clearCache = () => backend.clear_cache();

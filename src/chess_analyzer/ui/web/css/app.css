@@ -627,6 +627,12 @@ kbd {
 .volume-row { display: flex; align-items: center; gap: 10px; }
 /* Analyse en direct : 4 curseurs (libellé, curseur, valeur), comme l'analyse de Lichess. */
 .live-grid { display: grid; grid-template-columns: auto 1fr 4.5em; gap: 8px 12px; align-items: center; }
+.installed-voices div { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
+.installed-voices button { font-size: 0.8rem; padding: 2px 8px; white-space: nowrap; }
+.cache-usage { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: center; margin-top: 10px; font-size: 0.85rem; }
+.cache-usage .bar { height: 8px; border-radius: 4px; background: #1c1b19; overflow: hidden; }
+.cache-usage .bar span { display: block; height: 100%; background: var(--accent); }
+.cache-usage .size { text-align: right; color: var(--text-strong); font-variant-numeric: tabular-nums; }
 .live-grid span { text-align: right; color: var(--text-strong); }
 .live-grid input[type="range"], .volume-row input[type="range"] {
   padding: 0; border: none; background: none; accent-color: var(--accent);

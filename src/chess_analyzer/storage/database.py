@@ -9,10 +9,17 @@ Tables :
 - `reports` : résumé de la dernière analyse d'une partie (précision, ACPL et compteurs
   par camp, moteur, profondeur, version des règles de classement : un résumé d'une version
   inférieure à `CLASSIFICATION_VERSION` est réanalysé en arrière-plan, après les parties
-  jamais analysées). Les analyses coup par coup ne sont **pas** stockées :
-  la partie est réanalysée à l'ouverture (quelques secondes), ce qui évite de gérer
-  les versions du moteur et l'invalidation d'un cache. Mesuré : le résumé ajoute
-  ≈ 0,2 Ko par partie (PGN ≈ 2,5 Ko), l'analyse complète en ajouterait ≈ 27 Ko.
+  jamais analysées).
+
+Cache (recalculable, élagué selon `[cache] max_mb`, voir `cache_budget.py`) :
+
+- `analyses` : positions analysées d'une partie (`storage/codec.py`, ≈ 4 Ko) ; le rapport est
+  reconstruit à la lecture (≈ 16 ms), sans Stockfish ;
+- `comments` : commentaires de l'IA (≈ 1 Ko), valables tant que les faits du coup et les
+  consignes n'ont pas changé ;
+- `live_positions` : résultats de l'analyse en direct.
+
+Les deux premières suivent leur partie (effacées avec elle, en cascade).
 
 Les dates sont stockées en texte ISO 8601, en UTC, à la milliseconde
 (`2026-11-01T20:30:00.000+00:00`) : lisibles et triables comme du texte.
@@ -33,8 +40,10 @@ import json
 import os
 import sqlite3
 import sys
-from collections.abc import Iterable
-from datetime import UTC, datetime
+import threading
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Self
 
@@ -46,12 +55,14 @@ from chess_analyzer.models import (
     MissKind,
     MoveCategory,
     Player,
+    PositionAnalysis,
     ReportSummary,
     Result,
     SideReport,
     Site,
     SyncState,
 )
+from chess_analyzer.storage.codec import decode_positions, encode_positions
 
 # Chaque entrée fait passer le schéma de la version i à i + 1 (PRAGMA user_version).
 # Ne jamais modifier une migration publiée : en ajouter une nouvelle.
@@ -121,9 +132,59 @@ MIGRATIONS: tuple[str, ...] = (
     """
     ALTER TABLE reports ADD COLUMN version INTEGER NOT NULL DEFAULT 1;
     """,
+    # Cache : analyses, commentaires de l'IA, analyse en direct ; date d'ouverture des parties
+    # (une partie ouverte récemment garde son cache).
+    """
+    ALTER TABLE games ADD COLUMN opened_at TEXT;
+
+    CREATE TABLE analyses (
+        site    TEXT NOT NULL,
+        game_id TEXT NOT NULL,
+        format  TEXT NOT NULL,
+        engine  TEXT NOT NULL,
+        depth   INTEGER NOT NULL,
+        data    BLOB NOT NULL,
+        PRIMARY KEY (site, game_id),
+        FOREIGN KEY (site, game_id) REFERENCES games (site, game_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE comments (
+        site           TEXT NOT NULL,
+        game_id        TEXT NOT NULL,
+        ply            INTEGER NOT NULL,
+        style          TEXT NOT NULL,
+        viewer         TEXT NOT NULL,
+        facts          TEXT NOT NULL,
+        prompt_version INTEGER NOT NULL,
+        data           TEXT NOT NULL,
+        PRIMARY KEY (site, game_id, ply, style, viewer),
+        FOREIGN KEY (site, game_id) REFERENCES games (site, game_id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE live_positions (
+        fen      TEXT NOT NULL,
+        chess960 INTEGER NOT NULL,
+        time_s   INTEGER NOT NULL,
+        lines    INTEGER NOT NULL,
+        engine   TEXT NOT NULL,
+        data     BLOB NOT NULL,
+        nps      INTEGER,
+        elapsed  REAL NOT NULL,
+        used_at  TEXT NOT NULL,
+        PRIMARY KEY (fen, chess960, time_s, lines, engine)
+    );
+    CREATE INDEX live_positions_used ON live_positions (used_at);
+    """,
 )
 
 SCHEMA_VERSION = len(MIGRATIONS)
+
+# Attente d'un verrou SQLite tenu par une autre connexion (autre thread) avant d'échouer.
+BUSY_TIMEOUT_S = 30.0
+# Pages libres au-delà desquelles la base est compactée (`compact`).
+VACUUM_MIN_BYTES = 20 * 1024 * 1024
+# Une migration à la fois dans ce processus (les autres connexions attendent).
+_MIGRATION_LOCK = threading.Lock()
 
 _META_COLUMNS = (
     "site, game_id, date, white, black, white_elo, black_elo, time_control, result, eco, opening"
@@ -144,6 +205,25 @@ def default_db_path() -> Path:
     return Path(data_home) / "chess_analyzer" / "games.sqlite"
 
 
+# Une partie ouverte depuis moins longtemps garde son cache (sauf en dernier recours).
+RECENT_DAYS = 30
+# Place d'une position en direct en plus de son analyse (clé, index, dates), en octets.
+_ROW_OVERHEAD = 120
+
+
+@dataclass(frozen=True, slots=True)
+class CommentKey:
+    """Un commentaire d'une partie : demi-coup, style et joueur à qui l'on parle (`""` si aucun)."""
+
+    ply: int
+    style: str
+    viewer: str
+
+
+# (position, chess960, secondes, lignes, moteur) d'une analyse en direct.
+LiveKey = tuple[str, bool, int, int, str]
+
+
 class DatabaseError(Exception):
     """Base de données illisible ou créée par une version plus récente du programme."""
 
@@ -159,7 +239,7 @@ class GameDatabase:
         self._path = None if str(path) == ":memory:" else Path(path)
         if self._path is not None:
             self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(path)
+        self._conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S)
         try:
             self._conn.execute("PRAGMA foreign_keys = ON")
             if str(path) != ":memory:":
@@ -197,12 +277,26 @@ class GameDatabase:
                 f"Base en version {version}, ce programme ne connaît que la version "
                 f"{SCHEMA_VERSION} : mettre le programme à jour."
             )
-        if self._path is not None and 0 < version < SCHEMA_VERSION:
-            self._backup_before_migration(version)
-        for target, script in enumerate(MIGRATIONS[version:], start=version + 1):
-            # executescript valide la transaction en cours ; la migration et le
-            # changement de version sont regroupés dans la même transaction.
-            self._conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {target};\nCOMMIT;")
+        if version == SCHEMA_VERSION:
+            return
+        # Au démarrage, plusieurs threads ouvrent la base en même temps : `BEGIN IMMEDIATE`
+        # réserve l'écriture (les autres connexions attendent, même dans un autre processus) et
+        # la version est relue une fois la base réservée. Sans ça, chacune lançait la migration
+        # et toutes sauf une échouaient (« duplicate column name », 40 ouvertures sur 40).
+        with _MIGRATION_LOCK:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                version = self.schema_version
+                if self._path is not None and 0 < version < SCHEMA_VERSION:
+                    self._backup_before_migration(version)
+                for target, script in enumerate(MIGRATIONS[version:], start=version + 1):
+                    for statement in _statements(script):
+                        self._conn.execute(statement)
+                    self._conn.execute(f"PRAGMA user_version = {target}")
+                self._conn.execute("COMMIT")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
 
     def _backup_before_migration(self, version: int) -> None:
         """Copie de la base avant de la migrer : `games.sqlite.v<version>.bak` (API `backup` de
@@ -214,11 +308,13 @@ class GameDatabase:
         for old in self._path.parent.glob(f"{self._path.name}.v*.bak"):
             if old != backup:
                 old.unlink(missing_ok=True)
-        target = sqlite3.connect(backup)
+        # Connexion à part : celle-ci a déjà réservé la base (`BEGIN IMMEDIATE`).
+        source, target = sqlite3.connect(self._path), sqlite3.connect(backup)
         try:
-            self._conn.backup(target)
+            source.backup(target)
         finally:
             target.close()
+            source.close()
 
     # --- Parties ----------------------------------------------------------------------
 
@@ -441,6 +537,224 @@ class GameDatabase:
             ).fetchone()[0]
         )
 
+    # --- Cache : analyses, commentaires de l'IA, analyse en direct ---------------------------
+
+    def touch_game(self, site: Site, game_id: str, opened_at: datetime | None = None) -> None:
+        """Note que la partie vient d'être ouverte (son cache est gardé en priorité)."""
+        with self._conn:
+            self._conn.execute(
+                "UPDATE games SET opened_at = ? WHERE site = ? AND game_id = ?",
+                (_to_text(opened_at or datetime.now(UTC)), str(site), game_id),
+            )
+
+    def save_analysis(
+        self, site: Site, game_id: str, fmt: str, positions: Iterable[PositionAnalysis], depth: int
+    ) -> None:
+        """Garde les positions analysées d'une partie ; `ValueError` si elle n'est plus en base."""
+        kept = tuple(positions)
+        engine = kept[0].engine_name if kept else ""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO analyses (site, game_id, format, engine, depth, data) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (str(site), game_id, fmt, engine, depth, encode_positions(kept)),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Partie absente de la base : {site}/{game_id}") from exc
+
+    def get_analysis(
+        self, site: Site, game_id: str, fmt: str
+    ) -> tuple[PositionAnalysis, ...] | None:
+        """Positions gardées sous ce format, ou `None` (absentes, autre format, illisibles)."""
+        row = self._conn.execute(
+            "SELECT data FROM analyses WHERE site = ? AND game_id = ? AND format = ?",
+            (str(site), game_id, fmt),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return decode_positions(row[0])
+        except ValueError:
+            return None  # cache abîmé : la partie sera réanalysée
+
+    def save_comment(
+        self,
+        site: Site,
+        game_id: str,
+        key: CommentKey,
+        facts: str,
+        prompt_version: int,
+        data: dict[str, Any],
+    ) -> None:
+        """Garde un commentaire de l'IA ; `ValueError` si la partie n'est plus en base."""
+        try:
+            with self._conn:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO comments (site, game_id, ply, style, viewer, facts, "
+                    "prompt_version, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        str(site),
+                        game_id,
+                        key.ply,
+                        key.style,
+                        key.viewer,
+                        facts,
+                        prompt_version,
+                        json.dumps(data, ensure_ascii=False),
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError(f"Partie absente de la base : {site}/{game_id}") from exc
+
+    def get_comment(
+        self, site: Site, game_id: str, key: CommentKey, facts: str, prompt_version: int
+    ) -> dict[str, Any] | None:
+        """Commentaire gardé, s'il porte sur les mêmes faits avec les mêmes consignes."""
+        row = self._conn.execute(
+            "SELECT data FROM comments WHERE site = ? AND game_id = ? AND ply = ? AND style = ? "
+            "AND viewer = ? AND facts = ? AND prompt_version = ?",
+            (str(site), game_id, key.ply, key.style, key.viewer, facts, prompt_version),
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            data = json.loads(row[0])
+        except json.JSONDecodeError:
+            return None
+        return data if isinstance(data, dict) else None
+
+    def save_live(
+        self, key: LiveKey, analysis: PositionAnalysis, nps: int | None, elapsed_s: float
+    ) -> None:
+        """Garde le résultat final de l'analyse en direct d'une position."""
+        with self._conn:
+            self._conn.execute(
+                "INSERT OR REPLACE INTO live_positions (fen, chess960, time_s, lines, engine, "
+                "data, nps, elapsed, used_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (*key, encode_positions((analysis,)), nps, elapsed_s, _to_text(datetime.now(UTC))),
+            )
+
+    def get_live(self, key: LiveKey) -> tuple[PositionAnalysis, int | None, float] | None:
+        """`(analyse, nœuds par seconde, durée)` gardés pour cette position, ou `None`."""
+        where = "fen = ? AND chess960 = ? AND time_s = ? AND lines = ? AND engine = ?"
+        row = self._conn.execute(
+            f"SELECT data, nps, elapsed FROM live_positions WHERE {where}", key
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            (analysis,) = decode_positions(row[0])
+        except ValueError:
+            return None
+        with self._conn:  # récemment vue : effacée en dernier
+            self._conn.execute(
+                f"UPDATE live_positions SET used_at = ? WHERE {where}",
+                (_to_text(datetime.now(UTC)), *key),
+            )
+        return analysis, row[1], row[2]
+
+    def storage_sizes(self) -> dict[str, int]:
+        """Octets de chaque cache : `games` (analyses + textes de l'IA) et `live`."""
+        return {"games": self._size("analyses") + self._size("comments"), "live": self._live_size()}
+
+    def _size(self, table: str) -> int:
+        row = self._conn.execute(f"SELECT SUM(LENGTH(CAST(data AS BLOB))) FROM {table}").fetchone()
+        return int(row[0] or 0)
+
+    def _live_size(self) -> int:
+        row = self._conn.execute(
+            "SELECT SUM(LENGTH(data) + LENGTH(fen) + ?) FROM live_positions", (_ROW_OVERHEAD,)
+        ).fetchone()
+        return int(row[0] or 0)
+
+    def prune_games(
+        self,
+        max_bytes: int,
+        recent_days: int = RECENT_DAYS,
+        now: datetime | None = None,
+    ) -> int:
+        """Ramène analyses et textes de l'IA sous `max_bytes` ; renvoie le nombre de parties
+        touchées. Ordre d'effacement (choix de Florian) :
+
+        1. analyses des parties jouées il y a le plus longtemps, sauf celles ouvertes depuis
+           moins de `recent_days` jours (une analyse se refait en quelques secondes) ;
+        2. textes de l'IA des mêmes parties (ils coûtent du quota) ;
+        3. en dernier recours, parties ouvertes récemment, les moins récentes d'abord,
+           analyses puis textes.
+        """
+        limit = _to_text((now or datetime.now(UTC)) - timedelta(days=recent_days))
+        touched: set[tuple[str, str]] = set()
+        groups = (
+            ("(g.opened_at IS NULL OR g.opened_at < ?)", "g.date"),
+            ("g.opened_at >= ?", "g.opened_at"),
+        )
+        with self._conn:
+            total = self._size("analyses") + self._size("comments")
+            for condition, order in groups:
+                for table in ("analyses", "comments"):
+                    if total <= max_bytes:
+                        return len(touched)
+                    rows = self._conn.execute(
+                        "SELECT c.site, c.game_id, SUM(LENGTH(CAST(c.data AS BLOB))) "
+                        f"FROM {table} c "
+                        "JOIN games g ON g.site = c.site AND g.game_id = c.game_id "
+                        f"WHERE {condition} GROUP BY c.site, c.game_id ORDER BY {order}, c.game_id",
+                        (limit,),
+                    ).fetchall()
+                    for site, game_id, size in rows:
+                        if total <= max_bytes:
+                            break
+                        self._conn.execute(
+                            f"DELETE FROM {table} WHERE site = ? AND game_id = ?", (site, game_id)
+                        )
+                        total -= size
+                        touched.add((site, game_id))
+        return len(touched)
+
+    def prune_live(self, max_bytes: int) -> int:
+        """Efface les positions en direct les moins récemment vues au-delà de `max_bytes`
+        (jusqu'à 95 %, pour ne pas recommencer à chaque écriture) ; renvoie leur nombre."""
+        total = self._live_size()
+        if total <= max_bytes:
+            return 0
+        removed = 0
+        with self._conn:
+            rows = self._conn.execute(
+                "SELECT rowid, LENGTH(data) + LENGTH(fen) + ? FROM live_positions ORDER BY used_at",
+                (_ROW_OVERHEAD,),
+            ).fetchall()
+            for rowid, size in rows:
+                if total <= max_bytes * 0.95:
+                    break
+                self._conn.execute("DELETE FROM live_positions WHERE rowid = ?", (rowid,))
+                total -= size
+                removed += 1
+        return removed
+
+    def clear_cache(self) -> None:
+        """Vide les trois caches (les parties, leurs résumés et les comptes restent)."""
+        with self._conn:
+            for table in ("analyses", "comments", "live_positions"):
+                self._conn.execute(f"DELETE FROM {table}")
+
+    def compact(self, min_free_bytes: int = VACUUM_MIN_BYTES) -> bool:
+        """Rend au disque la place libérée (`VACUUM`) s'il y en a assez ; `False` sinon, ou si
+        la base est occupée (ce sera pour une autre fois)."""
+        free = self._conn.execute("PRAGMA freelist_count").fetchone()[0]
+        page = self._conn.execute("PRAGMA page_size").fetchone()[0]
+        if free * page < min_free_bytes:
+            return False
+        try:
+            self._conn.execute("PRAGMA busy_timeout = 0")
+            self._conn.execute("VACUUM")
+            self._conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.OperationalError:
+            return False
+        finally:
+            self._conn.execute(f"PRAGMA busy_timeout = {int(BUSY_TIMEOUT_S * 1000)}")
+        return True
+
     # --- Joueurs --------------------------------------------------------------------------
 
     def list_players(self) -> list[Player]:
@@ -564,6 +878,17 @@ class GameDatabase:
         ).fetchall()
         states = (self.get_sync_state(Site(site), username) for site, username in rows)
         return [s for s in states if s is not None]
+
+
+def _statements(script: str) -> Iterator[str]:
+    """Instructions d'un script SQL, une par une (`executescript` validerait la transaction)."""
+    statement = ""
+    for line in script.splitlines(keepends=True):
+        statement += line
+        if sqlite3.complete_statement(statement):
+            yield statement
+            statement = ""
+    assert not statement.strip(), "instruction SQL inachevée dans une migration"
 
 
 def _filters(

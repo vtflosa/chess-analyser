@@ -10,7 +10,9 @@ messages sont en français.
 """
 
 import base64
+import hashlib
 import os
+import sqlite3
 import sys
 import threading
 import time
@@ -25,11 +27,14 @@ import chess
 
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled, read_pgn
 from chess_analyzer.analysis.live import LiveAnalyzer, LiveUpdate, hash_choices
+from chess_analyzer.analysis.stockfish_install import STOCKFISH_VERSION, engines_dir
+from chess_analyzer.cache_budget import CACHE_CHOICES_MB, CacheBudget
 from chess_analyzer.coach.claude_code import find_claude
 from chess_analyzer.coach.ideas import text_for
 from chess_analyzer.coach.llm_client import Coach, CoachError
-from chess_analyzer.coach.prompt import build_request
+from chess_analyzer.coach.prompt import PROMPT_VERSION, build_request
 from chess_analyzer.coach.standard import (
+    STANDARD_CATEGORIES,
     STANDARD_LABEL,
     STANDARD_PROVIDER,
     all_standard_texts,
@@ -40,15 +45,19 @@ from chess_analyzer.config.settings import (
     ARROW_MODES,
     LIVE_MAX_LINES,
     LIVE_TIME_CHOICES,
+    LiveSettings,
     Settings,
     cpu_count,
     load_settings,
     update_settings,
 )
+from chess_analyzer.downloads import remove_stale_staging
 from chess_analyzer.models import (
+    CoachModel,
     CoachStyle,
     GameAnalysis,
     GameMeta,
+    ModelCheck,
     MoveEval,
     Player,
     Site,
@@ -57,8 +66,14 @@ from chess_analyzer.models import (
 )
 from chess_analyzer.sources.base import GameSource
 from chess_analyzer.speech.tts import EDGE_VOICES, Speaker, edge_available
-from chess_analyzer.speech.voices import PIPER_VOICES, installed_voice
-from chess_analyzer.storage.database import GameDatabase
+from chess_analyzer.speech.voices import (
+    PIPER_VOICES,
+    installed_voice,
+    remove_voice,
+    voices_dir,
+)
+from chess_analyzer.storage import database
+from chess_analyzer.storage.database import DatabaseError, GameDatabase, LiveKey
 from chess_analyzer.storage.sync import SyncCancelled, Synchronizer
 from chess_analyzer.ui.analysis_service import AnalysisService
 from chess_analyzer.ui.comment_preparer import CommentPreparer
@@ -93,6 +108,14 @@ RESTART_DELAY_S = 0.3
 KEPT_POSITIONS = 200
 # Résultat du test des clés du coach gardé 10 min (pas d'appels à chaque ouverture de ⚙).
 COACH_CHECK_TTL_S = 600
+# « IA indisponible » : on réessaie après cette durée (ou en rouvrant la partie).
+LLM_RETRY_S = 300
+# Élagage du cache disque : toutes les n analyses gardées, toutes les n positions en direct.
+PRUNE_EVERY_GAMES = 20
+PRUNE_EVERY_LIVE = 100
+# Analyse en direct gardée : sous ce nombre de demi-coups sans prise ni coup de pion, la règle
+# des 50 coups ne joue pas sur l'évaluation, et la même position est partagée entre les parties.
+LIVE_FREE_CLOCK = 20
 # Commentaire remplacé par la phrase du coup quand l'IA ne répond pas.
 FALLBACK_LABEL = "Phrase du coup (IA indisponible)"
 # edge-tts fait partie des dépendances : réinstaller le paquet s'il manque.
@@ -122,6 +145,27 @@ def _comment_facts(move: MoveEval) -> tuple[object, ...]:
     return (move.uci, move.category, move.best_move, move.missed, move.fault)
 
 
+def _facts_key(move: MoveEval) -> str:
+    """Empreinte des faits d'un coup, pour les commentaires gardés en base."""
+    text = "|".join(str(fact) for fact in (move.fen_before, *_comment_facts(move)))
+    return hashlib.sha256(text.encode()).hexdigest()[:32]
+
+
+def _live_key(fen: str, chess960: bool, settings: LiveSettings) -> LiveKey | None:
+    """Clé d'une analyse en direct gardée en base (`None` : FEN inattendue).
+
+    Sans les compteurs de coups, pour retrouver la position d'une partie à l'autre ; avec le
+    nombre de cœurs, dont dépend la profondeur atteinte, et la version de Stockfish.
+    """
+    fields = fen.split()
+    if len(fields) != 6 or not fields[4].isdigit():
+        return None
+    clock = fields[4:5] if int(fields[4]) > LIVE_FREE_CLOCK else []
+    position = " ".join(fields[:4] + clock)
+    engine = f"sf{STOCKFISH_VERSION}-t{settings.threads}"
+    return (position, chess960, settings.time_s, settings.lines, engine)
+
+
 def _parse_site(site: str) -> Site:
     try:
         return Site(site)
@@ -149,7 +193,10 @@ class Api:
         self._restart = restart  # relance de l'application (installation), donné par app.py
         self._general_texts = frozenset(all_standard_texts())
         # Parties dont l'IA n'a pas répondu (raison) : la phrase du coup la remplace.
-        self._llm_down: dict[tuple[Site, str], str] = {}
+        self._llm_down: dict[tuple[Site, str], tuple[str, float]] = {}
+        self._closing = threading.Event()
+        self._maintenance_lock = threading.Lock()  # un élagage du cache disque à la fois
+        self._unpruned = {"games": 0, "live": 0}  # écritures depuis le dernier élagage
         self._update_status: dict[str, Any] | None = None
         self._analysis = analysis
         self._coach = coach
@@ -182,6 +229,7 @@ class Api:
         self._comment_locks: dict[CommentKey, threading.Lock] = {}
         self._check_lock = threading.Lock()
         self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
+        self._check_token = object()  # remplacé quand une clé ou l'ordre change
         # Modèle du coach en service (barre d'état), publié dans `state.coach`.
         self._coach_status: dict[str, Any] | None = None
         # Analyse en direct de la position affichée (son propre moteur) ; résultats finaux
@@ -190,6 +238,9 @@ class Api:
         self._positions: OrderedDict[tuple[str, bool, int, int], dict[str, Any]] = OrderedDict()
         if live is not None:
             live.bind(self._live_update, self._live_busy, self._live_error)
+        if analysis is not None:
+            analysis.bind(lambda: self._stored("games", PRUNE_EVERY_GAMES))
+        self._set_audio_limits(CacheBudget(load_settings(settings_path).cache_mb))
 
     def _db(self) -> GameDatabase:
         return GameDatabase(self._db_path)
@@ -293,8 +344,9 @@ class Api:
         """Positions et coups d'une partie, orientée du côté de `username`."""
         with self._db() as db:
             game = db.get_game(_parse_site(site), game_id)
-        if game is None:
-            raise LookupError(f"Partie introuvable : {site}/{game_id}")
+            if game is None:
+                raise LookupError(f"Partie introuvable : {site}/{game_id}")
+            db.touch_game(game.meta.site, game_id)  # son cache disque est gardé en priorité
         return game_view(game, username)
 
     # --- Analyse ------------------------------------------------------------------------
@@ -315,7 +367,12 @@ class Api:
         except AnalysisCancelled:
             return None
         with self._cache_lock:
+            self._llm_down.pop((parsed_site, game_id), None)  # rouverte : l'IA est réessayée
             previous = self._analyses.get((parsed_site, game_id))
+            if previous is not None and previous[0] == analysis:
+                # Analyse gardée en base : la même. On garde l'objet, donc aussi les
+                # commentaires en cours de calcul (sinon redemandés à l'IA).
+                analysis = previous[0]
             self._analyses[(parsed_site, game_id)] = (analysis, game.meta, chess960)
             self._analyses.move_to_end((parsed_site, game_id))
             while len(self._analyses) > KEPT_ANALYSES:
@@ -339,13 +396,15 @@ class Api:
         """Oublie les commentaires d'une partie et leurs verrous (sous `_cache_lock`).
 
         `keep` : demi-coups dont le commentaire reste valable (coup inchangé après une
-        réanalyse). Un commentaire en cours de calcul pour l'ancienne analyse ne sera pas mis
-        en cache (voir `_compute_comment`) : retirer son verrou ne risque pas de doublon.
+        réanalyse) ; leur verrou est gardé aussi : un commentaire peut être en cours de calcul,
+        et sans verrou il serait demandé une deuxième fois à l'IA.
         """
         keep = keep or set()
         for key in [k for k in self._comments if k[:2] == (site, game_id) and k[2] not in keep]:
             del self._comments[key]
-        for key in [k for k in self._comment_locks if k[:2] == (site, game_id)]:
+        for key in [
+            k for k in self._comment_locks if k[:2] == (site, game_id) and k[2] not in keep
+        ]:
             del self._comment_locks[key]
 
     # --- Échiquier d'analyse ------------------------------------------------------------
@@ -383,11 +442,38 @@ class Api:
             cached = self._positions.get(key)
             if cached is not None:
                 self._positions.move_to_end(key)
+        if cached is None and (stored := self._stored_live(fen, bool(chess960), settings)):
+            cached = self._remember_live(stored)
         if cached is not None:
             self._live.stop()
             self._publish("live", cached)
             return
         self._live.request(fen, bool(chess960))
+
+    def _stored_live(self, fen: str, chess960: bool, settings: LiveSettings) -> LiveUpdate | None:
+        """Résultat final gardé en base pour cette position et ces réglages."""
+        key = _live_key(fen, chess960, settings)
+        if key is None:
+            return None
+        try:
+            with self._db() as db:
+                found = db.get_live(key)
+        except (sqlite3.Error, DatabaseError):
+            return None  # base occupée : la position est simplement réanalysée
+        if found is None:
+            return None
+        analysis, nps, elapsed_s = found
+        analysis = replace(analysis, fen=fen)
+        return LiveUpdate(fen, chess960, analysis, nps, elapsed_s, True, settings)
+
+    def _remember_live(self, update: LiveUpdate) -> dict[str, Any]:
+        payload = self._live_payload(update)
+        key = (update.fen, update.chess960, update.settings.time_s, update.settings.lines)
+        with self._cache_lock:
+            self._positions[key] = payload
+            while len(self._positions) > KEPT_POSITIONS:
+                self._positions.popitem(last=False)
+        return payload
 
     def live_stop(self) -> None:
         """Arrête l'analyse en direct (retour à la liste des parties)."""
@@ -395,7 +481,6 @@ class Api:
             self._live.stop()
 
     def _live_payload(self, update: LiveUpdate) -> dict[str, Any]:
-        settings = self._live.settings if self._live else None
         arrows = max(1, len(update.analysis.lines))
         return {
             "fen": update.fen,
@@ -403,22 +488,27 @@ class Api:
             "depth": update.analysis.depth,
             "nps": update.nps,
             "elapsed_s": round(update.elapsed_s, 1),
-            "time_s": settings.time_s if settings else None,
+            "time_s": update.settings.time_s,
             "done": update.done,
             "error": None,
             "view": position_view(update.analysis, update.chess960, arrows),
         }
 
     def _live_update(self, update: LiveUpdate) -> None:
-        payload = self._live_payload(update)
-        if update.done and self._live is not None:
-            settings = self._live.settings
-            key = (update.fen, update.chess960, settings.time_s, settings.lines)
-            with self._cache_lock:
-                self._positions[key] = payload
-                while len(self._positions) > KEPT_POSITIONS:
-                    self._positions.popitem(last=False)
-        self._publish("live", payload)
+        if not update.done:
+            self._publish("live", self._live_payload(update))
+            return
+        self._publish("live", self._remember_live(update))
+        key = _live_key(update.fen, update.chess960, update.settings)
+        if key is None or not update.analysis.lines:  # partie finie : rien à garder
+            return
+        try:
+            with self._db() as db:
+                db.save_live(key, update.analysis, update.nps, update.elapsed_s)
+        except (sqlite3.Error, DatabaseError) as exc:
+            print(f"Analyse en direct non gardée : {exc}", file=sys.stderr)
+            return
+        self._stored("live", PRUNE_EVERY_LIVE)
 
     def _live_busy(self, busy: bool) -> None:
         if self._analysis is not None:
@@ -512,6 +602,7 @@ class Api:
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
         analysis, meta, chess960 = kept
+        stored: dict[str, Any] | None = None
         standard = standard_comment_for(analysis, ply, viewer=viewer, chess960=chess960)
         if standard is not None:
             result: dict[str, Any] = {
@@ -522,10 +613,13 @@ class Api:
                 "duration_s": 0.0,
                 "failures": [],
             }
+        elif (stored := self._stored_comment(key, analysis)) and not (
+            retry and stored.get("retry") and self._coach is not None
+        ):
+            result = stored
         elif self._coach is None:
             result = self._sentence_comment(analysis, ply, viewer, chess960, "aucun coach")
-        elif game in self._llm_down and not retry:
-            reason = self._llm_down[game]
+        elif not retry and (reason := self._down_reason(game)) is not None:
             result = self._sentence_comment(analysis, ply, viewer, chess960, reason)
         else:
             request = build_request(analysis, ply, meta, style, chess960, viewer)
@@ -535,8 +629,10 @@ class Api:
                 response = self._coach.comment(request)
             except CoachError as exc:
                 self._set_coach_status(coach_status_to_dict(None, pref, str(exc), "comment"))
+                if stored is not None:
+                    return stored  # nouvel essai demandé, sans succès : on garde l'ancien
                 with self._cache_lock:
-                    self._llm_down[game] = str(exc)
+                    self._llm_down[game] = (str(exc), time.monotonic())
                 result = self._sentence_comment(analysis, ply, viewer, chess960, str(exc))
                 with self._cache_lock:
                     current = self._analyses.get(game)
@@ -557,6 +653,7 @@ class Api:
                 "failures": list(response.failures),
                 "fallback": pref is not None and active != pref,  # modèle de repli
             }
+            self._store_comment(key, analysis, result)
         with self._cache_lock:
             # Partie réanalysée pendant l'appel au LLM : ce commentaire porte sur l'ancienne
             # analyse, il est renvoyé mais pas gardé.
@@ -564,6 +661,62 @@ class Api:
             if current is not None and current[0] is analysis:
                 self._comments[key] = result
         return result
+
+    def _down_reason(self, game: tuple[Site, str]) -> str | None:
+        """Pourquoi l'IA n'a pas répondu pour cette partie (`None` : à essayer)."""
+        with self._cache_lock:
+            down = self._llm_down.get(game)
+            if down is None:
+                return None
+            reason, since = down
+            if time.monotonic() - since < LLM_RETRY_S:
+                return reason
+            del self._llm_down[game]  # peut-être revenue depuis
+            return None
+
+    @staticmethod
+    def _comment_db_key(key: CommentKey) -> database.CommentKey:
+        _, _, ply, style, viewer = key
+        return database.CommentKey(ply, str(style), viewer or "")
+
+    def _stored_comment(self, key: CommentKey, analysis: GameAnalysis) -> dict[str, Any] | None:
+        """Commentaire de l'IA gardé en base (mêmes faits, mêmes consignes), sans la rappeler.
+
+        Celui d'un modèle de repli est marqué `retry` : un clic sur 💬 redemande au modèle
+        privilégié, pour ne pas garder pour toujours une réponse moins bonne.
+        """
+        site, game_id, ply, _, _ = key
+        facts = _facts_key(analysis.report.moves[ply - 1])
+        try:
+            with self._db() as db:
+                found = db.get_comment(
+                    site, game_id, self._comment_db_key(key), facts, PROMPT_VERSION
+                )
+        except (sqlite3.Error, DatabaseError):
+            return None
+        if found is None or not isinstance(found.get("text"), str):
+            return None
+        # Les fournisseurs sautés ce jour-là n'ont plus d'intérêt.
+        return (
+            found
+            | {"stored": True, "failures": []}
+            | ({"retry": True} if found.get("fallback") else {})
+        )
+
+    def _store_comment(
+        self, key: CommentKey, analysis: GameAnalysis, result: dict[str, Any]
+    ) -> None:
+        site, game_id, ply, _, _ = key
+        facts = _facts_key(analysis.report.moves[ply - 1])
+        try:
+            with self._db() as db:
+                db.save_comment(
+                    site, game_id, self._comment_db_key(key), facts, PROMPT_VERSION, result
+                )
+        except ValueError:
+            pass  # partie supprimée pendant l'appel (compte retiré)
+        except (sqlite3.Error, DatabaseError) as exc:
+            print(f"Commentaire non gardé : {exc}", file=sys.stderr)
 
     # --- Lecture à voix haute --------------------------------------------------------------
 
@@ -575,10 +728,10 @@ class Api:
     def prepare_comments(self, site: str, game_id: str, color: str) -> dict[str, Any]:
         """Prépare en tâche de fond commentaires et voix de **tous les coups** du camp `color`.
 
-        Chaque coup de « white » ou « black » (le joueur du compte, jamais l'adversaire), dans
-        l'ordre de la partie : la phrase du coup (théorique, meilleur, très bien, bon) ou le
-        commentaire du coach (fautes, brillant, excellent, forcé ; la phrase en repli), puis sa
-        voix. Le JS lit le commentaire en arrivant sur le coup. Remplace la préparation en
+        Chaque coup de « white » ou « black » (le joueur du compte, jamais l'adversaire) :
+        **d'abord les coups clés**, commentés par le coach (fautes, brillant, excellent, forcé ;
+        la phrase en repli), puis les autres (phrase du coup), chaque groupe dans l'ordre de la
+        partie, avec leur voix. Sauter sur un coup clé le trouve ainsi prêt plus tôt. Le JS lit le commentaire en arrivant sur le coup. Remplace la préparation en
         cours. Progression publiée dans `comments`. Renvoie `{plies}` : les demi-coups visés.
         """
         if color not in ("white", "black"):
@@ -587,7 +740,9 @@ class Api:
             kept = self._analyses.get((_parse_site(site), game_id))
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
-        plies = [m.ply for m in kept[0].report.moves if m.is_white == (color == "white")]
+        mine = [m for m in kept[0].report.moves if m.is_white == (color == "white")]
+        plies = [m.ply for m in mine if m.category not in STANDARD_CATEGORIES]
+        plies += [m.ply for m in mine if m.category in STANDARD_CATEGORIES]
         with self._cache_lock:
             self._viewers[(_parse_site(site), game_id)] = color
         self._preparer.start(site, game_id, plies)
@@ -627,9 +782,10 @@ class Api:
         voice = speech.edge_voice if speech.engine is SpeechEngine.EDGE else speech.piper_voice
         key = (comment["text"], speech.engine, voice)
         with self._speech_lock:
-            cached = self._audio.get(key)
+            memory = self._audio  # remplacé (pas vidé) par `clear_cache`
+            cached = memory.get(key)
             if cached:
-                self._audio.move_to_end(key)
+                memory.move_to_end(key)
                 return cached
             self._speaker.update(speech)
             self._speaker.on_download = self._download_progress(speech.piper_voice)
@@ -650,9 +806,9 @@ class Api:
                 "note": audio.note,
             }
             if audio.note is None:  # un repli n'est pas gardé : on réessaiera le bon moteur
-                self._audio[key] = result
-                while len(self._audio) > KEPT_AUDIO:
-                    self._audio.popitem(last=False)
+                memory[key] = result
+                while len(memory) > KEPT_AUDIO:
+                    memory.popitem(last=False)
         return result
 
     def _download_progress(self, voice: str) -> Callable[[int, int | None], None]:
@@ -853,14 +1009,131 @@ class Api:
         while True:
             speech = load_settings(self._settings_path).speech
             try:
-                self._speaker.prepare(all_standard_texts(), speech, lock=self._speech_lock)
+                self._speaker.prepare(
+                    all_standard_texts(), speech, self._closing.is_set, self._speech_lock
+                )
             except Exception as exc:  # noqa: BLE001 — tâche de fond : la lecture à la demande reste possible
                 print(f"Audio des phrases standards : {exc}", file=sys.stderr)
             with self._prepare_lock:
-                if not self._prepare_again:
+                if not self._prepare_again or self._closing.is_set():
                     self._prepare_thread = None
                     return
                 self._prepare_again = False
+
+    def delete_voice(self, name: str) -> dict[str, Any]:
+        """Supprime une voix Piper installée, sauf celle choisie (elle sert aussi de repli)."""
+        if name not in PIPER_VOICES:
+            raise ValueError(f"Voix inconnue : {name}")
+        if name == load_settings(self._settings_path).speech.piper_voice:
+            raise ValueError("Cette voix est celle choisie : choisis-en une autre d'abord")
+        remove_voice(name)
+        if self._speaker is not None:
+            self._speaker.forget_voice(name)
+        return self.get_settings()
+
+    # --- Cache disque ------------------------------------------------------------------------
+
+    def cache_usage(self) -> dict[str, Any]:
+        """Place du cache disque : `{max_mb, choices, used_bytes, items}` ; un élément par
+        usage, `{key, label, bytes, limit_bytes}` (`limit_bytes` nul : toujours gardé, hors
+        budget)."""
+        max_mb = load_settings(self._settings_path).cache_mb
+        budget = CacheBudget(max_mb)
+        audio = {"comments": 0, "phrases": 0, "standard": 0}
+        if self._speaker is not None and self._speaker.cache is not None:
+            audio = self._speaker.cache.sizes()
+        with self._db() as db:
+            stored = db.storage_sizes()
+        items = [
+            ("comments", "Commentaires audio de l'IA", audio["comments"], budget.comments_bytes),
+            ("phrases", "Phrases audio", audio["phrases"], budget.phrases_bytes),
+            ("games", "Analyses des parties, textes de l'IA", stored["games"], budget.games_bytes),
+            ("live", "Analyse en direct", stored["live"], budget.live_bytes),
+        ]
+        return {
+            "max_mb": max_mb,
+            "choices": list(CACHE_CHOICES_MB),
+            "used_bytes": sum(size for _, _, size, _ in items),
+            "items": [
+                {"key": key, "label": label, "bytes": size, "limit_bytes": limit}
+                for key, label, size, limit in items
+            ],
+            "standard_bytes": audio["standard"],
+        }
+
+    def set_cache_budget(self, max_mb: int) -> dict[str, Any]:
+        """Taille maximale du cache disque (Mo). Baisse : élagage tout de suite ; hausse : le
+        cache se remplit peu à peu. Renvoie l'occupation (`cache_usage`)."""
+        if isinstance(max_mb, bool) or max_mb not in CACHE_CHOICES_MB:
+            raise ValueError(f"Taille du cache invalide : {max_mb}")
+        update_settings(lambda s: replace(s, cache_mb=int(max_mb)), self._settings_path)
+        self._apply_cache_budget()
+        return self.cache_usage()
+
+    def clear_cache(self) -> dict[str, Any]:
+        """Vide le cache disque (sauf l'audio standard) et les caches en mémoire ; renvoie
+        l'occupation. Les analyses seront refaites et l'IA réinterrogée."""
+        self._preparer.stop()
+        with self._maintenance_lock:
+            if self._speaker is not None and self._speaker.cache is not None:
+                self._speaker.cache.clear()
+            with self._db() as db:
+                db.clear_cache()
+                db.compact()
+            with self._cache_lock:
+                self._comments.clear()
+                self._positions.clear()
+            self._audio = OrderedDict()
+        return self.cache_usage()
+
+    def start_maintenance(self) -> None:
+        """Ménage au démarrage, en tâche de fond : fichiers temporaires abandonnés, puis cache
+        disque ramené sous sa taille."""
+        threading.Thread(target=self._startup_maintenance, name="menage", daemon=True).start()
+
+    def _startup_maintenance(self) -> None:
+        try:
+            if self._speaker is not None and self._speaker.cache is not None:
+                self._speaker.cache.clean_partials()
+            for folder in (engines_dir(), voices_dir()):
+                remove_stale_staging(folder)
+            self._apply_cache_budget()
+        except Exception as exc:  # noqa: BLE001 — tâche de fond : l'application marche sans
+            print(f"Ménage du cache : {exc}", file=sys.stderr)
+
+    def _set_audio_limits(self, budget: CacheBudget) -> None:
+        if self._speaker is not None and (cache := self._speaker.cache) is not None:
+            cache.set_limits(budget.phrases_bytes, budget.comments_bytes)
+
+    def _apply_cache_budget(self) -> None:
+        """Ramène chaque usage du cache disque sous sa part."""
+        with self._maintenance_lock:
+            budget = CacheBudget(load_settings(self._settings_path).cache_mb)
+            self._set_audio_limits(budget)
+            if self._speaker is not None and self._speaker.cache is not None:
+                self._speaker.cache.prune_all()
+            with self._db() as db:
+                db.prune_games(budget.games_bytes)
+                db.prune_live(budget.live_bytes)
+                db.compact()
+
+    def _stored(self, kind: str, every: int) -> None:
+        """Une analyse vient d'être gardée : élagage toutes les `every` fois, en tâche de fond."""
+        self._unpruned[kind] += 1
+        if self._unpruned[kind] >= every:
+            self._unpruned[kind] = 0
+            threading.Thread(target=self._background_prune, name="elagage", daemon=True).start()
+
+    def _background_prune(self) -> None:
+        try:
+            self._apply_cache_budget()
+        except Exception as exc:  # noqa: BLE001 — réessayé plus tard
+            print(f"Élagage du cache : {exc}", file=sys.stderr)
+
+    def shutdown(self) -> None:
+        """Arrête les tâches de fond (fermeture de l'application)."""
+        self._closing.set()
+        self._preparer.shutdown(1.0)
 
     def set_coach_style(self, style: str) -> dict[str, Any]:
         """Change le style du commentaire (enregistré dans le fichier de paramètres)."""
@@ -885,13 +1158,21 @@ class Api:
             now = time.monotonic()
             if not force and self._check and now - self._check[0] < COACH_CHECK_TTL_S:
                 return self._check[1]
+            token = self._check_token
             checks = self._coach.check()
             result = {
                 "checked_at": datetime.now(UTC).isoformat(),
                 "results": [check_to_dict(c) for c in checks],
                 "alerts": chain_alerts(checks),
             }
-            self._check = (time.monotonic(), result)
+            # Clé ou ordre changé pendant le test : ce résultat est déjà périmé, pas gardé.
+            if token is self._check_token:
+                self._check = (time.monotonic(), result)
+        self._publish_checks(checks)
+        return result
+
+    def _publish_checks(self, checks: Sequence[ModelCheck]) -> ModelCheck | None:
+        """État du coach (barre d'état) d'après un test ; renvoie le modèle en service."""
         # Modèle en service d'après le test : le privilégié est le premier qui a sa clé
         # (même règle que `Coach.preferred`), l'actif le premier qui a répondu.
         tried = [c for c in checks if c.kind != "no_key"]
@@ -908,7 +1189,7 @@ class Api:
                 "test",
             )
         )
-        return result
+        return active
 
     # --- Mises à jour automatiques (installation seulement) ------------------------------
 
@@ -987,8 +1268,17 @@ class Api:
         return True
 
     def _startup_check(self) -> None:
+        """Le moins d'appels possible (`Coach.check_main`). Ce résultat partiel n'est pas
+        gardé : ⚙ Paramètres fait son propre test de toute la chaîne."""
+        assert self._coach is not None
         try:
-            self.test_coach()
+            self._coach.preload_if_preferred()
+            with self._check_lock:
+                checks = self._coach.check_main()
+            active = self._publish_checks(checks)
+            if active is not None and active.provider != checks[0].provider:
+                # Coach en repli : litellm sera prêt pour le 1er commentaire.
+                self._coach.preload_for(CoachModel(active.provider, active.model))
         except Exception as exc:  # noqa: BLE001 — affiché dans la barre d'état, jamais levé
             self._set_coach_status(coach_status_to_dict(None, None, str(exc), "test"))
 
@@ -1011,7 +1301,7 @@ class Api:
         settings = update_settings(reorder, self._settings_path)
         if self._coach is not None:
             self._coach.models = settings.coach_models
-        self._check = None  # autre chaîne : à retester
+        self._check, self._check_token = None, object()  # autre chaîne : à retester
         return self.get_settings()
 
     def set_api_key(self, provider_id: str, key: str) -> dict[str, Any]:
@@ -1021,7 +1311,7 @@ class Api:
         if not provider(provider_id).needs_key:  # ValueError si fournisseur inconnu
             raise ValueError(f"{provider(provider_id).label} n'a pas de clé API")
         self._keys.set(provider_id, key or "")
-        self._check = None  # clé changée : à retester
+        self._check, self._check_token = None, object()  # clé changée : à retester
         return {"provider": provider_id, "configured": self._keys.has(provider_id)}
 
     def set_background_paused(self, paused: bool) -> dict[str, Any]:

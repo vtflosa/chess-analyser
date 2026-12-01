@@ -32,6 +32,9 @@ Exemple :
     [board]
     arrows = "coach+best"               # coach+best | best | coach | none
 
+    [cache]
+    max_mb = 500                        # cache disque : 300 à 1000 Mo, par pas de 100
+
 Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
 
 Test manuel :
@@ -50,6 +53,7 @@ from typing import Any
 
 import tomli_w
 
+from chess_analyzer.cache_budget import DEFAULT_CACHE_MB, nearest_choice
 from chess_analyzer.config.secrets import PROVIDER_IDS
 from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 
@@ -151,6 +155,8 @@ class Settings:
     last_player: int | None = None
     # Flèches sur l'échiquier : une clé de `ARROW_MODES`.
     arrows: str = DEFAULT_ARROWS
+    # Cache disque en Mo (voir `cache_budget.py`).
+    cache_mb: int = DEFAULT_CACHE_MB
 
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
@@ -271,7 +277,13 @@ def load_settings(path: Path | None = None) -> Settings:
         live=_parse_live(data.get("live")),
         last_player=_parse_last_player(data.get("ui")),
         arrows=_parse_arrows(data.get("board")),
+        cache_mb=_parse_cache(data.get("cache")),
     )
+
+
+def _parse_cache(value: Any) -> int:
+    max_mb = _int(value.get("max_mb")) if isinstance(value, dict) else None
+    return DEFAULT_CACHE_MB if max_mb is None else nearest_choice(max_mb)
 
 
 def _parse_arrows(value: Any) -> str:
@@ -328,6 +340,7 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
             "hash_mb": settings.live.hash_mb,
         },
         "board": {"arrows": settings.arrows},
+        "cache": {"max_mb": settings.cache_mb},
     }
     if settings.last_player is not None:  # TOML n'a pas de valeur nulle
         data["ui"] = {"last_player": settings.last_player}
@@ -365,6 +378,7 @@ def main() -> int:
         f"{lv.threads} / {cpu_count()} cœurs, {lv.hash_mb} Mo"
     )
     print(f"Flèches : {ARROW_MODES[settings.arrows]}")
+    print(f"Cache disque : {settings.cache_mb} Mo au plus")
     return 0
 
 

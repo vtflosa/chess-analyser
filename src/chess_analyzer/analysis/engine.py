@@ -21,6 +21,7 @@ import os
 import shutil
 import sys
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Self
 
@@ -215,7 +216,7 @@ def default_pool_size() -> int:
     Plafonné à `MAX_POOL_SIZE` pour limiter la mémoire (chaque processus charge son
     propre réseau NNUE, ≈ 170 Mo). Mesuré sur i7-6700 (4 cœurs, 8 threads), partie de
     72 demi-coups à profondeur 14 : 1 moteur 11,4 s, 4 moteurs 3,9 s, 6 moteurs 3,2 s
-    (≈ 1 Go). Démarrer le pool prend ≈ 0,35 s par moteur : l'UI le garde ouvert.
+    (≈ 1 Go). Les moteurs démarrent en parallèle ; l'UI ferme le pool quand il ne sert plus.
     """
     return max(1, min(MAX_POOL_SIZE, (os.cpu_count() or 2) - 1))
 
@@ -254,14 +255,24 @@ def open_engines(
     path = find_stockfish(configured)
     if path is None:
         raise EngineNotFoundError
+    size = count or default_pool_size()
+    # En parallèle : chaque démarrage attend surtout son propre processus (≈ 0,35 s chacun).
+    with ThreadPoolExecutor(max_workers=size, thread_name_prefix="stockfish") as executor:
+        futures = [
+            executor.submit(StockfishEngine, path, threads=threads, hash_mb=hash_mb)
+            for _ in range(size)
+        ]
     engines: list[StockfishEngine] = []
-    try:
-        for _ in range(count or default_pool_size()):
-            engines.append(StockfishEngine(path, threads=threads, hash_mb=hash_mb))
-    except BaseException:
+    error: BaseException | None = None
+    for future in futures:
+        if (exc := future.exception()) is None:
+            engines.append(future.result())
+        else:
+            error = error or exc
+    if error is not None:
         for engine in engines:
             engine.close()
-        raise
+        raise error
     return EnginePool(engines)
 
 

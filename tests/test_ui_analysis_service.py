@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import chess
 import pytest
 from conftest import FakeEngine, GameFactory
 
@@ -336,3 +337,174 @@ def test_published_values_are_json(publish: Recorder, service_factory: Callable[
     service.analyse_now(Site.LICHESS, "g1")
     for _, value in publish.events:
         json.dumps(value)
+
+
+# --- Analyses gardées en base ---------------------------------------------------------------
+
+
+def no_engine() -> list[FakeEngine]:
+    raise AssertionError("aucun moteur ne devait démarrer")
+
+
+def test_kept_analysis_opens_without_engine(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any]
+) -> None:
+    """Une partie déjà analysée se rouvre à l'identique, sans démarrer Stockfish."""
+    service, _ = service_factory()
+    service.set_paused(True)
+    first = service.analyse_now(Site.LICHESS, "g2")
+    service.shutdown()
+
+    again = AnalysisService(db_path, no_engine, publish, depth=8)
+    assert again.analyse_now(Site.LICHESS, "g2") == first
+    again.shutdown()
+
+    other_depth = AnalysisService(db_path, lambda: [FakeEngine()], publish, depth=9)
+    other_depth.set_paused(True)  # autre profondeur : analyse refaite
+    assert other_depth.analyse_now(Site.LICHESS, "g2").report.depth == 9
+    other_depth.shutdown()
+
+
+def test_kept_analysis_of_a_changed_game_is_redone(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any], make_game: GameFactory
+) -> None:
+    service, _ = service_factory()
+    service.set_paused(True)
+    service.analyse_now(Site.LICHESS, "g2")
+    with GameDatabase(db_path) as db:
+        db.add_game(make_game(game_id="g2", date=day(2), pgn="1. e4 e5 *"))
+    analysis = service.analyse_now(Site.LICHESS, "g2")
+    assert len(analysis.report.moves) == 2
+    board = chess.Board()
+    board.push_san("e4")
+    assert analysis.positions[1].fen == board.fen()  # celle de la nouvelle partie
+
+
+def test_new_classification_rules_need_no_engine(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any]
+) -> None:
+    """Règles de classement changées : résumés refaits d'après les positions gardées."""
+    service, _ = service_factory()
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    service.shutdown()
+    with GameDatabase(db_path) as db:
+        db._conn.execute("UPDATE reports SET version = 1")
+        db._conn.commit()
+    assert analysed(db_path) == 0
+
+    again = AnalysisService(db_path, no_engine, publish, depth=8)
+    again.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    again.shutdown()
+
+
+def test_stored_callback(db_path: Path, service_factory: Callable[..., Any]) -> None:
+    """`bind` : appelée pour chaque analyse calculée (élagage du cache)."""
+    service, _ = service_factory()
+    stored: list[int] = []
+    service.bind(lambda: stored.append(1))
+    service.start()
+    wait_until(lambda: len(stored) == 4)
+
+
+# --- Concurrence ------------------------------------------------------------------------------
+
+
+def test_replaced_request_that_never_started_is_answered(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any]
+) -> None:
+    """Trois parties ouvertes à la suite : celle du milieu, remplacée avant d'avoir commencé,
+    attendait pour toujours (thread et promesse JavaScript perdus)."""
+    service, _ = service_factory([FakeEngine(delay=0.15)])
+    service.set_paused(True)
+    outcomes: dict[str, str] = {}
+
+    def ask(game_id: str) -> None:
+        try:
+            service.analyse_now(Site.LICHESS, game_id)
+            outcomes[game_id] = "ok"
+        except AnalysisCancelled:
+            outcomes[game_id] = "annulée"
+
+    threads = []
+    for game_id in ("g1", "g2", "g3"):
+        threads.append(threading.Thread(target=ask, args=(game_id,), daemon=True))
+        threads[-1].start()
+        time.sleep(0.04)
+    for thread in threads:
+        thread.join(10)
+    assert outcomes == {"g1": "annulée", "g2": "annulée", "g3": "ok"}
+
+
+def test_background_failure_does_not_kill_the_thread(
+    db_path: Path,
+    publish: Recorder,
+    service_factory: Callable[..., Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Base occupée pendant l'arrière-plan : la partie ouverte ensuite est quand même analysée."""
+    service, _ = service_factory()
+
+    def fail(self: GameDatabase, limit: int | None = None) -> list[Any]:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(GameDatabase, "unanalysed_games", fail)
+    service.start()
+    wait_until(lambda: "database is locked" in capsys.readouterr().err)
+    assert service.analyse_now(Site.LICHESS, "g1").report.moves
+
+
+# --- Moteurs inactifs ---------------------------------------------------------------------------
+
+
+def test_idle_engines_are_closed_then_restarted(db_path: Path, publish: Recorder) -> None:
+    pools: list[list[FakeEngine]] = []
+
+    def factory() -> list[FakeEngine]:
+        pools.append([FakeEngine()])
+        return pools[-1]
+
+    service = AnalysisService(db_path, factory, publish, depth=8, idle_s=0.2)
+    service.set_paused(True)
+    service.analyse_now(Site.LICHESS, "g1")
+    wait_until(lambda: pools[0][0].closed)
+    service.analyse_now(Site.LICHESS, "g2")
+    assert len(pools) == 2
+    service.shutdown()
+    assert pools[1][0].closed
+
+
+def test_engines_stay_open_while_used(db_path: Path, publish: Recorder) -> None:
+    pools: list[list[FakeEngine]] = []
+
+    def factory() -> list[FakeEngine]:
+        pools.append([FakeEngine()])
+        return pools[-1]
+
+    service = AnalysisService(db_path, factory, publish, depth=8, idle_s=0.5)
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    assert len(pools) == 1 and not pools[0][0].closed
+    service.shutdown()
+
+
+def test_slow_page_does_not_hold_the_engines(db_path: Path) -> None:
+    """Page lente à répondre : l'analyse n'attend pas chaque publication, et la progression
+    finale arrive quand même, dans l'ordre."""
+    seen: list[int] = []
+
+    def slow_publish(key: str, value: Any) -> None:
+        if key == "analysis":
+            time.sleep(0.15)
+            seen.append(value["done"])
+
+    engines = [FakeEngine(delay=0.01), FakeEngine(delay=0.01)]
+    service = AnalysisService(db_path, lambda: engines, slow_publish, depth=8)
+    service.set_paused(True)
+    started = time.monotonic()
+    service.analyse_now(Site.LICHESS, "g1")
+    assert time.monotonic() - started < 1.0  # 13 × 0,15 s = 2 s si chacune était attendue
+    assert seen[-1] == 13 and seen == sorted(seen) and len(seen) < 13
+    service.shutdown()

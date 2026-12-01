@@ -46,7 +46,7 @@ function coachBlock(comment, speech, download) {
   const source =
     comment.provider === "standard"
       ? escapeHtml(comment.provider_label)
-      : `${escapeHtml(comment.provider_label)} · ${seconds} s`;
+      : `${escapeHtml(comment.provider_label)} · ${comment.stored ? "gardé" : `${seconds} s`}`;
   // Modèle de repli (le privilégié n'a pas répondu) : avertissement en orange.
   const fallback = comment.fallback ? " fallback" : "";
   const prefix = comment.fallback ? "⚠ Modèle de repli : " : "";
@@ -55,7 +55,7 @@ function coachBlock(comment, speech, download) {
     ? `<div class="source failures fallback" title="${escapeHtml(comment.fallback_error)}">⚠ IA indisponible (${escapeHtml(comment.fallback_error)}) : 💬 pour réessayer</div>`
     : "";
   return `<div class="coach">${escapeHtml(comment.text)}
-    <div class="source${fallback}">${prefix}${source}</div>${down}
+    <div class="source${fallback}">${prefix}${source}${comment.stored && comment.fallback ? " (💬 pour redemander)" : ""}</div>${down}
     ${comment.failures?.length ? `<div class="source failures${fallback}">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
     ${speechBlock(speech, download)}</div>`;
 }

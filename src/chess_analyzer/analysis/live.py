@@ -7,7 +7,8 @@ change. Une nouvelle position (`request`) arrête la recherche en cours aussitô
 
 **Un moteur dédié**, distinct du pool de l'analyse des parties : à limite de temps, plusieurs
 threads aident (`Threads` = cœurs choisis, `Hash` = mémoire choisie), alors qu'à profondeur fixe
-le pool de moteurs à 1 thread est plus rapide. Démarré au premier besoin, gardé ensuite.
+le pool de moteurs à 1 thread est plus rapide. Démarré au premier besoin, arrêté après
+`ENGINE_IDLE_S` sans position à analyser (≈ 280 Mo).
 
 Python pur : le moteur est derrière `LiveEngine` (testé avec un faux moteur). Les infos de
 python-chess (`InfoDict`) sont converties par `analysis.engine.to_line`.
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 import chess
@@ -35,6 +36,8 @@ from chess_analyzer.models import EngineLine, PositionAnalysis
 
 # Intervalle minimal entre deux publications (les premières profondeurs arrivent en rafale).
 MIN_INTERVAL_S = 0.15
+# Moteur arrêté après cette durée sans recherche (secondes).
+ENGINE_IDLE_S = 300.0
 
 
 class LiveSearch(Protocol):
@@ -79,7 +82,9 @@ class LiveUpdate:
     """État de l'analyse en direct d'une position.
 
     `done` : recherche terminée (limite de temps atteinte, ou position finie) ; une recherche
-    interrompue par une autre position ne publie pas de résultat final.
+    interrompue (autre position, nouveaux réglages, `stop`) ne publie pas de résultat final :
+    il serait gardé comme tel alors qu'il est moins profond. `settings` : les réglages de cette
+    recherche (ils ont pu changer depuis).
     """
 
     fen: str
@@ -88,6 +93,7 @@ class LiveUpdate:
     nps: int | None
     elapsed_s: float
     done: bool
+    settings: LiveSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +116,7 @@ class LiveAnalyzer:
         on_busy: Callable[[bool], None] | None = None,
         on_error: Callable[[str], None] | None = None,
         min_interval_s: float = MIN_INTERVAL_S,
+        idle_s: float = ENGINE_IDLE_S,
     ) -> None:
         self._settings = settings
         self._engine_factory = engine_factory
@@ -117,11 +124,13 @@ class LiveAnalyzer:
         self._on_busy = on_busy or (lambda busy: None)
         self._on_error = on_error or (lambda message: None)
         self._min_interval_s = min_interval_s
+        self._idle_s = idle_s
 
         self._cond = threading.Condition()
         self._pending: _Request | None = None
         self._current: _Request | None = None
         self._search: LiveSearch | None = None
+        self._cancelled = False  # `stop` ou nouvelle demande pendant la recherche en cours
         self._stopping = False
         self._thread: threading.Thread | None = None
         self._engine: LiveEngine | None = None
@@ -190,7 +199,9 @@ class LiveAnalyzer:
             self._close_engine()
 
     def _interrupt(self) -> None:
-        """Arrête la recherche en cours (sous `_cond`)."""
+        """Arrête la recherche en cours, même si le moteur ne l'a pas encore commencée (sous
+        `_cond`)."""
+        self._cancelled = True
         if self._search is not None:
             self._search.stop()
 
@@ -201,12 +212,18 @@ class LiveAnalyzer:
             while True:
                 with self._cond:
                     while self._pending is None and not self._stopping:
-                        self._cond.wait()
+                        # Le réveil par `stop` ou `update_settings` relance l'attente.
+                        if not self._cond.wait(None if self._engine is None else self._idle_s):
+                            break
                     if self._stopping:
                         return
                     request, self._pending = self._pending, None
                     self._current = request
+                    self._cancelled = False
                     settings = self._settings
+                if request is None:  # rien à faire depuis longtemps
+                    self._close_engine()  # relancé à la prochaine position
+                    continue
                 self._on_busy(True)
                 try:
                     self._analyse(request, settings)
@@ -250,7 +267,9 @@ class LiveAnalyzer:
         engine = self._engine_for(settings)
         if board.is_game_over(claim_draw=False):
             final = PositionAnalysis(request.fen, 0, engine.name, ())
-            self._on_update(LiveUpdate(request.fen, request.chess960, final, None, 0.0, True))
+            self._on_update(
+                LiveUpdate(request.fen, request.chess960, final, None, 0.0, True, settings)
+            )
             return
         multipv = max(1, min(settings.lines, board.legal_moves.count()))
         limit = chess.engine.Limit(time=settings.time_s)
@@ -260,7 +279,7 @@ class LiveAnalyzer:
             raise EngineError(str(exc)) from exc
         with self._cond:
             self._search = search
-            interrupted = self._pending is not None or self._stopping
+            interrupted = self._cancelled or self._stopping
         if interrupted:
             search.stop()
 
@@ -283,7 +302,13 @@ class LiveAnalyzer:
                 analysis = PositionAnalysis(request.fen, depth, engine.name, ordered)
                 elapsed = float(info.get("time", time.monotonic() - started))
                 last = LiveUpdate(
-                    request.fen, request.chess960, analysis, info.get("nps"), elapsed, False
+                    request.fen,
+                    request.chess960,
+                    analysis,
+                    info.get("nps"),
+                    elapsed,
+                    False,
+                    settings,
                 )
                 now = time.monotonic()
                 if now - published >= self._min_interval_s:
@@ -295,12 +320,9 @@ class LiveAnalyzer:
             search.stop()
             with self._cond:
                 self._search = None
-                superseded = self._pending is not None or self._stopping
-        if last is not None and not superseded:
-            # Recherche allée jusqu'au bout du temps (ou arrêtée par `stop`) : résultat final.
-            self._on_update(
-                LiveUpdate(last.fen, last.chess960, last.analysis, last.nps, last.elapsed_s, True)
-            )
+                interrupted = self._cancelled or self._stopping
+        if last is not None and not interrupted:  # recherche allée jusqu'au bout du temps
+            self._on_update(replace(last, done=True))
 
 
 def main(argv: list[str] | None = None) -> int:

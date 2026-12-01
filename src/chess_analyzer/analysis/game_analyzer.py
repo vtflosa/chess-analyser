@@ -40,6 +40,7 @@ import chess.pgn
 
 from chess_analyzer.analysis.book import load_book
 from chess_analyzer.analysis.classify import build_report, evaluate_move, mark_book_moves
+from chess_analyzer.analysis.stockfish_install import STOCKFISH_VERSION
 from chess_analyzer.models import (
     FAULT_CATEGORIES,
     Game,
@@ -54,6 +55,11 @@ QUICK_DEPTH = 14
 QUICK_THREADS = 1
 DEEP_DEPTH = 20
 MULTIPV = 2
+
+# À augmenter si la façon d'analyser ou de garder les positions change : les analyses gardées
+# en base sont alors refaites. Changer de Stockfish ou de profondeur suffit aussi (voir
+# `analysis_format`) ; changer les règles de classement, non : le rapport est reconstruit.
+ANALYSIS_FORMAT = 1
 
 # (positions analysées, nombre total de positions)
 ProgressCallback = Callable[[int, int], None]
@@ -97,6 +103,52 @@ def pgn_elos(game: chess.pgn.Game) -> tuple[int | None, int | None]:
         return int(value) if value.isdigit() and int(value) > 0 else None
 
     return elo("WhiteElo"), elo("BlackElo")
+
+
+def analysis_format(depth: int = QUICK_DEPTH, multipv: int = MULTIPV) -> str:
+    """Étiquette d'une analyse gardée en base : elle n'est relue que sous la même étiquette."""
+    return f"{ANALYSIS_FORMAT}-sf{STOCKFISH_VERSION}-d{depth}-l{multipv}"
+
+
+def _boards(parsed: chess.pgn.Game) -> tuple[list[chess.Move], list[chess.Board]]:
+    """Coups de la partie et ses positions (avant chaque coup, puis la position finale)."""
+    board = parsed.board()
+    moves = list(parsed.mainline_moves())
+    boards = [board.copy(stack=False)]
+    for move in moves:
+        board.push(move)
+        boards.append(board.copy(stack=False))
+    return moves, boards
+
+
+def build_analysis(
+    pgn: str,
+    positions: Sequence[PositionAnalysis],
+    depth: int = QUICK_DEPTH,
+    *,
+    elos: tuple[int | None, int | None] | None = None,
+) -> GameAnalysis:
+    """Rapport d'une partie d'après ses positions déjà analysées, sans Stockfish (≈ 16 ms).
+
+    `ValueError` si les positions ne sont pas celles de ce PGN (partie modifiée depuis).
+    """
+    parsed = read_pgn(pgn)
+    moves, boards = _boards(parsed)
+    if [b.fen() for b in boards] != [p.fen for p in positions]:
+        raise ValueError("Ces positions ne sont pas celles de la partie")
+    white_elo, black_elo = elos if elos is not None else pgn_elos(parsed)
+    evals: list[MoveEval] = []
+    for i, move in enumerate(moves):
+        previous = evals[-1] if evals else None
+        elo = white_elo if boards[i].turn == chess.WHITE else black_elo
+        evals.append(
+            evaluate_move(
+                boards[i], move, positions[i], positions[i + 1], previous, ply=i + 1, elo=elo
+            )
+        )
+    evals = mark_book_moves(evals, load_book().book_plies(boards[0], moves))
+    report = build_report(evals, positions[0].engine_name, depth)
+    return GameAnalysis(report=report, positions=tuple(positions))
 
 
 class GameAnalyzer:
@@ -176,34 +228,13 @@ class GameAnalyzer:
         est respectée. `elos` : Elo des blancs et des noirs (catégories selon le niveau du
         joueur au trait) ; par défaut, ceux des balises `WhiteElo` / `BlackElo` du PGN.
         """
-        parsed = read_pgn(pgn)
-        board = parsed.board()
-        moves = list(parsed.mainline_moves())
-        white_elo, black_elo = elos if elos is not None else pgn_elos(parsed)
-
-        boards = [board.copy(stack=False)]
-        for move in moves:
-            board.push(move)
-            boards.append(board.copy(stack=False))
-
+        _, boards = _boards(read_pgn(pgn))
         fens = [b.fen() for b in boards]
         if len(self._engines) == 1:
             analyses = self._analyse_sequential(fens, depth, on_progress, should_stop)
         else:
             analyses = self._analyse_parallel(fens, depth, on_progress, should_stop)
-
-        evals: list[MoveEval] = []
-        for i, move in enumerate(moves):
-            previous = evals[-1] if evals else None
-            elo = white_elo if boards[i].turn == chess.WHITE else black_elo
-            evals.append(
-                evaluate_move(
-                    boards[i], move, analyses[i], analyses[i + 1], previous, ply=i + 1, elo=elo
-                )
-            )
-        evals = mark_book_moves(evals, load_book().book_plies(boards[0], moves))
-        report = build_report(evals, self._engines[0].name, depth)
-        return GameAnalysis(report=report, positions=tuple(analyses))
+        return build_analysis(pgn, analyses, depth, elos=elos)
 
     def _analyse_sequential(
         self,
