@@ -95,8 +95,8 @@ class StockfishEngine:
             raise EngineError(f"Impossible de démarrer Stockfish ({path}) : {exc}") from exc
         try:
             self._engine.configure({"Threads": threads or default_threads(), "Hash": hash_mb})
-        except chess.engine.EngineError as exc:
-            self._engine.quit()
+        except (chess.engine.EngineError, TimeoutError) as exc:
+            self.close()
             raise EngineError(f"Configuration de Stockfish refusée : {exc}") from exc
         self.path = Path(path)
 
@@ -109,14 +109,14 @@ class StockfishEngine:
         """Arrête le processus du moteur."""
         try:
             self._engine.quit()
-        except chess.engine.EngineTerminatedError:
-            pass
+        except (chess.engine.EngineError, TimeoutError):
+            self._engine.close()  # déjà arrêté, ou ne répond plus : processus fermé
 
     def configure(self, options: Mapping[str, Any]) -> None:
         """Change des options UCI (`Threads`, `Hash`…) entre deux recherches."""
         try:
             self._engine.configure(dict(options))
-        except (chess.engine.EngineError, chess.engine.EngineTerminatedError) as exc:
+        except (chess.engine.EngineError, TimeoutError) as exc:
             raise EngineError(f"Configuration de Stockfish refusée : {exc}") from exc
 
     def analysis(
@@ -126,7 +126,7 @@ class StockfishEngine:
         profondeurs, `stop()` (depuis n'importe quel thread) l'arrête."""
         try:
             return self._engine.analysis(board, limit, multipv=multipv)
-        except (chess.engine.EngineError, chess.engine.EngineTerminatedError) as exc:
+        except (chess.engine.EngineError, TimeoutError) as exc:
             raise EngineError(f"Erreur de Stockfish : {exc}") from exc
 
     def __enter__(self) -> Self:
@@ -141,15 +141,18 @@ class StockfishEngine:
         depth: int | None = None,
         time_s: float | None = None,
         multipv: int = DEFAULT_MULTIPV,
+        chess960: bool = False,
     ) -> PositionAnalysis:
         """Analyse la position `fen` et renvoie les `multipv` meilleures lignes.
 
         Limite : `depth` et/ou `time_s` ; sans l'un ni l'autre, profondeur
         `DEFAULT_DEPTH`. Un FEN invalide lève `ValueError`. Si la partie est finie
         dans cette position, `lines` est vide et le moteur n'est pas sollicité.
+        `chess960` : roques du Chess960 (sans lui, leurs positions de départ sont refusées et
+        les roques sont donnés dans la notation des échecs classiques).
         """
         try:
-            board = chess.Board(fen)
+            board = chess.Board(fen, chess960=chess960)
         except ValueError as exc:
             raise ValueError(f"FEN invalide : {fen} ({exc})") from exc
         if not board.is_valid():
@@ -163,10 +166,10 @@ class StockfishEngine:
         multipv = max(1, min(multipv, board.legal_moves.count()))
         try:
             infos = self._engine.analyse(board, limit, multipv=multipv)
-        except chess.engine.EngineError as exc:
-            raise EngineError(f"Erreur de Stockfish sur {fen} : {exc}") from exc
         except chess.engine.EngineTerminatedError as exc:
             raise EngineError(f"Stockfish s'est arrêté pendant l'analyse : {exc}") from exc
+        except (chess.engine.EngineError, TimeoutError) as exc:
+            raise EngineError(f"Erreur de Stockfish sur {fen} : {exc}") from exc
 
         lines = tuple(line for rank, info in enumerate(infos, 1) if (line := to_line(rank, info)))
         reached = max((line.depth for line in lines), default=0)

@@ -6,6 +6,7 @@ pionnier), réduites à quelques parties : rapide, correspondance (daily), bugho
 """
 
 import json
+import re
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -251,6 +252,41 @@ def test_naive_since_is_rejected(source: ChessComSource) -> None:
     """`since` sans fuseau est refusé avant toute requête."""
     with pytest.raises(ValueError, match="fuseau"):
         source.fetch_games("pionnier", since=datetime(2026, 11, 1))
+
+
+def test_daily_game_finished_since(source: ChessComSource) -> None:
+    """Partie par correspondance commencée avant la dernière partie connue et finie après : elle
+    n'était jamais téléchargée."""
+    game = dict(month_games("11")[0])
+    started = datetime(2026, 10, 3, tzinfo=UTC)
+    game["pgn"] = re.sub(r'UTCDate "[^"]*"', 'UTCDate "2026.10.03"', game["pgn"])
+    game["end_time"] = int(datetime(2026, 11, 20, tzinfo=UTC).timestamp())
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{API}/archives").respond(json={"archives": [f"{API}/2026/11"]})
+        router.get(f"{API}/2026/11").respond(json={"games": [game]})
+        since = datetime(2026, 11, 15, tzinfo=UTC)
+        [fetched] = source.fetch_games("pionnier", since=since)
+        assert fetched.meta.date.date() == started.date()
+        after = datetime(2026, 11, 21, tzinfo=UTC)
+        assert list(source.fetch_games("pionnier", since=after)) == []
+
+
+def test_months_are_not_in_utc(api: respx.MockRouter, source: ChessComSource) -> None:
+    """Le 1er du mois à 1 h UTC, les parties sont encore rangées dans le mois d'avant : il n'est
+    pas sauté (elles étaient perdues)."""
+    list(source.fetch_games("pionnier", since=datetime(2026, 11, 1, 1, 30, tzinfo=UTC)))
+    assert not api.routes[1].called  # 2026/09
+    assert api.routes[2].called  # 2026/10
+
+
+def test_long_rate_limit_is_an_error() -> None:
+    """`Retry-After` d'une heure : erreur tout de suite, la mise à jour ne reste pas bloquée."""
+    pauses: list[float] = []
+    with respx.mock() as router:
+        router.get(f"{API}/archives").respond(429, headers={"Retry-After": "3600"})
+        with ChessComSource(sleep=pauses.append) as source, pytest.raises(RateLimitError):
+            source.fetch_games("pionnier")
+    assert pauses == []
 
 
 # --- CLI --------------------------------------------------------------------------------

@@ -630,11 +630,12 @@ class Api:
             except CoachError as exc:
                 self._set_coach_status(coach_status_to_dict(None, pref, str(exc), "comment"))
                 if stored is not None:
-                    return stored  # nouvel essai demandé, sans succès : on garde l'ancien
-                with self._cache_lock:
-                    self._llm_down[game] = (str(exc), time.monotonic())
-                result = self._sentence_comment(analysis, ply, viewer, chess960, str(exc))
-                with self._cache_lock:
+                    result = stored  # nouvel essai demandé, sans succès : on garde l'ancien
+                else:
+                    with self._cache_lock:
+                        self._llm_down[game] = (str(exc), time.monotonic())
+                    result = self._sentence_comment(analysis, ply, viewer, chess960, str(exc))
+                with self._cache_lock:  # gardé : `speak` lit le commentaire en cache
                     current = self._analyses.get(game)
                     if current is not None and current[0] is analysis:
                         self._comments[key] = result
@@ -1210,7 +1211,11 @@ class Api:
         from chess_analyzer import update
 
         running = update.running_release()
-        notes = update.take_notes(root, running)
+        try:
+            notes = update.take_notes(root, running)
+        except OSError as exc:  # disque plein… : les mises à jour continuent
+            print(f"Nouveautés de la mise à jour : {exc}", file=sys.stderr)
+            notes = None
         if notes is not None:
             self._set_update_status(notes.to_dict())
         time.sleep(update.FIRST_CHECK_DELAY_S)
@@ -1339,8 +1344,9 @@ class Api:
         if not self._sync_lock.acquire(blocking=False):
             raise RuntimeError("Une mise à jour est déjà en cours")
         self._cancel.clear()
-        sources = self._sources_factory()
+        sources: Sequence[GameSource] = ()
         try:
+            sources = self._sources_factory()
             self._publish("sync", {"running": True, "report": None})
 
             def progress(report: SyncReport) -> None:

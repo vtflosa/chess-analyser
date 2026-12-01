@@ -5,6 +5,11 @@ import { mockApi } from "./mock.js";
 
 let backend = null;
 let isMock = false;
+let subscriptions = []; // [clé, fonction] demandés avant la connexion à Python
+// Attente de pywebview : longue dans l'application (PC lent), courte dans un navigateur, où il
+// n'arrivera jamais. WebKitGTK expose le pont de pywebview dès le début de la page.
+const APP_TIMEOUT_MS = 30000;
+const BROWSER_TIMEOUT_MS = 1500;
 
 function waitForPywebview(timeoutMs) {
   return new Promise((resolve) => {
@@ -26,14 +31,22 @@ function waitForPywebview(timeoutMs) {
 
 /** Se connecte à Python ; renvoie false si on tourne dans un simple navigateur. */
 export async function connect() {
-  const real = await waitForPywebview(1500);
+  const inApp = Boolean(window.webkit?.messageHandlers?.jsBridge);
+  const real = await waitForPywebview(inApp ? APP_TIMEOUT_MS : BROWSER_TIMEOUT_MS);
   backend = real ? window.pywebview.api : mockApi;
   isMock = !real;
+  const pending = subscriptions;
+  subscriptions = null;
+  for (const [key, callback] of pending) onState(key, callback);
   return real;
 }
 
 /** Appelle `callback(valeur)` à chaque changement de `pywebview.state[key]`. */
 export function onState(key, callback) {
+  if (subscriptions) {
+    subscriptions.push([key, callback]); // `window.pywebview` n'existe peut-être pas encore
+    return;
+  }
   if (isMock) {
     mockApi.onState(key, callback);
     return;

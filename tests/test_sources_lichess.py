@@ -17,7 +17,7 @@ import responses
 
 from chess_analyzer.models import Result, Site
 from chess_analyzer.sources import GameSource, RateLimitError, SourceError, UserNotFoundError
-from chess_analyzer.sources.lichess import LichessSource, game_from_json, main
+from chess_analyzer.sources.lichess import TIMEOUT_S, LichessSource, game_from_json, main
 
 FIXTURE = Path(__file__).parent / "fixtures" / "lichess" / "games.ndjson"
 URL = "https://lichess.org/api/games/user/joueur_h"
@@ -207,6 +207,53 @@ def test_network_error(api: responses.RequestsMock) -> None:
     api.add(responses.GET, URL, body=requests.ConnectionError("pas de réseau"))
     with pytest.raises(SourceError, match="injoignable"):
         LichessSource().fetch_games("joueur_h")
+
+
+def test_late_correspondence_games(api: responses.RequestsMock, ndjson: str) -> None:
+    """Lichess filtre sur le début des parties : celles par correspondance commencées avant
+    `since` (peut-être finies depuis) sont redemandées à part."""
+    lines = {json.loads(line)["id"]: line for line in ndjson.splitlines()}
+    api.add(responses.GET, URL, body=lines["Partie01"], content_type="application/x-ndjson")
+    api.add(responses.GET, URL, body=lines["corr0001"], content_type="application/x-ndjson")
+    since = datetime(2026, 11, 10, tzinfo=UTC)
+    games = list(LichessSource().fetch_games("joueur_h", since=since))
+    assert [g.meta.game_id for g in games] == ["Partie01", "corr0001"]
+    params = parse_qs(urlparse(api.calls[1].request.url).query)
+    assert params["perfType"] == ["correspondence"]
+    assert int(params["until"][0]) == int(since.timestamp() * 1000)
+    assert int(params["since"][0]) < int(since.timestamp() * 1000)
+
+
+def test_late_correspondence_failure_is_not_fatal(api: responses.RequestsMock, ndjson: str) -> None:
+    """Cette 2e demande refusée (429) n'empêche pas la mise à jour."""
+    api.add(responses.GET, URL, body=ndjson, content_type="application/x-ndjson")
+    api.add(responses.GET, URL, body="", status=429)
+    games = LichessSource().fetch_games("joueur_h", since=datetime(2026, 11, 1, tzinfo=UTC))
+    assert len(list(games)) == 3
+    assert len(api.calls) == 2
+
+
+def test_first_sync_is_a_single_request(api: responses.RequestsMock, ndjson: str) -> None:
+    add_export(api, ndjson)
+    list(LichessSource().fetch_games("joueur_h"))
+    assert len(api.calls) == 1
+
+
+def test_requests_have_a_timeout(
+    api: responses.RequestsMock, ndjson: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Sans délai, une connexion coupée bloquait les mises à jour jusqu'au redémarrage."""
+    add_export(api, ndjson)
+    list(LichessSource().fetch_games("joueur_h"))
+    assert api.calls[0].request.req_kwargs["timeout"] == TIMEOUT_S
+
+
+def test_truncated_json(api: responses.RequestsMock, ndjson: str) -> None:
+    """Ligne JSON coupée → `SourceError` (les autres comptes sont mis à jour quand même)."""
+    add_export(api, ndjson.splitlines()[0] + '\n{"id": "cou')
+    games = LichessSource().fetch_games("joueur_h")
+    with pytest.raises(SourceError, match="illisible"):
+        list(games)
 
 
 def test_naive_since_is_rejected() -> None:

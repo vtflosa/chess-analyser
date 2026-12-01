@@ -117,6 +117,12 @@ export function createGameScreen({ status }) {
     setPlaying(null);
   }
 
+  /**
+   * Est-on toujours sur ce coup ? Un commentaire (4 s) ou une voix qui arrive après l'avoir quitté
+   * n'est pas lu : il se lisait sur un autre coup, en coupant la lecture de celui-ci.
+   */
+  const stillOn = (ply) => state.ply === ply && !state.variation;
+
   /** Lit le commentaire du demi-coup (audio demandé à Python une fois, puis gardé). */
   async function speak(ply) {
     const meta = state.view?.meta;
@@ -130,7 +136,12 @@ export function createGameScreen({ status }) {
       try {
         const result = await api.speak(meta.site, meta.game_id, ply, viewerColor());
         if (token !== state.token) return;
+        if (state.playing === ply) return; // même lecture lancée entre-temps
         entry = { status: "ready", audio: result.audio, note: result.note };
+        if (!stillOn(ply)) {
+          state.speech.set(ply, entry); // prête pour le retour sur ce coup
+          return;
+        }
       } catch (error) {
         if (token !== state.token) return;
         state.speech.set(ply, { status: "error", error: error?.message ?? String(error) });
@@ -218,9 +229,8 @@ export function createGameScreen({ status }) {
       state.comments.set(ply, { status: "error", text: error?.message ?? String(error) });
     }
     if (state.ply === ply) renderExplain();
-    if (state.comments.get(ply).status === "done" && (await autoplayEnabled()) && token === state.token) {
-      speak(ply);
-    }
+    if (state.comments.get(ply)?.status !== "done" || !(await autoplayEnabled())) return;
+    if (token === state.token && stillOn(ply)) speak(ply);
   }
 
   function renderExplain() {
@@ -358,10 +368,34 @@ export function createGameScreen({ status }) {
     if (fen === state.liveFen || (state.analysing && !state.free)) return;
     state.liveFen = fen;
     if (state.live?.fen !== fen) state.live = null;
-    api.liveAnalyse(fen, state.view.chess960).catch((error) => {
-      state.live = { fen, error: error?.message ?? String(error) };
-      renderLive();
-    });
+    sendLive({ fen, chess960: state.view.chess960 });
+  }
+
+  let liveWanted = null; // dernière demande : { fen, chess960 }, ou { fen: null } pour arrêter
+  let liveSending = false;
+
+  /**
+   * Transmet la dernière demande à Python, **un appel à la fois**. Chaque appel a son propre
+   * thread côté Python : deux appels rapprochés (→ maintenue) pouvaient s'y doubler, et la
+   * position affichée n'était alors jamais analysée. Les positions intermédiaires sont sautées.
+   */
+  async function sendLive(wanted) {
+    liveWanted = wanted;
+    if (liveSending) return;
+    liveSending = true;
+    let sent = null;
+    while (sent !== liveWanted) {
+      sent = liveWanted;
+      try {
+        if (sent.fen === null) await api.liveStop();
+        else await api.liveAnalyse(sent.fen, sent.chess960);
+      } catch (error) {
+        if (sent !== liveWanted || sent.fen === null) continue;
+        state.live = { fen: sent.fen, error: error?.message ?? String(error) };
+        renderLive();
+      }
+    }
+    liveSending = false;
   }
 
   /** Bloc « analyse en direct » : moteur, profondeur, vitesse, temps et les lignes. */
@@ -454,6 +488,9 @@ export function createGameScreen({ status }) {
     const position = state.analysis?.positions[state.ply - 1];
     openBranch(state.ply - 1, position?.best_pv);
   }
+
+  /** Coups joués sur l'échiquier libre (il n'y a pas de partie derrière eux) ? */
+  const freeLine = () => state.free && Boolean(state.variation);
 
   /** Quitte la variante : retour au coup de la partie d'où elle a été ouverte. */
   function leaveVariation() {
@@ -683,7 +720,13 @@ export function createGameScreen({ status }) {
   return {
     async open(meta, accounts) {
       const token = reset();
-      const view = await api.openGame(meta.site, meta.game_id, null);
+      let view;
+      try {
+        view = await api.openGame(meta.site, meta.game_id, null);
+      } catch (error) {
+        if (token !== state.token) return; // partie déjà quittée
+        throw error;
+      }
       if (token !== state.token) return;
       state.free = false;
       state.view = view;
@@ -763,7 +806,7 @@ export function createGameScreen({ status }) {
       stopSpeech();
       clearTimeout(state.autoTimer);
       api.stopComments().catch(() => {}); // plus d'appels au LLM pour une partie quittée
-      api.liveStop().catch(() => {}); // Stockfish au repos sur la liste des parties
+      sendLive({ fen: null }); // Stockfish au repos sur la liste des parties
       state.liveFen = null;
       state.live = null;
       state.token += 1; // ignore l'analyse en cours
@@ -789,37 +832,48 @@ export function createGameScreen({ status }) {
      * direct relancée avec les nouveaux réglages.
      */
     settingsChanged(kind = "coach") {
+      // Depuis la liste des parties, la dernière partie ouverte ne doit pas se redessiner : ça
+      // relancerait Stockfish sur elle.
+      const shown = state.view && !$("game").hidden;
       if (kind === "board") {
         // Autre choix de flèches : la position affichée est redessinée.
-        loadArrowsMode().then(() => state.view && refreshBoard());
+        if (shown) loadArrowsMode().then(refreshBoard);
         return;
       }
       if (kind === "live") {
         // Nouveaux réglages de l'analyse en direct : la position affichée est relancée.
         state.liveFen = null;
         state.live = null;
-        if (state.view) refreshBoard();
+        if (shown) refreshBoard();
         return;
       }
       stopSpeech();
       state.speech.clear();
-      if (kind === "coach") state.comments.clear();
+      if (kind === "coach") {
+        state.comments.clear();
+        state.ready = new Set();
+      }
       if (state.view) renderExplain();
     },
     actions: {
-      first: () => goTo(0),
+      // Échiquier libre : ⏮ ⏭ et ← restent dans les coups joués (`goTo` les effacerait, il n'y a
+      // pas de partie où revenir).
+      first: () => (freeLine() ? showVariation(0) : goTo(0)),
       // Dans une variante : ← / → la parcourent ; ← depuis son début revient dans la partie.
       prev: () => {
         const v = state.variation;
         if (v && v.index > 0) showVariation(v.index - 1);
-        else goTo(state.ply - 1);
+        else if (!freeLine()) goTo(state.ply - 1);
       },
       next: () => {
         const v = state.variation;
         if (v) showVariation(v.index + 1);
         else goTo(state.ply + 1);
       },
-      last: () => goTo(state.view ? state.view.plies.length : 0),
+      last: () => {
+        if (freeLine()) showVariation(state.variation.moves.length);
+        else goTo(state.view ? state.view.plies.length : 0);
+      },
       flip: () => {
         if (!state.view) return;
         state.orientation = state.orientation === "white" ? "black" : "white";

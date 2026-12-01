@@ -239,8 +239,8 @@ def _exchange(board: chess.Board, move: chess.Move) -> tuple[int, int]:
     perte. Seules les captures légales comptent (pièces clouées exclues).
     """
     piece = board.piece_at(move.from_square)
-    if piece is None:
-        return 0, 0
+    if piece is None or board.is_castling(move):
+        return 0, 0  # roque du Chess960 (« roi sur la tour ») : sa tour n'est pas une prise
     captured = board.piece_at(move.to_square)
     gained = (
         PIECE_VALUES[captured.piece_type] if captured else (1 if board.is_en_passant(move) else 0)

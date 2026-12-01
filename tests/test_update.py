@@ -1,5 +1,6 @@
 """Tests de l'installation et des mises à jour automatiques (faux GitHub, faux pip)."""
 
+import http.client
 import io
 import json
 import sqlite3
@@ -7,7 +8,7 @@ import subprocess
 import tarfile
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
 
@@ -387,3 +388,21 @@ def test_test_server_override(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(up.SERVER_ENV, "http://127.0.0.1:8765/")
     gh = GitHub.default()
     assert (gh.api, gh.archive) == ("http://127.0.0.1:8765", "http://127.0.0.1:8765")
+
+
+def test_connection_cut_during_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Connexion coupée pendant la réponse : comme hors ligne, pas une erreur affichée."""
+
+    class Cut:
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def read(self, size: int) -> bytes:
+            raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr("urllib.request.urlopen", lambda *a, **k: Cut())
+    with pytest.raises(UpdateError, match="injoignable"):
+        up.http_get("https://exemple.invalid", {}, 10)

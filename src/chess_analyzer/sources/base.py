@@ -3,9 +3,10 @@
 Contrat de `GameSource.fetch_games(username, since)` :
 
 - renvoie un itérateur de `Game` dont l'un des joueurs est `username` ;
-- si `since` est fourni, seules les parties commencées **à partir de** `since` (inclus)
-  sont renvoyées. Une partie déjà stockée peut donc revenir : le stockage dédoublonne
-  grâce à `GameMeta.key` ;
+- si `since` est fourni, au moins toutes les parties commencées **ou finies** à partir de
+  `since` (inclus) sont renvoyées : une partie par correspondance commencée avant la dernière
+  synchronisation et finie depuis est une partie nouvelle. Une partie déjà stockée peut donc
+  revenir : le stockage dédoublonne grâce à `GameMeta.key` ;
 - l'ordre des parties n'est pas garanti ;
 - les parties sont produites au fil de l'eau (téléchargement paresseux), pour pouvoir
   afficher une progression et interrompre une longue synchronisation ;

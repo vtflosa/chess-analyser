@@ -5,8 +5,9 @@ Les parties sont rangées par archives mensuelles, selon leur date de **fin** :
 1. `GET /pub/player/{user}/games/archives` : liste des URL des mois ;
 2. `GET /pub/player/{user}/games/{AAAA}/{MM}` : parties terminées du mois.
 
-Avec `since`, les mois entièrement antérieurs sont sautés : une partie finie avant
-`since` a forcément commencé avant. Le filtre fin se fait ensuite sur la date de début.
+Avec `since`, les mois entièrement antérieurs sont sautés. Le filtre fin se fait ensuite sur la
+date de **fin** : une partie par correspondance commencée avant `since` et finie depuis est une
+partie nouvelle.
 
 Test manuel :
 
@@ -19,7 +20,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Self
 
 import httpx
@@ -46,6 +47,11 @@ DRAW_CODES = frozenset(
 # Gestion des HTTP 429 : pause par défaut (si pas d'en-tête Retry-After) et nombre d'essais.
 RATE_LIMIT_PAUSE_S = 10.0
 MAX_RETRIES = 3
+# Pause demandée plus longue : erreur tout de suite, plutôt qu'une mise à jour bloquée.
+MAX_PAUSE_S = 60.0
+# Les mois des archives ne sont pas en UTC (vu : une partie finie le 1er octobre à 1 h 29 UTC
+# rangée en septembre, sans doute l'heure du Pacifique) : marge vers l'ouest.
+ARCHIVE_MARGIN = timedelta(hours=12)
 
 _TAG_RE = re.compile(r'^\[(\w+) "(.*)"\]\s*$', re.MULTILINE)
 _ARCHIVE_RE = re.compile(r"/(\d{4})/(\d{2})$")
@@ -88,7 +94,7 @@ class ChessComSource:
         self.close()
 
     def fetch_games(self, username: str, since: datetime | None = None) -> Iterator[Game]:
-        """Produit les parties de `username` commencées à partir de `since` (inclus).
+        """Produit les parties de `username` commencées ou finies à partir de `since` (inclus).
 
         La liste des archives est demandée dès l'appel : un pseudo inconnu lève
         `UserNotFoundError` immédiatement. Les mois sont ensuite téléchargés au fil
@@ -109,9 +115,9 @@ class ChessComSource:
             for data in self._get_json(url, username).get("games", []):
                 try:
                     game = game_from_json(data)
-                except (SourceError, ValueError):
+                except (SourceError, ValueError, KeyError, TypeError, AttributeError):
                     continue  # partie incomplète : sautée, sans arrêter toute la mise à jour
-                if game is None or (since is not None and game.meta.date < since):
+                if game is None or (since is not None and _last_date(game, data) < since):
                     continue
                 yield game
 
@@ -125,7 +131,7 @@ class ChessComSource:
 
             if response.status_code == 429:
                 pause = _retry_after(response)
-                if attempt == MAX_RETRIES:
+                if attempt == MAX_RETRIES or pause > MAX_PAUSE_S:
                     raise RateLimitError(Site.CHESSCOM, retry_after=pause)
                 self._sleep(pause)
                 continue
@@ -158,8 +164,16 @@ def _keep_archive(url: str, since: datetime | None) -> bool:
     if match is None:
         return True  # format inconnu : on garde, le filtre par partie fera le tri
     month = (int(match[1]), int(match[2]))
-    since_utc = since.astimezone(UTC)
-    return month >= (since_utc.year, since_utc.month)
+    start = since.astimezone(UTC) - ARCHIVE_MARGIN
+    return month >= (start.year, start.month)
+
+
+def _last_date(game: Game, data: Mapping[str, Any]) -> datetime:
+    """Date la plus tardive connue de la partie : sa fin (`end_time`), sinon son début."""
+    end = data.get("end_time")
+    if not isinstance(end, int):
+        return game.meta.date
+    return max(game.meta.date, datetime.fromtimestamp(end, UTC))
 
 
 def game_from_json(data: Mapping[str, Any]) -> Game | None:

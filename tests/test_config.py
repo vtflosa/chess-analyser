@@ -8,7 +8,7 @@ from pathlib import Path
 import keyring
 import pytest
 from keyring.backend import KeyringBackend
-from keyring.errors import PasswordDeleteError
+from keyring.errors import KeyringLocked, PasswordDeleteError
 
 from chess_analyzer.config.secrets import (
     PROVIDERS,
@@ -282,3 +282,43 @@ def test_concurrent_updates_are_not_lost(tmp_path: Path) -> None:
     for thread in threads:
         thread.join()
     assert load_settings(path).last_player == 40
+
+
+class LockedBackend(MemoryBackend):
+    """Trousseau verrouillé (fenêtre de mot de passe fermée) ou absent."""
+
+    asked = 0
+
+    def get_password(self, service: str, username: str) -> str | None:
+        self.asked += 1
+        raise KeyringLocked("Failed to unlock the collection!")
+
+    def set_password(self, service: str, username: str, password: str) -> None:
+        raise KeyringLocked("Failed to unlock the collection!")
+
+
+def test_locked_keyring_is_like_no_key(
+    backend: MemoryBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Trousseau indisponible : comme sans clé (⚙ Paramètres s'ouvre, Claude Code répond), et on
+    ne redemande pas son mot de passe à chaque lecture. Enregistrer une clé le dit en clair."""
+    locked = LockedBackend()
+    keyring.set_keyring(locked)
+    store = KeyringStore()
+    assert store.get("gemini") is None and not store.has("groq")
+    assert locked.asked == 1
+    monkeypatch.setenv("GROQ_API_KEY", "cle-env")
+    assert store.get("groq") == "cle-env"
+    with pytest.raises(RuntimeError, match="Trousseau"):
+        store.set("gemini", "cle")
+    monkeypatch.setattr("chess_analyzer.config.secrets.KEYRING_RETRY_S", 0.0)
+    keyring.set_keyring(backend)
+    backend.store[("chess-analyzer", "gemini")] = "cle-de-test"
+    assert store.get("gemini") == "cle-de-test"  # trousseau déverrouillé depuis
+
+
+def test_unreadable_settings_file(tmp_path: Path) -> None:
+    """Fichier abîmé (pas de l'UTF-8) : valeurs par défaut, l'application démarre."""
+    path = tmp_path / "config.toml"
+    path.write_bytes(b"\xff\xfe[coach]")
+    assert load_settings(path) == Settings()

@@ -262,7 +262,7 @@ def load_settings(path: Path | None = None) -> Settings:
     path = path or default_settings_path()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, ValueError):  # TOML invalide ou octets qui ne sont pas de l'UTF-8
         return Settings()
     coach = data.get("coach") if isinstance(data.get("coach"), dict) else {}
     try:

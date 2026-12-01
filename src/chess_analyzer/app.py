@@ -21,6 +21,67 @@ ICON = WEB_DIR / "img" / "icon.png"
 PROGRAM_NAME = "chess-analyzer"
 # Attente de chaque tâche de fond à la fermeture (normalement bien moins de 0,5 s).
 SHUTDOWN_TIMEOUT_S = 2.0
+# Attente de la fin du chargement de la page avant d'envoyer les valeurs publiées trop tôt.
+LOAD_TIMEOUT_S = 10.0
+
+
+class StatePublisher:
+    """Transmet des valeurs au JavaScript via l'état partagé de la fenêtre (`window.state`).
+
+    - **Rien avant la fin du chargement de la page.** pywebview recopie tel quel l'état déjà
+      présent dans le script qu'il injecte, entre apostrophes : une apostrophe dans une valeur
+      (« jusqu'à 500 Mo » dans les nouveautés d'une mise à jour, « L'installer avec… » sans
+      Stockfish) cassait ce script, et l'application s'ouvrait sur une page morte. Les valeurs
+      sont gardées (la dernière de chaque clé) et envoyées dès que la page est chargée.
+    - **Une valeur identique à la précédente est envoyée quand même.** pywebview la saute : en
+      revenant sur une position déjà analysée, l'analyse en direct restait sur « … » et
+      l'échiquier libre rouvert n'avait ni flèches ni évaluation.
+    - **Plus rien dès que la fenêtre se ferme** : pywebview attendrait pour toujours la réponse
+      d'une page qui n'existe plus, et la fermeture attendrait ce thread (10 s mesurées).
+    - Ne lève jamais d'exception : les tâches de fond qui publient ne doivent pas s'arrêter.
+    """
+
+    def __init__(self, closing: threading.Event) -> None:
+        self._closing = closing
+        self._window: Any = None
+        self._lock = threading.Lock()
+        # Valeurs publiées avant le chargement de la page ; `None` une fois qu'il est fini.
+        self._early: dict[str, Any] | None = {}
+
+    def attach(self, window: Any) -> None:
+        """Fenêtre de l'application (créée après les services qui publient)."""
+        self._window = window
+        window.events.loaded += self._page_loaded
+
+    def __call__(self, key: str, value: Any) -> None:
+        with self._lock:
+            if self._early is not None:
+                self._early[key] = value
+                return
+        self._send(key, value)
+
+    def _page_loaded(self) -> None:
+        # pywebview appelle les fonctions de `loaded` juste avant de noter la page chargée.
+        self._window.events.loaded.wait(LOAD_TIMEOUT_S)
+        while True:
+            with self._lock:
+                if not self._early:
+                    self._early = None
+                    return
+                key = next(iter(self._early))
+                value = self._early.pop(key)
+            self._send(key, value)
+
+    def _send(self, key: str, value: Any) -> None:
+        if self._closing.is_set():
+            return
+        state = self._window.state
+        if isinstance(state, dict):
+            dict.pop(state, key, None)  # sans passer par la page : la valeur sera envoyée
+        try:
+            setattr(state, key, value)
+        except Exception as exc:  # noqa: BLE001 — affichage seulement : la tâche continue
+            print(f"Publication de « {key} » impossible : {exc}", file=sys.stderr)
 
 
 def leave() -> None:
@@ -94,14 +155,7 @@ def main(argv: list[str] | None = None) -> int:
         if windows:
             windows[0].destroy()
 
-    def publish(key: str, value: Any) -> None:
-        """Transmet une valeur au JavaScript via l'état partagé de la fenêtre.
-
-        Plus rien dès que la fenêtre se ferme : pywebview attendrait pour toujours la réponse
-        d'une page qui n'existe plus, et la fermeture attendrait ce thread (10 s mesurées).
-        """
-        if windows and not closing.is_set():
-            setattr(windows[0].state, key, value)
+    publish = StatePublisher(closing)
 
     # Le service d'analyse démarre une fois la fenêtre affichée et s'arrête à sa fermeture.
     service = AnalysisService(args.db, publish=publish)
@@ -139,6 +193,7 @@ def main(argv: list[str] | None = None) -> int:
             background_color="#161512",
         )
     )
+    publish.attach(windows[0])
     windows[0].events.closing += closing.set
     windows[0].events.closed += service.shutdown
     windows[0].events.closed += live.shutdown

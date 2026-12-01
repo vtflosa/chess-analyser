@@ -16,12 +16,13 @@ import itertools
 import os
 import sys
 from collections.abc import Iterator, Mapping
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import berserk
 import requests
 from berserk.exceptions import ApiError, ResponseError
+from requests.adapters import HTTPAdapter
 
 from chess_analyzer.models import Game, GameMeta, Result, Site
 from chess_analyzer.sources.base import (
@@ -43,6 +44,12 @@ SUPPORTED_VARIANTS = frozenset({"standard", "chess960", "fromPosition"})
 # elles passent le filtre. `SUPPORTED_VARIANTS` reste vérifié par sécurité.
 PERF_TYPES = "ultraBullet,bullet,blitz,rapid,classical,correspondence,chess960"
 
+# Lichess filtre `since` sur le **début** de la partie : une partie par correspondance commencée
+# avant la dernière partie connue et finie depuis n'y est jamais. On redemande donc, à chaque
+# mise à jour, les parties par correspondance commencées dans les mois qui précèdent.
+CORRESPONDENCE_PERF = "correspondence"
+CORRESPONDENCE_WINDOW = timedelta(days=180)
+
 # Statuts sans intérêt pour l'analyse (aucun coup joué) ou parties non terminées.
 SKIPPED_STATUSES = frozenset({"created", "started", "aborted", "noStart"})
 
@@ -51,6 +58,20 @@ UNKNOWN_RESULT_STATUSES = frozenset({"unknownFinish"})
 
 # Pause conseillée par Lichess après un HTTP 429.
 RATE_LIMIT_PAUSE_S = 60.0
+
+# Délais (connexion, attente de données) : requests n'en a pas par défaut. Connexion coupée sans
+# prévenir (mise en veille, wifi) : sans eux, la mise à jour attendait pour toujours et aucune
+# autre ne pouvait être lancée avant de redémarrer l'application.
+TIMEOUT_S = (15.0, 60.0)
+
+
+class _TimeoutAdapter(HTTPAdapter):
+    """Transport HTTP avec un délai par défaut (berserk n'en donne pas)."""
+
+    def send(self, request: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = TIMEOUT_S
+        return super().send(request, **kwargs)
 
 
 class LichessSource:
@@ -71,6 +92,7 @@ class LichessSource:
         if client is None:
             session = berserk.TokenSession(token) if token else requests.Session()
             session.headers["User-Agent"] = user_agent
+            session.mount("https://", _TimeoutAdapter())
             client = berserk.Client(session=session)
         self._client = client
 
@@ -80,31 +102,51 @@ class LichessSource:
         return Site.LICHESS
 
     def fetch_games(self, username: str, since: datetime | None = None) -> Iterator[Game]:
-        """Produit les parties terminées de `username` commencées à partir de `since`.
+        """Produit les parties terminées de `username` commencées à partir de `since`, et celles
+        par correspondance commencées avant mais peut-être finies depuis.
 
         La première requête est faite dès l'appel : un pseudo inconnu lève
         `UserNotFoundError` immédiatement. Les parties abandonnées avant le début
         et les variantes non gérées sont ignorées.
         """
         check_since(since)
+        # - 1 ms : avec `perfType`, Lichess exclut la partie commencée pile à `since`
+        # (inclusive sans filtre) ; notre contrat veut `since` inclus.
+        start = berserk.utils.to_millis(since) - 1 if since else None
+        raw = self._export(username, PERF_TYPES, since=start)
+        # On lit le premier élément tout de suite pour déclencher la requête HTTP.
+        first = next(raw, None)
+        games = iter(()) if first is None else _to_games(itertools.chain([first], raw))
+        if since is None:
+            return games
+        return itertools.chain(games, self._late_correspondence(username, since))
+
+    def _export(
+        self, username: str, perf_type: str, since: int | None, until: int | None = None
+    ) -> Iterator[Mapping[str, Any]]:
         stream = self._client.games.export_by_player(
             username,
             as_pgn=False,
-            # - 1 ms : avec `perfType`, Lichess exclut la partie commencée pile à `since`
-            # (inclusive sans filtre) ; notre contrat veut `since` inclus.
-            since=berserk.utils.to_millis(since) - 1 if since else None,
+            since=since,
+            until=until,
             pgn_in_json=True,
             opening=True,
             evals=True,
             clocks=True,
-            perf_type=PERF_TYPES,  # type: ignore[arg-type]
+            perf_type=perf_type,  # type: ignore[arg-type]
         )
-        raw = _translate_errors(stream, username)
-        # On lit le premier élément tout de suite pour déclencher la requête HTTP.
-        first = next(raw, None)
-        if first is None:
-            return iter(())
-        return _to_games(itertools.chain([first], raw))
+        return _translate_errors(stream, username)
+
+    def _late_correspondence(self, username: str, since: datetime) -> Iterator[Game]:
+        """Parties par correspondance commencées avant `since` (peut-être finies depuis) ; celles
+        déjà connues sont dédoublonnées par la base. Un échec (429…) n'empêche pas la mise à
+        jour : la demande est refaite à la suivante."""
+        until = berserk.utils.to_millis(since)
+        start = berserk.utils.to_millis(since - CORRESPONDENCE_WINDOW)
+        try:
+            yield from _to_games(self._export(username, CORRESPONDENCE_PERF, start, until))
+        except SourceError:
+            return
 
 
 def _translate_errors(stream: Iterator[Any], username: str) -> Iterator[Mapping[str, Any]]:
@@ -119,13 +161,15 @@ def _translate_errors(stream: Iterator[Any], username: str) -> Iterator[Mapping[
         raise SourceError(f"Erreur Lichess : {exc}") from exc
     except (ApiError, requests.RequestException) as exc:
         raise SourceError(f"Lichess injoignable : {exc}") from exc
+    except ValueError as exc:  # ligne JSON coupée ou page d'erreur
+        raise SourceError(f"Réponse Lichess illisible : {exc}") from exc
 
 
 def _to_games(raw: Iterator[Mapping[str, Any]]) -> Iterator[Game]:
     for data in raw:
         try:
             game = game_from_json(data)
-        except (SourceError, ValueError):
+        except (SourceError, ValueError, KeyError, TypeError, AttributeError):
             continue  # partie incomplète : sautée, sans arrêter toute la mise à jour
         if game is not None:
             yield game

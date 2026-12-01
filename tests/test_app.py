@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import threading
 import types
 from pathlib import Path
 from typing import Any, Self
@@ -9,7 +10,7 @@ from typing import Any, Self
 import pytest
 
 from chess_analyzer import __version__
-from chess_analyzer.app import WEB_DIR, main
+from chess_analyzer.app import WEB_DIR, StatePublisher, main
 
 
 def test_version_option(capsys: pytest.CaptureFixture[str]) -> None:
@@ -57,6 +58,72 @@ class FakeEvent:
         for handler in self.handlers:
             assert handler() is not False  # `False` annulerait la fermeture
 
+    def wait(self, timeout: float) -> bool:
+        return True
+
+
+class FakeState(dict):  # type: ignore[type-arg]
+    """État partagé de pywebview : une valeur identique à la précédente n'est pas envoyée."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[tuple[str, Any]] = []
+
+    def __setattr__(self, key: str, value: Any) -> None:
+        if key == "sent":
+            super().__setattr__(key, value)
+        elif key not in self or self[key] != value:
+            self[key] = value
+            self.sent.append((key, value))
+
+
+def fake_window(state: Any) -> Any:
+    names = ("loaded", "closing", "closed")
+    events = types.SimpleNamespace(**{name: FakeEvent() for name in names})
+    return types.SimpleNamespace(state=state, events=events)
+
+
+def test_nothing_is_sent_before_the_page_is_loaded() -> None:
+    """pywebview recopie l'état entre apostrophes dans le script de la page : une valeur avec une
+    apostrophe publiée avant le chargement donnait une page morte."""
+    closing = threading.Event()
+    publish, window = StatePublisher(closing), fake_window(FakeState())
+    publish("background", {"error": "L'installer avec…"})  # avant même la fenêtre
+    publish.attach(window)
+    publish("update", {"titles": ["cache audio jusqu'à 500 Mo"]})
+    publish("background", {"error": None})
+    assert window.state.sent == [] and not window.state
+    window.events.loaded.fire()
+    assert sorted(window.state.sent) == [  # la dernière valeur de chaque clé
+        ("background", {"error": None}),
+        ("update", {"titles": ["cache audio jusqu'à 500 Mo"]}),
+    ]
+    publish("live", {"fen": "x"})
+    assert window.state.sent[-1] == ("live", {"fen": "x"})
+
+
+def test_the_same_value_is_sent_again() -> None:
+    """Position revue : le même résultat doit être renvoyé à la page (pywebview le sautait)."""
+    publish, window = StatePublisher(threading.Event()), fake_window(FakeState())
+    publish.attach(window)
+    window.events.loaded.fire()
+    publish("live", {"fen": "x", "done": True})
+    publish("live", {"fen": "x", "done": True})
+    assert len(window.state.sent) == 2
+
+
+def test_publishing_never_fails() -> None:
+    """Une erreur de la page n'arrête pas la tâche de fond qui publie."""
+
+    class Broken(dict):  # type: ignore[type-arg]
+        def __setattr__(self, key: str, value: Any) -> None:
+            raise RuntimeError("page fermée")
+
+    publish, window = StatePublisher(threading.Event()), fake_window(Broken())
+    publish.attach(window)
+    window.events.loaded.fire()
+    publish("live", {})
+
 
 def test_nothing_is_published_to_a_closing_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -73,9 +140,7 @@ def test_nothing_is_published_to_a_closing_window(
         def __setattr__(self, key: str, value: Any) -> None:
             published.append(key)
 
-    window = types.SimpleNamespace(
-        state=State(), events=types.SimpleNamespace(closing=FakeEvent(), closed=FakeEvent())
-    )
+    window = fake_window(State())
     apis: list[Any] = []
     init = api_module.Api.__init__
 
@@ -84,6 +149,7 @@ def test_nothing_is_published_to_a_closing_window(
         apis.append(self)
 
     def start(*args: Any, **kwargs: Any) -> None:
+        window.events.loaded.fire()
         apis[0]._publish("speech", {})
         window.events.closing.fire()
         apis[0]._publish("live", {})

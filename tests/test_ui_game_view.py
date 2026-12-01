@@ -133,7 +133,12 @@ def test_analysis_view_arrows_and_markers() -> None:
         name = "test"
 
         def analyse(
-            self, f: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+            self,
+            f: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
         ) -> PositionAnalysis:
             lines = {
                 fen: (

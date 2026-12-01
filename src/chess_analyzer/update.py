@@ -34,6 +34,7 @@ CLI : `python -m chess_analyzer.update --install | --check | --rollback | --stat
 import argparse
 import contextlib
 import fcntl
+import http.client
 import io
 import json
 import os
@@ -106,7 +107,8 @@ def http_get(url: str, headers: dict[str, str], max_bytes: int) -> bytes:
         if exc.code in (403, 429):
             raise UpdateError("GitHub limite les requêtes, nouvel essai plus tard") from exc
         raise UpdateError(f"GitHub a répondu {exc.code} ({url})") from exc
-    except (OSError, ValueError) as exc:  # URLError, délai dépassé, adresse invalide
+    # URLError, délai dépassé, adresse invalide, connexion coupée pendant la réponse
+    except (OSError, ValueError, http.client.HTTPException) as exc:
         raise UpdateError(f"GitHub injoignable ({exc})") from exc
     if len(data) > max_bytes:
         raise UpdateError(f"réponse trop grosse ({url})")

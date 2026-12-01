@@ -291,3 +291,17 @@ def test_pool_without_stockfish() -> None:
     """Sans Stockfish, le pool lève `EngineNotFoundError`."""
     with pytest.raises(EngineNotFoundError):
         eng.open_engines(2)
+
+
+@pytest.mark.engine
+def test_chess960_positions(engine: StockfishEngine) -> None:
+    """Chess960 : position de départ acceptée, roque donné « roi sur la tour ». Sans ça, aucune
+    partie de Chess960 ne pouvait être analysée (« Position illégale »)."""
+    start = chess.Board.from_chess960_pos(333).fen()
+    assert engine.analyse(start, depth=4, chess960=True).lines
+    with pytest.raises(ValueError, match="illégale"):
+        engine.analyse(start, depth=4)
+    castle = chess.Board("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", chess960=True)
+    lines = engine.analyse(castle.fen(), depth=6, multipv=60, chess960=True).lines
+    moves = {line.pv[0] for line in lines}
+    assert {"e1h1", "e1a1"} <= moves and not {"e1g1", "e1c1"} <= moves

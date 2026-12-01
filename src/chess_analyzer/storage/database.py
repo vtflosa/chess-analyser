@@ -41,6 +41,7 @@ import os
 import sqlite3
 import sys
 import threading
+import time
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -243,8 +244,7 @@ class GameDatabase:
         try:
             self._conn.execute("PRAGMA foreign_keys = ON")
             if str(path) != ":memory:":
-                # WAL : un worker peut lire pendant qu'un autre écrit.
-                self._conn.execute("PRAGMA journal_mode = WAL")
+                self._enable_wal()
             self._migrate()
         except sqlite3.DatabaseError as exc:
             self._conn.close()
@@ -269,6 +269,25 @@ class GameDatabase:
     def schema_version(self) -> int:
         """Version du schéma (`PRAGMA user_version`)."""
         return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
+    def _enable_wal(self) -> None:
+        """Journal WAL : un worker peut lire pendant qu'un autre écrit.
+
+        SQLite n'attend pas (`BUSY_TIMEOUT_S`) pour changer de journal : sur une base toute
+        neuve, plusieurs threads l'ouvrent en même temps et certains échouaient (« database is
+        locked », 3 premiers lancements sur 100). Un à la fois, et nouvel essai si un autre
+        processus a la base.
+        """
+        deadline = time.monotonic() + BUSY_TIMEOUT_S
+        with _MIGRATION_LOCK:
+            while True:
+                try:
+                    self._conn.execute("PRAGMA journal_mode = WAL")
+                    return
+                except sqlite3.OperationalError:
+                    if time.monotonic() > deadline:
+                        raise
+                time.sleep(0.05)
 
     def _migrate(self) -> None:
         version = self.schema_version

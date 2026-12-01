@@ -259,3 +259,66 @@ def test_no_request_is_lost_when_the_wait_expires() -> None:
         assert rec.final.wait(5)
         time.sleep(0.0018)
     analyzer.shutdown()
+
+
+class CrashedSearch:
+    """Recherche d'un Stockfish arrêté en cours de route : même `stop` échoue (python-chess)."""
+
+    def __iter__(self) -> Any:
+        raise chess.engine.EngineTerminatedError("engine process died unexpectedly")
+
+    def stop(self) -> None:
+        raise chess.engine.EngineTerminatedError("engine event loop dead")
+
+
+def test_engine_crash_does_not_kill_the_live_analysis() -> None:
+    """Stockfish arrêté (manque de mémoire…) : erreur affichée, et la position suivante est
+    analysée avec un nouveau moteur. Avant, plus rien jusqu'au redémarrage."""
+
+    class Crashed(FakeLiveEngine):
+        def analysis(self, *args: Any, **kwargs: Any) -> Any:
+            return CrashedSearch()
+
+    rec = Recorder()
+    engines = iter([Crashed(), FakeLiveEngine(depths=2)])
+    analyzer = LiveAnalyzer(
+        LiveSettings(time_s=8, lines=2, threads=2, hash_mb=32),
+        lambda settings: next(engines),
+        on_update=rec.update,
+        on_busy=rec.on_busy,
+        on_error=rec.errors.append,
+    )
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.errors)
+    assert "arrêté" in rec.errors[0]
+    analyzer.request(AFTER_E4)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+
+
+def test_unexpected_error_does_not_kill_the_live_analysis() -> None:
+    """Toute autre erreur est affichée sans arrêter le thread."""
+    engine = FakeLiveEngine(depths=2)
+    analyzer, rec = make(engine)
+    failures = iter([True])
+
+    def configure_fails(*args: Any, **kwargs: Any) -> Any:
+        if next(failures, False):
+            raise RuntimeError("inattendu")
+        return FakeLiveEngine.analysis(engine, *args, **kwargs)
+
+    engine.analysis = configure_fails  # type: ignore[method-assign]
+    analyzer.request(chess.STARTING_FEN)
+    wait_until(lambda: rec.errors)
+    analyzer.request(AFTER_E4)
+    assert rec.final.wait(5)
+    analyzer.shutdown()
+
+
+def test_request_while_the_engine_has_crashed() -> None:
+    """Demander une autre position quand Stockfish vient de s'arrêter n'échoue pas."""
+    analyzer, _ = make(FakeLiveEngine())
+    analyzer._search = CrashedSearch()  # type: ignore[assignment]
+    analyzer.request(AFTER_E4)
+    analyzer.stop()
+    analyzer.shutdown()

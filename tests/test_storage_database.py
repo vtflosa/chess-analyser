@@ -1,6 +1,7 @@
 """Tests de la base SQLite des parties."""
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
@@ -580,3 +581,20 @@ def test_unanalysed_games(db: GameDatabase, games: list[Game]) -> None:
     db.save_report_summary(Site.LICHESS, "l2", make_report())
     assert [m.game_id for m in db.unanalysed_games(limit=2)] == ["x1", "c1"]
     assert db.count_unanalysed() == 3
+
+
+def test_opening_a_new_database_waits_for_the_journal(tmp_path: Path) -> None:
+    """Premier lancement : plusieurs threads ouvrent la base toute neuve. Passer au journal WAL
+    pendant qu'un autre l'utilise échouait aussitôt (« database is locked »)."""
+    path = tmp_path / "games.sqlite"
+    other = sqlite3.connect(path, check_same_thread=False)
+    other.execute("CREATE TABLE t (x)")
+    other.execute("BEGIN IMMEDIATE")  # écriture réservée : SQLite n'attend pas, il échoue
+    timer = threading.Timer(0.3, other.rollback)
+    timer.start()
+    try:
+        with GameDatabase(path) as db:
+            assert db.schema_version == SCHEMA_VERSION
+    finally:
+        timer.join()
+        other.close()

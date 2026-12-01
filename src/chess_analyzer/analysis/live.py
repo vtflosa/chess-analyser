@@ -19,6 +19,7 @@ Test manuel :
 """
 
 import argparse
+import contextlib
 import os
 import sys
 import threading
@@ -103,6 +104,13 @@ class _Request:
 
 
 UpdateCallback = Callable[[LiveUpdate], None]
+
+
+def _stop(search: LiveSearch) -> None:
+    """Arrête une recherche ; sans effet si Stockfish s'est arrêté (python-chess lèverait une
+    exception, qui tuait le thread de l'analyse en direct ou faisait échouer la demande)."""
+    with contextlib.suppress(chess.engine.EngineError):
+        search.stop()
 
 
 class LiveAnalyzer:
@@ -203,7 +211,7 @@ class LiveAnalyzer:
         `_cond`)."""
         self._cancelled = True
         if self._search is not None:
-            self._search.stop()
+            _stop(self._search)
 
     # --- Thread de travail -------------------------------------------------------------------
 
@@ -232,6 +240,10 @@ class LiveAnalyzer:
                     self._on_error(str(exc))
                 except ValueError as exc:  # FEN invalide
                     self._on_error(f"Position invalide : {exc}")
+                except Exception as exc:  # noqa: BLE001 — le thread doit survivre
+                    # Sans lui, plus aucune analyse en direct jusqu'au redémarrage.
+                    self._close_engine()
+                    self._on_error(f"Analyse en direct : {exc}")
                 finally:
                     with self._cond:
                         self._current = None
@@ -281,7 +293,7 @@ class LiveAnalyzer:
             self._search = search
             interrupted = self._cancelled or self._stopping
         if interrupted:
-            search.stop()
+            _stop(search)
 
         lines: dict[int, EngineLine] = {}
         last: LiveUpdate | None = None
@@ -314,10 +326,10 @@ class LiveAnalyzer:
                 if now - published >= self._min_interval_s:
                     published = now
                     self._on_update(last)
-        except (chess.engine.EngineError, chess.engine.EngineTerminatedError) as exc:
+        except chess.engine.EngineError as exc:
             raise EngineError(f"Stockfish s'est arrêté pendant l'analyse : {exc}") from exc
         finally:
-            search.stop()
+            _stop(search)
             with self._cond:
                 self._search = None
                 interrupted = self._cancelled or self._stopping

@@ -609,3 +609,16 @@ def test_forget_voice(tmp_path: Path) -> None:
     speaker.forget_voice(PIPER.piper_voice)
     assert cache.get(SpeechEngine.PIPER, PIPER.piper_voice, "Bonjour") is None
     assert speaker._synthesizers == {}
+
+
+def test_edge_unexpected_error_is_a_speech_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Toute erreur d'edge-tts (même imprévue) laisse la place à la voix locale."""
+    import edge_tts
+
+    class Unexpected:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            raise KeyError("service modifié")
+
+    monkeypatch.setattr(edge_tts, "Communicate", Unexpected)
+    with pytest.raises(SpeechError, match="service modifié"):
+        EdgeSynthesizer("fr-FR-DeniseNeural").synthesize("Bonjour")

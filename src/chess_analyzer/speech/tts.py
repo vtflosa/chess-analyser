@@ -99,26 +99,19 @@ class EdgeSynthesizer:
     def synthesize(self, text: str) -> SpeechAudio:
         if not edge_available():
             raise SpeechError("edge-tts n'est pas installé")
-        import aiohttp
-        import edge_tts
-
-        # ValueError : nom de voix refusé par edge-tts (format invalide).
-        errors = (
-            edge_tts.exceptions.EdgeTTSException,
-            aiohttp.ClientError,
-            TimeoutError,
-            OSError,
-            ValueError,
-        )
         with tempfile.TemporaryDirectory(prefix="chess_analyzer-tts-") as tmp:
             path = Path(tmp) / "commentaire.mp3"
             try:
+                import edge_tts
+
                 communicate = edge_tts.Communicate(
                     text, self.voice, connect_timeout=10, receive_timeout=EDGE_TIMEOUT_S
                 )
                 communicate.save_sync(str(path))
                 data = path.read_bytes()
-            except errors as exc:
+            # Réseau, service qui change, nom de voix refusé (ValueError)… : la liste n'est pas
+            # fermée, et toute autre erreur privait de la lecture au lieu de passer à Piper.
+            except Exception as exc:
                 raise SpeechError(f"edge-tts : {exc or type(exc).__name__}") from exc
         if not data:
             raise SpeechError("edge-tts : aucun son reçu")

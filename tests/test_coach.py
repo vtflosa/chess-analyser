@@ -45,7 +45,12 @@ class Engine:
     name = "test"
 
     def analyse(
-        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        self,
+        fen: str,
+        depth: int | None = None,
+        time_s: float | None = None,
+        multipv: int = 2,
+        chess960: bool = False,
     ) -> PositionAnalysis:
         lines = {
             FEN: (EngineLine(1, Score(cp=300), ("f3e5",), 10),),

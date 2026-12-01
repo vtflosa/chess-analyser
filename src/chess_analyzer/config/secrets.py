@@ -9,10 +9,15 @@ commande `claude` installée (voir `coach/claude_code.py`).
 """
 
 import os
+import sys
+import time
 from dataclasses import dataclass
 from typing import Protocol
 
 SERVICE = "chess-analyzer"
+# Trousseau indisponible (absent, resté verrouillé) : on ne le redemande pas avant cette durée.
+# Chaque lecture ferait réapparaître la fenêtre de mot de passe du trousseau.
+KEYRING_RETRY_S = 300.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,18 +101,34 @@ class KeyringStore:
 
     def __init__(self, service: str = SERVICE) -> None:
         self._service = service
+        self._unavailable_since: float | None = None
 
     def get(self, provider_id: str) -> str | None:
-        import keyring
-
         p = provider(provider_id)
         if not p.needs_key:
             return None
-        key = keyring.get_password(self._service, p.id)
-        return key or (os.environ.get(p.env_var) if p.env_var else None) or None
+        return self._stored(p.id) or (os.environ.get(p.env_var) if p.env_var else None) or None
+
+    def _stored(self, provider_id: str) -> str | None:
+        """Clé du trousseau. Trousseau absent ou resté verrouillé : `None`, comme sans clé (sinon
+        ⚙ Paramètres ne s'ouvrait pas et Claude Code, sans clé, ne répondait pas non plus)."""
+        import keyring
+
+        since = self._unavailable_since
+        if since is not None and time.monotonic() - since < KEYRING_RETRY_S:
+            return None
+        try:
+            key = keyring.get_password(self._service, provider_id)
+        except Exception as exc:  # noqa: BLE001 — KeyringError, ou celles de D-Bus selon le système
+            self._unavailable_since = time.monotonic()
+            print(f"Trousseau indisponible : {exc}", file=sys.stderr)
+            return None
+        self._unavailable_since = None
+        return key
 
     def set(self, provider_id: str, key: str) -> None:
         import keyring
+        from keyring.errors import KeyringError
 
         if not provider(provider_id).needs_key:
             raise ValueError(f"{provider(provider_id).label} n'a pas de clé API")
@@ -115,16 +136,22 @@ class KeyringStore:
         if not key:
             self.delete(provider_id)
             return
-        keyring.set_password(self._service, provider(provider_id).id, key)
+        try:
+            keyring.set_password(self._service, provider(provider_id).id, key)
+        except KeyringError as exc:
+            raise RuntimeError(f"Trousseau du système indisponible : {exc}") from exc
+        self._unavailable_since = None
 
     def delete(self, provider_id: str) -> None:
         import keyring
-        from keyring.errors import PasswordDeleteError
+        from keyring.errors import KeyringError, PasswordDeleteError
 
         try:
             keyring.delete_password(self._service, provider(provider_id).id)
         except PasswordDeleteError:
             pass  # déjà absente
+        except KeyringError as exc:
+            raise RuntimeError(f"Trousseau du système indisponible : {exc}") from exc
 
     def has(self, provider_id: str) -> bool:
         return bool(self.get(provider_id))

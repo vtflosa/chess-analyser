@@ -1,5 +1,6 @@
 """Tests du service d'analyse (priorité, arrière-plan, pause, arrêt), avec de faux moteurs."""
 
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -14,7 +15,7 @@ from conftest import FakeEngine, GameFactory
 from chess_analyzer.analysis.engine import EngineError, EngineNotFoundError
 from chess_analyzer.analysis.game_analyzer import AnalysisCancelled
 from chess_analyzer.models import Site
-from chess_analyzer.storage.database import GameDatabase
+from chess_analyzer.storage.database import DatabaseError, GameDatabase
 from chess_analyzer.ui.analysis_service import AnalysisService
 
 # 12 demi-coups (aller-retour des cavaliers, sans quintuple répétition).
@@ -261,7 +262,12 @@ class CrashingEngine(FakeEngine):
         self.crash = False
 
     def analyse(
-        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        self,
+        fen: str,
+        depth: int | None = None,
+        time_s: float | None = None,
+        multipv: int = 2,
+        chess960: bool = False,
     ) -> Any:
         if self.crash:
             raise EngineError("Stockfish s'est arrêté pendant l'analyse")
@@ -507,4 +513,80 @@ def test_slow_page_does_not_hold_the_engines(db_path: Path) -> None:
     service.analyse_now(Site.LICHESS, "g1")
     assert time.monotonic() - started < 1.0  # 13 × 0,15 s = 2 s si chacune était attendue
     assert seen[-1] == 13 and seen == sorted(seen) and len(seen) < 13
+    service.shutdown()
+
+
+def test_unexpected_error_on_a_game_does_not_block_the_others(
+    db_path: Path, service_factory: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Erreur inattendue sur une partie : elle est sautée. Avant, l'arrière-plan s'arrêtait et la
+    reprenait en premier à chaque fois, sans jamais analyser les suivantes."""
+    from chess_analyzer.ui import analysis_service as module
+
+    original = module.GameAnalyzer.analyse_game_detailed
+
+    def analyse(self: Any, game: Any, *args: Any, **kwargs: Any) -> Any:
+        if game.meta.game_id == "g4":
+            raise KeyError("inattendu")
+        return original(self, game, *args, **kwargs)
+
+    monkeypatch.setattr(module.GameAnalyzer, "analyse_game_detailed", analyse)
+    service, _ = service_factory()
+    service.start()
+    wait_until(lambda: analysed(db_path) == 3)
+
+
+def test_analysis_is_shown_even_if_it_cannot_be_kept(
+    service_factory: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Disque plein ou base occupée : la partie ouverte est affichée quand même."""
+
+    def full(*args: Any, **kwargs: Any) -> None:
+        raise sqlite3.OperationalError("database or disk is full")
+
+    monkeypatch.setattr(GameDatabase, "save_report_summary", full)
+    service, _ = service_factory()
+    service.set_paused(True)
+    assert len(service.analyse_now(Site.LICHESS, "g1").report.moves) == 12
+
+
+def test_thread_restarts_after_a_database_error(
+    service_factory: Callable[..., Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Base occupée au démarrage du thread : la partie suivante le relance, au lieu d'attendre
+    pour toujours."""
+    from chess_analyzer.ui import analysis_service as module
+
+    service, _ = service_factory()
+    service.set_paused(True)
+    real = module.GameDatabase
+
+    def busy(path: Any) -> Any:
+        if threading.current_thread().name == "analyse":
+            raise DatabaseError("database is locked")
+        return real(path)
+
+    monkeypatch.setattr(module, "GameDatabase", busy)
+    with pytest.raises(DatabaseError):
+        service.analyse_now(Site.LICHESS, "g1")
+    monkeypatch.setattr(module, "GameDatabase", real)
+    assert service.analyse_now(Site.LICHESS, "g1").report.moves
+
+
+def test_engine_is_tried_again_after_a_sync(db_path: Path, publish: Recorder) -> None:
+    """Stockfish qui n'a pas démarré (PC trop chargé) : réessayé après la mise à jour suivante ;
+    l'arrière-plan restait arrêté jusqu'à l'ouverture d'une partie."""
+    starts = iter([False])
+
+    def engines() -> list[FakeEngine]:
+        if not next(starts, True):
+            raise EngineError("Impossible de démarrer Stockfish")
+        return [FakeEngine()]
+
+    service = AnalysisService(db_path, engines, publish, depth=8)
+    service.start()
+    wait_until(lambda: service.status()["error"] is not None)
+    service.wake()
+    wait_until(lambda: analysed(db_path) == 4)
+    assert service.status()["error"] is None
     service.shutdown()

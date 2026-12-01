@@ -613,3 +613,13 @@ def test_report_counts_missed() -> None:
     assert report.white.count_missed(MissKind.CAPTURE) == 1
     assert report.white.count_missed(MissKind.OPPORTUNITY) == 0
     assert report.black.missed == {}
+
+
+def test_chess960_castling_is_not_a_capture() -> None:
+    """Roque du Chess960 (« roi sur la tour ») : sa propre tour comptait comme une prise, et
+    roquer passait pour « gagner une tour » (prise manquée)."""
+    board = chess.Board("4k3/8/8/8/8/8/8/R3K2R w KQ - 0 1", chess960=True)
+    castle = chess.Move.from_uci("e1h1")
+    assert board.is_castling(castle)
+    assert cl.material_won(board, castle) == 0
+    assert cl.material_sacrificed(board, castle) == 0

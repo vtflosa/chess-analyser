@@ -106,9 +106,10 @@ async function openGame(meta) {
   $("game").hidden = false;
   game.shown();
   try {
-    await game.open(meta, state.accounts);
+    await game.open(meta, viewAccounts());
     game.shown();
   } catch (error) {
+    showHome(); // sinon l'écran reste sur la partie précédente
     status(errorText(error), true);
   }
 }
@@ -128,6 +129,7 @@ async function openFreeBoard() {
     await game.openFree();
     game.shown();
   } catch (error) {
+    showHome();
     status(errorText(error), true);
   }
 }
@@ -246,7 +248,11 @@ $("account-select").addEventListener("change", async (event) => {
   state.filter = value ? Number(value) : null;
   renderAccounts();
   api.setLastPlayer(state.filter).catch(() => {});
-  await loadGames();
+  try {
+    await loadGames();
+  } catch (error) {
+    status(errorText(error), true);
+  }
   autoSync();
 });
 
@@ -255,6 +261,12 @@ function currentAccounts() {
   const player = state.players.find((p) => p.player_id === state.filter);
   return player ? player.accounts : state.accounts;
 }
+
+/**
+ * Comptes d'où l'on regarde une partie, par priorité : ceux du compte affiché d'abord. Une partie
+ * entre deux comptes enregistrés s'affichait toujours vue du premier (résultat, précision).
+ */
+const viewAccounts = () => [...currentAccounts(), ...state.accounts];
 
 /** Met à jour les comptes affichés, sauf ceux mis à jour il y a moins de 5 min. */
 function autoSync(accounts = currentAccounts()) {
@@ -303,19 +315,26 @@ $("account-form").addEventListener("submit", async (event) => {
 
 // --- Liste des parties -------------------------------------------------------------------
 
+let listToken = 0;
+
 async function loadGames({ append = false } = {}) {
+  const token = ++listToken;
   const offset = append ? state.loaded : 0;
   const { key, descending } = state.sort;
   const { total, games } = await api.listGames(state.filter, PAGE_SIZE, offset, key, descending);
+  // Autre compte, autre tri ou 2e clic sur « Charger plus » entre-temps : réponse périmée.
+  if (token !== listToken) return;
   state.total = total;
   state.loaded = offset + games.length;
-  home.render(games, state.accounts, { append });
+  home.render(games, viewAccounts(), { append });
   $("games-count").textContent = total ? `${total} partie${total > 1 ? "s" : ""}` : "";
   $("load-more").hidden = state.loaded >= total;
   $("games-empty").hidden = total > 0;
 }
 
-$("load-more").addEventListener("click", () => loadGames({ append: true }));
+$("load-more").addEventListener("click", () => {
+  loadGames({ append: true }).catch((error) => status(errorText(error), true));
+});
 
 /** Flèche ▲ ▼ sur la colonne triée (`aria-sort`, dessinée en CSS). */
 function renderSort() {

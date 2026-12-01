@@ -25,6 +25,7 @@ Publications (via `publish`, branché sur `window.state`) :
 Python pur, sans pywebview : testé avec de faux moteurs.
 """
 
+import sqlite3
 import sys
 import threading
 import time
@@ -44,7 +45,7 @@ from chess_analyzer.analysis.game_analyzer import (
     build_analysis,
 )
 from chess_analyzer.models import Game, GameAnalysis, GameMeta, Site
-from chess_analyzer.storage.database import GameDatabase
+from chess_analyzer.storage.database import DatabaseError, GameDatabase
 from chess_analyzer.ui.serialize import summary_to_dict
 
 Publish = Callable[[str, Any], None]
@@ -224,9 +225,11 @@ class AnalysisService:
         self._publish_status()
 
     def wake(self) -> None:
-        """Signale de nouvelles parties (après une synchro) : l'arrière-plan reprend."""
+        """Signale de nouvelles parties (après une synchro) : l'arrière-plan reprend. Stockfish
+        qui n'avait pas démarré (PC trop chargé, pas encore installé) est réessayé."""
         with self._cond:
             self._idle = False
+            self._error = None
             self._cond.notify_all()
 
     def status(self) -> dict[str, Any]:
@@ -258,7 +261,18 @@ class AnalysisService:
     # --- Thread de travail ------------------------------------------------------------
 
     def _run(self) -> None:
-        self._db = GameDatabase(self._db_path)
+        try:
+            self._db = GameDatabase(self._db_path)
+        except Exception as exc:  # noqa: BLE001 — base occupée, illisible…
+            # Le thread sera relancé à la prochaine partie ouverte, au lieu de la laisser
+            # attendre pour toujours.
+            print(f"Analyse impossible : {exc}", file=sys.stderr)
+            with self._cond:
+                self._thread = None
+                pending, self._priority = self._priority, None
+            if pending is not None:
+                pending.future.set_exception(exc)
+            return
         try:
             self._publish_status()
             while True:
@@ -285,13 +299,16 @@ class AnalysisService:
                 if request is not None:
                     self._handle_priority(request)
                 else:
+                    skipped = len(self._skipped)
                     try:
                         self._background_step()
                     except Exception as exc:  # noqa: BLE001 — le thread doit survivre
                         # Sans lui, la prochaine partie ouverte attendrait pour toujours.
                         print(f"Analyse d'arrière-plan : {exc}", file=sys.stderr)
                         with self._cond:
-                            self._idle = True  # reprise au prochain `wake`
+                            # Partie sautée : on passe à la suivante. Autre erreur (base
+                            # occupée…) : reprise au prochain `wake`.
+                            self._idle = len(self._skipped) == skipped
                             self._background_running = False
                 self._last_used = time.monotonic()
         finally:
@@ -352,7 +369,11 @@ class AnalysisService:
                 game, self._depth, on_progress=progress, should_stop=stop
             )
             publisher.close()  # la dernière progression passe avant le résultat
-            self._save(game.meta, analysis)
+            try:
+                self._save(game.meta, analysis)
+            except (ValueError, sqlite3.Error) as exc:
+                # Compte retiré entre-temps, disque plein… : l'analyse est affichée quand même.
+                print(f"Analyse non gardée : {exc}", file=sys.stderr)
             request.future.set_result(analysis)
         except Exception as exc:  # noqa: BLE001 — toute erreur est transmise à `analyse_now`
             if isinstance(exc, EngineError) and self._engines is not None:
@@ -406,9 +427,16 @@ class AnalysisService:
                 )
 
         try:
-            analysis = GameAnalyzer(engines).analyse_game_detailed(
-                game, self._depth, should_stop=stop
-            )
+            try:
+                analysis = GameAnalyzer(engines).analyse_game_detailed(
+                    game, self._depth, should_stop=stop
+                )
+            except (AnalysisCancelled, EngineError, ValueError):
+                raise
+            except Exception:  # erreur inattendue : affichée par `_run`
+                # Sautée pour la session, sinon elle bloquerait toutes les parties suivantes.
+                self._skipped.add(meta.key)
+                raise
         except AnalysisCancelled:  # pause, partie ouverte ou analyse en direct : reprise plus tard
             with self._cond:
                 self._background_running = False
@@ -459,4 +487,9 @@ class AnalysisService:
         )
 
     def _publish_status(self) -> None:
-        self._publish("background", self.status())
+        try:
+            status = self.status()
+        except (sqlite3.Error, DatabaseError) as exc:  # base occupée : affichage seulement
+            print(f"État de l'analyse : {exc}", file=sys.stderr)
+            return
+        self._publish("background", status)

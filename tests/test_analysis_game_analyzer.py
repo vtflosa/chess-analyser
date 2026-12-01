@@ -36,7 +36,12 @@ class ScriptedEngine:
         self.calls: list[tuple[str, int | None, int]] = []
 
     def analyse(
-        self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+        self,
+        fen: str,
+        depth: int | None = None,
+        time_s: float | None = None,
+        multipv: int = 2,
+        chess960: bool = False,
     ) -> PositionAnalysis:
         self.calls.append((fen, depth, multipv))
         board = chess.Board(fen)
@@ -246,7 +251,12 @@ def test_parallel_engines_are_not_shared() -> None:
             self.overlap = False
 
         def analyse(
-            self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+            self,
+            fen: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
         ) -> PositionAnalysis:
             if not self.busy.acquire(blocking=False):
                 self.overlap = True
@@ -284,7 +294,12 @@ def test_parallel_engine_error_is_propagated() -> None:
 
     class BrokenEngine(ScriptedEngine):
         def analyse(
-            self, fen: str, depth: int | None = None, time_s: float | None = None, multipv: int = 2
+            self,
+            fen: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
         ) -> PositionAnalysis:
             raise RuntimeError("moteur planté")
 
@@ -335,3 +350,85 @@ def test_previous_move_is_used_for_missed_opportunity() -> None:
     assert report.moves[5].category is MoveCategory.BLUNDER  # 3... Nf6
     # Qxf7 prend un pion (gain < 2) : ce n'est pas une prise manquée, mais une occasion manquée.
     assert report.moves[6].missed is MissKind.OPPORTUNITY
+
+
+CHESS960 = (
+    '[Variant "Chess960"]\n[SetUp "1"]\n'
+    '[FEN "nrqbkrbn/pppppppp/8/8/8/8/PPPPPPPP/NRQBKRBN w KQkq - 0 1"]\n\n'
+    "1. f3 f6 2. Bf2 Bf7 3. O-O O-O *\n"
+)
+
+
+@pytest.mark.parametrize("engines", [1, 2])
+def test_chess960_is_passed_to_the_engines(engines: int) -> None:
+    """Une partie de Chess960 demande au moteur les règles du Chess960 ; pas les autres."""
+    seen: list[bool] = []
+
+    class Engine(ScriptedEngine):
+        def analyse(
+            self,
+            fen: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
+        ) -> PositionAnalysis:
+            seen.append(chess960)
+            board = chess.Board(fen, chess960=chess960)
+            assert board.is_valid()
+            move = next(iter(board.legal_moves)).uci()
+            return PositionAnalysis(fen, 1, "x", (EngineLine(1, Score(cp=0), (move,), 1),))
+
+    analyzer = GameAnalyzer([Engine() for _ in range(engines)])
+    report = analyzer.analyse_pgn(CHESS960)
+    assert [m.san for m in report.moves][-2:] == ["O-O", "O-O"]
+    assert seen == [True] * 7
+    seen.clear()
+    analyzer.analyse_pgn("1. e4 e5 *")
+    assert seen == [False] * 3
+
+
+# Fou contre fou de même couleur : nulle pour python-chess, mais la partie continue (Chess.com).
+DEAD_DRAW = (
+    '[SetUp "1"]\n[FEN "8/8/4k3/8/3b4/8/4KB2/8 w - - 0 1"]\n\n1. Kd3 Kd5 2. Bg1 Bc5 1/2-1/2\n'
+)
+
+
+def test_game_that_goes_on_after_a_dead_draw() -> None:
+    """Elle était impossible à analyser (« la position avant le coup doit avoir une analyse »)."""
+
+    class Engine(ScriptedEngine):
+        def analyse(
+            self,
+            fen: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
+        ) -> PositionAnalysis:
+            assert chess.Board(fen).is_game_over()
+            return PositionAnalysis(fen, 0, "x", ())  # comme StockfishEngine
+
+    analysis = GameAnalyzer(Engine()).analyse_pgn_detailed(DEAD_DRAW)
+    assert [m.san for m in analysis.report.moves] == ["Kd3", "Kd5", "Bg1", "Bc5"]
+    assert all(m.accuracy == 100 and m.best_move == m.uci for m in analysis.report.moves)
+    assert analysis.positions[0].score == Score(cp=0)
+    assert analysis.positions[-1].lines == ()  # vraie fin de la partie
+
+
+def test_missing_analysis_is_still_an_error() -> None:
+    """Une position jouable sans analyse (moteur défaillant) reste refusée."""
+
+    class Engine(ScriptedEngine):
+        def analyse(
+            self,
+            fen: str,
+            depth: int | None = None,
+            time_s: float | None = None,
+            multipv: int = 2,
+            chess960: bool = False,
+        ) -> PositionAnalysis:
+            return PositionAnalysis(fen, 0, "x", ())
+
+    with pytest.raises(ValueError, match="analyse"):
+        GameAnalyzer(Engine()).analyse_pgn("1. e4 e5 *")

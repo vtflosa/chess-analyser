@@ -32,6 +32,7 @@ import sys
 import threading
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from typing import Protocol
 
@@ -43,12 +44,14 @@ from chess_analyzer.analysis.classify import build_report, evaluate_move, mark_b
 from chess_analyzer.analysis.stockfish_install import STOCKFISH_VERSION
 from chess_analyzer.models import (
     FAULT_CATEGORIES,
+    EngineLine,
     Game,
     GameAnalysis,
     GameReport,
     MoveCategory,
     MoveEval,
     PositionAnalysis,
+    Score,
 )
 
 QUICK_DEPTH = 14
@@ -78,6 +81,7 @@ class PositionAnalyser(Protocol):
         depth: int | None = None,
         time_s: float | None = None,
         multipv: int = MULTIPV,
+        chess960: bool = False,
     ) -> PositionAnalysis: ...
 
 
@@ -121,6 +125,21 @@ def _boards(parsed: chess.pgn.Game) -> tuple[list[chess.Move], list[chess.Board]
     return moves, boards
 
 
+def _continued(
+    position: PositionAnalysis, board: chess.Board, move: chess.Move
+) -> PositionAnalysis:
+    """Analyse d'une position d'où la partie a continué avec `move`.
+
+    Les sites n'arrêtent pas toujours la partie là où python-chess la dit nulle (fou contre fou
+    de même couleur chez Chess.com, 75 coups) : le moteur n'y donne rien, et toute la partie
+    était impossible à analyser. La position vaut 0,00 et le coup joué est le meilleur.
+    """
+    if position.lines or not board.is_game_over(claim_draw=False):
+        return position
+    line = EngineLine(1, Score(cp=0), (move.uci(),), 0)
+    return replace(position, lines=(line,))
+
+
 def build_analysis(
     pgn: str,
     positions: Sequence[PositionAnalysis],
@@ -137,6 +156,10 @@ def build_analysis(
     if [b.fen() for b in boards] != [p.fen for p in positions]:
         raise ValueError("Ces positions ne sont pas celles de la partie")
     white_elo, black_elo = elos if elos is not None else pgn_elos(parsed)
+    positions = [
+        *(_continued(p, b, m) for p, b, m in zip(positions, boards, moves, strict=False)),
+        positions[-1],
+    ]
     evals: list[MoveEval] = []
     for i, move in enumerate(moves):
         previous = evals[-1] if evals else None
@@ -229,17 +252,19 @@ class GameAnalyzer:
         joueur au trait) ; par défaut, ceux des balises `WhiteElo` / `BlackElo` du PGN.
         """
         _, boards = _boards(read_pgn(pgn))
+        chess960 = boards[0].chess960
         fens = [b.fen() for b in boards]
         if len(self._engines) == 1:
-            analyses = self._analyse_sequential(fens, depth, on_progress, should_stop)
+            analyses = self._analyse_sequential(fens, depth, chess960, on_progress, should_stop)
         else:
-            analyses = self._analyse_parallel(fens, depth, on_progress, should_stop)
+            analyses = self._analyse_parallel(fens, depth, chess960, on_progress, should_stop)
         return build_analysis(pgn, analyses, depth, elos=elos)
 
     def _analyse_sequential(
         self,
         fens: list[str],
         depth: int,
+        chess960: bool,
         on_progress: ProgressCallback | None,
         should_stop: StopCallback | None,
     ) -> list[PositionAnalysis]:
@@ -248,7 +273,9 @@ class GameAnalyzer:
         for done, fen in enumerate(fens, 1):
             if should_stop and should_stop():
                 raise AnalysisCancelled("Analyse interrompue")
-            analyses.append(engine.analyse(fen, depth=depth, multipv=self._multipv))
+            analyses.append(
+                engine.analyse(fen, depth=depth, multipv=self._multipv, chess960=chess960)
+            )
             if on_progress:
                 on_progress(done, len(fens))
         return analyses
@@ -257,6 +284,7 @@ class GameAnalyzer:
         self,
         fens: list[str],
         depth: int,
+        chess960: bool,
         on_progress: ProgressCallback | None,
         should_stop: StopCallback | None,
     ) -> list[PositionAnalysis]:
@@ -274,7 +302,7 @@ class GameAnalyzer:
                 raise AnalysisCancelled("Analyse interrompue")
             engine = free.get()
             try:
-                result = engine.analyse(fen, depth=depth, multipv=self._multipv)
+                result = engine.analyse(fen, depth=depth, multipv=self._multipv, chess960=chess960)
             finally:
                 free.put(engine)
             with lock:
@@ -297,7 +325,9 @@ class GameAnalyzer:
 # --- CLI --------------------------------------------------------------------------------
 
 
-def format_report(report: GameReport, headers: dict[str, str] | None = None) -> str:
+def format_report(
+    report: GameReport, headers: dict[str, str] | None = None, chess960: bool = False
+) -> str:
     """Rapport lisible dans le terminal : coups, puis bilan de chaque camp."""
     headers = headers or {}
     out: list[str] = []
@@ -315,7 +345,8 @@ def format_report(report: GameReport, headers: dict[str, str] | None = None) -> 
         label = m.category.label + (f" ({m.fault.label.lower()})" if m.fault else "")
         line = f"{number:>6} {m.san + m.category.symbol:<10} {after:>7}  {label}"
         if m.severity in FAULT_CATEGORIES:
-            best = chess.Board(m.fen_before).san(chess.Move.from_uci(m.best_move))
+            before = chess.Board(m.fen_before, chess960=chess960)
+            best = before.san(chess.Move.from_uci(m.best_move))
             line += f" (meilleur : {best})"
         out.append(line)
 
@@ -371,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
                 print("Erreur : partie introuvable dans la base", file=sys.stderr)
                 return 1
             pgn = game.pgn
-        headers = dict(read_pgn(pgn).headers)
+        parsed = read_pgn(pgn)
+        headers, chess960 = dict(parsed.headers), parsed.board().chess960
     except (OSError, ValueError, DatabaseError) as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 1
@@ -386,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"\nErreur : {exc}", file=sys.stderr)
         return 1
     print(file=sys.stderr)
-    print(format_report(report, headers))
+    print(format_report(report, headers, chess960))
     return 0
 
 

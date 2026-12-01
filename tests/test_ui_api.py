@@ -1453,7 +1453,9 @@ def test_stored_fallback_comment_can_be_asked_again(
         raise CoachError("quota dépassé")
 
     monkeypatch.setattr(coach, "comment", broken)
+    api._comments.clear()  # partie rouverte : pas encore relu
     assert api.comment("lichess", "l1", 3, retry=True)["provider"] == "groq"
+    assert api.speak("lichess", "l1", 3)["audio"]  # gardé : il peut être lu
     monkeypatch.setattr(coach, "comment", original)
     coach.answer = ("gemini", "gemini/test")
     assert api.comment("lichess", "l1", 3, retry=True)["provider"] == "gemini"
@@ -1797,3 +1799,16 @@ def test_shutdown_stops_the_standard_audio(
     wait_until(lambda: api._prepare_thread is None)
     assert sum(len(s.texts) for s in synths) < 26
     assert not list((tmp_path / "audio").rglob("*.part"))
+
+
+def test_sync_is_possible_after_a_source_failure(db_path: Path) -> None:
+    """Source impossible à créer : l'erreur est dite, et les mises à jour suivantes ne sont pas
+    refusées (« une mise à jour est déjà en cours ») jusqu'au redémarrage."""
+
+    def broken() -> list[InMemorySource]:
+        raise OSError("certificats illisibles")
+
+    api = Api(db_path, sources_factory=broken)
+    for _ in range(2):
+        with pytest.raises(OSError, match="certificats"):
+            api.sync([ACCOUNTS[0]])

@@ -199,6 +199,7 @@ export function createSettings({ status, onChange }) {
       )
       .join("");
     renderChain(settings);
+    const restoreKeys = typedKeys();
     $("providers").innerHTML = settings.providers
       .map((p) =>
         p.needs_key === false
@@ -222,6 +223,28 @@ export function createSettings({ status, onChange }) {
         </div>`,
       )
       .join("");
+    restoreKeys();
+  }
+
+  /**
+   * Clés en cours de saisie : la fin du test des clés (4 s ou plus) redessine les fournisseurs et
+   * effaçait ce qu'on venait de taper. Renvoie la fonction qui les remet en place.
+   */
+  function typedKeys() {
+    const input = (id) => $("providers").querySelector(`[data-provider="${id}"] input`);
+    const typed = [...$("providers").querySelectorAll("[data-provider] input")].map((i) => ({
+      id: i.closest("[data-provider]").dataset.provider,
+      value: i.value,
+      focused: i === document.activeElement,
+    }));
+    return () => {
+      for (const { id, value, focused } of typed) {
+        const field = input(id);
+        if (!field) continue;
+        field.value = value;
+        if (focused) field.focus();
+      }
+    };
   }
 
   /** Chaîne de modèles dans l'ordre d'essai, avec ↑ ↓ pour la réordonner. */
@@ -246,6 +269,11 @@ export function createSettings({ status, onChange }) {
       })
       .join("");
   }
+
+  // Fenêtre fermée sans enregistrer : la clé tapée ne reste pas dans la page.
+  dialog.addEventListener("close", () => {
+    for (const field of $("providers").querySelectorAll("input")) field.value = "";
+  });
 
   async function refresh() {
     render(await api.getSettings());
@@ -391,6 +419,7 @@ export function createSettings({ status, onChange }) {
     try {
       renderCache(await api.clearCache());
       status("Cache disque vidé.");
+      onChange("coach"); // les commentaires affichés ne sont plus en cache : leur lecture échouait
     } catch (error) {
       status(error?.message ?? String(error), true);
     } finally {
