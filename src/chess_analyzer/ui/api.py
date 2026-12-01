@@ -86,6 +86,13 @@ from chess_analyzer.ui.game_view import (
     play_line,
     position_view,
 )
+from chess_analyzer.ui.recent_preparer import (
+    RECENT_GAMES,
+    AiUnavailable,
+    GameKey,
+    RecentPreparer,
+    Step,
+)
 from chess_analyzer.ui.serialize import (
     account_to_dict,
     chain_alerts,
@@ -122,6 +129,7 @@ FALLBACK_LABEL = "Phrase du coup (IA indisponible)"
 EDGE_INSTALL_HINT = 'pip install -e "."'
 SourcesFactory = Callable[[], Sequence[GameSource]]
 CommentKey = tuple[Site, str, int, CoachStyle, str | None]
+AccountKey = tuple[Site, str]
 
 
 def default_sources() -> list[GameSource]:
@@ -227,6 +235,19 @@ class Api:
         # Un verrou par commentaire : la tâche de fond et une demande de l'utilisateur ne
         # demandent jamais deux fois le même commentaire au LLM.
         self._comment_locks: dict[CommentKey, threading.Lock] = {}
+        # Dernières parties préparées à l'avance, sans les avoir ouvertes.
+        self._started_at = datetime.now(UTC)
+        self._recent_lock = threading.Lock()  # un choix des parties à la fois
+        self._screen_lock = threading.Lock()
+        self._on_game = False  # une partie est ouverte (sous `_recent_lock`)
+        self._screen_seq = 0.0  # dernier écran annoncé par la page
+        self._recent = RecentPreparer(
+            self._load_recent,
+            self._advance_comment,
+            self._advance_audio,
+            self._publish,
+            LLM_RETRY_S,
+        )
         self._check_lock = threading.Lock()
         self._check: tuple[float, dict[str, Any]] | None = None  # (instant, résultat)
         self._check_token = object()  # remplacé quand une clé ou l'ordre change
@@ -239,7 +260,7 @@ class Api:
         if live is not None:
             live.bind(self._live_update, self._live_busy, self._live_error)
         if analysis is not None:
-            analysis.bind(lambda: self._stored("games", PRUNE_EVERY_GAMES))
+            analysis.bind(self._analysis_stored)
         self._set_audio_limits(CacheBudget(load_settings(settings_path).cache_mb))
 
     def _db(self) -> GameDatabase:
@@ -293,6 +314,7 @@ class Api:
             self._comments.clear()
             self._comment_locks.clear()
             self._viewers.clear()
+        self._refresh_recent()
         if self._analysis is not None:
             self._publish("background", self._analysis.status())
         return {"deleted_games": deleted}
@@ -366,15 +388,28 @@ class Api:
             analysis = self._analysis.analyse_now(parsed_site, game_id)
         except AnalysisCancelled:
             return None
+        with self._cache_lock:  # rouverte : l'IA est réessayée, y compris sur les coups où la
+            # phrase l'a remplacée (leurs verrous restent : un commentaire peut être en cours)
+            self._llm_down.pop((parsed_site, game_id), None)
+            for key in [k for k in self._comments if k[:2] == (parsed_site, game_id)]:
+                if "fallback_error" in self._comments[key]:
+                    del self._comments[key]
+        analysis = self._keep_analysis(game.meta, analysis, chess960)
+        return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960, game.meta)
+
+    def _keep_analysis(
+        self, meta: GameMeta, analysis: GameAnalysis, chess960: bool
+    ) -> GameAnalysis:
+        """Garde l'analyse en mémoire pour les commentaires ; renvoie l'objet gardé."""
+        game = meta.key
         with self._cache_lock:
-            self._llm_down.pop((parsed_site, game_id), None)  # rouverte : l'IA est réessayée
-            previous = self._analyses.get((parsed_site, game_id))
+            previous = self._analyses.get(game)
             if previous is not None and previous[0] == analysis:
                 # Analyse gardée en base : la même. On garde l'objet, donc aussi les
                 # commentaires en cours de calcul (sinon redemandés à l'IA).
                 analysis = previous[0]
-            self._analyses[(parsed_site, game_id)] = (analysis, game.meta, chess960)
-            self._analyses.move_to_end((parsed_site, game_id))
+            self._analyses[game] = (analysis, meta, chess960)
+            self._analyses.move_to_end(game)
             while len(self._analyses) > KEPT_ANALYSES:
                 evicted, _ = self._analyses.popitem(last=False)
                 self._forget_game(*evicted)
@@ -389,8 +424,8 @@ class Api:
                 for old, new in zip(before, analysis.report.moves, strict=False)
                 if _comment_facts(old) == _comment_facts(new)
             }
-            self._forget_game(parsed_site, game_id, keep=unchanged)
-        return {"site": site, "game_id": game_id} | analysis_view(analysis, chess960, game.meta)
+            self._forget_game(*game, keep=unchanged)
+        return analysis
 
     def _forget_game(self, site: Site, game_id: str, keep: set[int] | None = None) -> None:
         """Oublie les commentaires d'une partie et leurs verrous (sous `_cache_lock`).
@@ -550,13 +585,14 @@ class Api:
         ply: int,
         viewer: str | None = None,
         retry: bool = False,
+        advance: bool = False,
     ) -> dict[str, Any]:
         """Un seul calcul à la fois par commentaire (tâche de fond ou utilisateur)."""
         key = self._comment_key(site, game_id, ply, viewer)
         with self._cache_lock:
             lock = self._comment_locks.setdefault(key, threading.Lock())
         with lock:  # si la tâche de fond le génère déjà, on attend son résultat (en cache)
-            return self._compute_comment(key, retry)
+            return self._compute_comment(key, retry, advance)
 
     def _sentence_comment(
         self,
@@ -583,7 +619,9 @@ class Api:
             result |= {"provider_label": FALLBACK_LABEL, "fallback_error": error, "retry": True}
         return result
 
-    def _compute_comment(self, key: CommentKey, retry: bool = False) -> dict[str, Any]:
+    def _compute_comment(
+        self, key: CommentKey, retry: bool = False, advance: bool = False
+    ) -> dict[str, Any]:
         """Commentaire d'un demi-coup d'une partie analysée (mis en cache).
 
         Coup théorique, meilleur, très bien ou bon coup : la phrase du coup (`provider` =
@@ -591,13 +629,18 @@ class Api:
         réseau, pas de coach), la phrase du coup le remplace et la partie est notée « IA
         indisponible » : les coups suivants prennent la phrase sans rappeler le LLM, jusqu'à
         un nouvel essai demandé (`retry`, clic sur 💬).
+
+        `advance` (préparation à l'avance) : le modèle privilégié seul ; s'il ne répond pas,
+        `AiUnavailable` et rien n'est gardé ni noté : l'IA sera demandée à l'ouverture.
         """
         parsed_site, game_id, ply, style, viewer = key
         game = (parsed_site, game_id)
         with self._cache_lock:
             cached = self._comments.get(key)
             kept = self._analyses.get(game)
-        if cached and not (retry and cached.get("retry")):
+        if cached and not (
+            (retry and cached.get("retry")) or (advance and "fallback_error" in cached)
+        ):
             return cached
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
@@ -617,6 +660,8 @@ class Api:
             retry and stored.get("retry") and self._coach is not None
         ):
             result = stored
+        elif advance and (self._coach is None or self._down_reason(game) is not None):
+            raise AiUnavailable("IA indisponible")
         elif self._coach is None:
             result = self._sentence_comment(analysis, ply, viewer, chess960, "aucun coach")
         elif not retry and (reason := self._down_reason(game)) is not None:
@@ -626,8 +671,10 @@ class Api:
             preferred = self._coach.preferred()
             pref = (preferred.provider, preferred.model) if preferred else None
             try:
-                response = self._coach.comment(request)
+                response = self._coach.comment(request, only_preferred=advance)
             except CoachError as exc:
+                if advance:
+                    raise AiUnavailable(str(exc)) from exc
                 self._set_coach_status(coach_status_to_dict(None, pref, str(exc), "comment"))
                 if stored is not None:
                     result = stored  # nouvel essai demandé, sans succès : on garde l'ancien
@@ -741,17 +788,134 @@ class Api:
             kept = self._analyses.get((_parse_site(site), game_id))
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
-        mine = [m for m in kept[0].report.moves if m.is_white == (color == "white")]
-        plies = [m.ply for m in mine if m.category not in STANDARD_CATEGORIES]
-        plies += [m.ply for m in mine if m.category in STANDARD_CATEGORIES]
+        plies = [step.ply for step in self._player_steps(kept[0], color)]
         with self._cache_lock:
             self._viewers[(_parse_site(site), game_id)] = color
         self._preparer.start(site, game_id, plies)
         return {"plies": plies}
 
+    @staticmethod
+    def _player_steps(analysis: GameAnalysis, color: str) -> list[Step]:
+        """Coups du camp `color` à préparer : ceux que l'IA commente d'abord, puis les autres."""
+        mine = [m for m in analysis.report.moves if m.is_white == (color == "white")]
+        steps = [Step(m.ply, m.category not in STANDARD_CATEGORIES) for m in mine]
+        return sorted(steps, key=lambda s: not s.ai)  # tri stable : ordre de la partie gardé
+
     def stop_comments(self) -> None:
         """Arrête la préparation en tâche de fond (retour à la liste) ; le prêt reste en cache."""
         self._preparer.stop()
+
+    # --- Dernières parties préparées à l'avance (`recent_preparer.py`) ---------------------------
+
+    def set_screen(self, screen: str, seq: float) -> None:
+        """Écran affiché : « game » (une partie est ouverte : la préparation à l'avance lui laisse
+        la place), « home » ou « free » (elle reprend).
+
+        `seq` croît à chaque annonce : deux appels de la page tournent dans deux threads et
+        peuvent se doubler ; un écran plus ancien que le dernier connu est ignoré.
+        """
+        with self._screen_lock:
+            if seq <= self._screen_seq:
+                return
+            self._screen_seq = seq
+            if screen == "game":
+                self._recent.suspend()
+                with self._recent_lock:
+                    self._on_game = True
+                    if self._analysis is not None:
+                        # L'analyse en direct interromprait sans cesse ces parties, qui
+                        # repartiraient chaque fois de zéro : reprises au retour à la liste.
+                        self._analysis.prefer([])
+                return
+            with self._recent_lock:
+                self._on_game = False
+            self._recent.resume()
+        self._refresh_recent()
+
+    def prepare_recent(self) -> None:
+        """Choisit (à nouveau) les parties à préparer : compte affiché changé, ou rien à
+        télécharger au démarrage."""
+        self._refresh_recent()
+
+    def set_prepare(self, enabled: bool) -> dict[str, Any]:
+        """Active ou coupe la préparation à l'avance (⚙ Paramètres)."""
+        update_settings(lambda s: replace(s, prepare=bool(enabled)), self._settings_path)
+        self._refresh_recent()
+        return self.get_settings()
+
+    def _shown_accounts(self, db: GameDatabase) -> tuple[list[AccountKey], list[AccountKey]]:
+        """Comptes affichés (tous si « Tous les comptes ») et tous les comptes, affichés
+        d'abord : on regarde une partie depuis le premier qui l'a jouée (`viewAccounts` du JS)."""
+        players = db.list_players()
+        last = self.get_last_player()
+        everyone = [a for p in players for a in p.accounts]
+        shown = next((p.accounts for p in players if p.player_id == last), everyone)
+        return shown, [*shown, *everyone]
+
+    def _refresh_recent(self) -> None:
+        """Parties à préparer (choix de Florian) : la dernière du compte affiché et celles
+        arrivées depuis le démarrage, les `RECENT_GAMES` plus récentes."""
+        if self._analysis is None or self._closing.is_set():
+            return
+        with self._recent_lock:
+            settings = load_settings(self._settings_path)
+            keys: list[GameKey] = []
+            try:
+                if settings.prepare:
+                    with self._db() as db:
+                        shown, _ = self._shown_accounts(db)
+                        recent = db.recent_games(shown, self._started_at, RECENT_GAMES)
+                        keys = [meta.key for meta in recent]
+            except (sqlite3.Error, DatabaseError) as exc:
+                print(f"Préparation à l'avance : {exc}", file=sys.stderr)
+                return
+            speech = settings.speech
+            voice = speech.edge_voice if speech.engine is SpeechEngine.EDGE else speech.piper_voice
+            self._recent.set_targets(keys, (settings.coach_style, speech.engine, voice))
+            self._analysis.prefer([] if self._on_game else keys)
+
+    def _analysis_stored(self, key: GameKey) -> None:
+        self._recent.notify(key)
+        self._stored("games", PRUNE_EVERY_GAMES)
+
+    def _load_recent(self, key: GameKey) -> list[Step] | None:
+        """Coups à préparer d'une partie ; `None` si elle n'est pas encore analysée."""
+        assert self._analysis is not None
+        with self._db() as db:
+            game = db.get_game(*key)
+            if game is None:
+                raise LookupError("Partie introuvable")
+            _, accounts = self._shown_accounts(db)
+        analysis = self._analysis.kept_analysis(*key)
+        if analysis is None:
+            return None
+        colors = (game.meta.color_of(name) for site, name in accounts if site is game.meta.site)
+        color = next(filter(None, colors), "white")
+        analysis = self._keep_analysis(game.meta, analysis, read_pgn(game.pgn).board().chess960)
+        with self._cache_lock:
+            self._viewers[key] = color
+        return self._player_steps(analysis, color)
+
+    def _advance_comment(self, key: GameKey, ply: int) -> dict[str, Any]:
+        with self._cache_lock:
+            viewer = self._viewers.get(key)
+        return self._comment(str(key[0]), key[1], ply, viewer, advance=True)
+
+    def _advance_audio(self, comment: dict[str, Any]) -> None:
+        """Voix d'un commentaire préparé à l'avance : sur disque seulement, et sans
+        `_speech_lock` (une synthèse lente ferait attendre une lecture demandée)."""
+        if self._speaker is None:
+            return
+        keep, phrase = self._audio_kind(comment)
+        speech = load_settings(self._settings_path).speech
+        self._speaker.prepare_one(comment["text"], speech, keep, phrase)
+
+    def _audio_kind(self, comment: dict[str, Any]) -> tuple[bool, bool]:
+        """`(keep, phrase)` de `Speaker.speak`. Phrase générale fixe : gardée pour toujours
+        (pré-générée au démarrage) ; phrase propre au coup : dossier des phrases, réutilisées
+        d'une partie à l'autre ; commentaire de l'IA : cache des commentaires."""
+        keep = comment["text"] in self._general_texts
+        return keep, not keep and comment.get("provider") == STANDARD_PROVIDER
 
     def _background_audio(self, site: str, game_id: str, ply: int) -> None:
         """Voix d'un commentaire préparé ; sautée si la voix Piper n'est pas installée."""
@@ -791,11 +955,7 @@ class Api:
             self._speaker.update(speech)
             self._speaker.on_download = self._download_progress(speech.piper_voice)
             try:
-                # Phrase générale fixe : gardée pour toujours (pré-générée au démarrage) ;
-                # phrase propre au coup : dossier des phrases, réutilisées d'une partie à
-                # l'autre ; commentaire de l'IA : cache des commentaires.
-                keep = comment["text"] in self._general_texts
-                phrase = not keep and comment.get("provider") == STANDARD_PROVIDER
+                keep, phrase = self._audio_kind(comment)
                 audio = self._speaker.speak(comment["text"], keep=keep, phrase=phrase)
             finally:
                 self._publish("speech", {"status": "idle"})
@@ -853,6 +1013,7 @@ class Api:
                 }
                 for p in PROVIDERS
             ],
+            "prepare": settings.prepare,
             "speech": self._speech_settings(settings),
             "sound": {"move": settings.sound.move, "volume": settings.sound.volume},
             "board": {
@@ -1075,12 +1236,15 @@ class Api:
         """Vide le cache disque (sauf l'audio standard) et les caches en mémoire ; renvoie
         l'occupation. Les analyses seront refaites et l'IA réinterrogée."""
         self._preparer.stop()
+        self._recent.clear()  # sinon tout serait refait aussitôt ; repris plus tard
         with self._maintenance_lock:
             if self._speaker is not None and self._speaker.cache is not None:
                 self._speaker.cache.clear()
             with self._db() as db:
                 db.clear_cache()
                 db.compact()
+            if self._analysis is not None:
+                self._analysis.cache_cleared()
             with self._cache_lock:
                 self._comments.clear()
                 self._positions.clear()
@@ -1134,6 +1298,7 @@ class Api:
     def shutdown(self) -> None:
         """Arrête les tâches de fond (fermeture de l'application)."""
         self._closing.set()
+        self._recent.shutdown(1.0)
         self._preparer.shutdown(1.0)
 
     def set_coach_style(self, style: str) -> dict[str, Any]:
@@ -1323,6 +1488,7 @@ class Api:
         """Met en pause ou relance l'analyse d'arrière-plan ; renvoie son état."""
         if self._analysis is None:
             raise RuntimeError("Analyse indisponible")
+        self._recent.set_paused(bool(paused))
         self._analysis.set_paused(bool(paused))
         return self._analysis.status()
 
@@ -1350,6 +1516,13 @@ class Api:
             self._publish("sync", {"running": True, "report": None})
 
             def progress(report: SyncReport) -> None:
+                # Analyse des parties dès leur arrivée, sans attendre les autres comptes. Les
+                # dernières ne sont connues qu'à la fin du compte (Chess.com envoie les plus
+                # anciennes d'abord).
+                if report.added and self._analysis is not None:
+                    self._analysis.wake()
+                if report.completed:
+                    self._refresh_recent()
                 self._publish("sync", {"running": True, "report": sync_report_to_dict(report)})
 
             with self._db() as db:
@@ -1377,6 +1550,7 @@ class Api:
                 if close:
                     close()
             self._sync_lock.release()
+            self._refresh_recent()  # hors ligne, annulée… : la dernière partie connue
 
     def cancel_sync(self) -> None:
         """Demande l'arrêt de la synchronisation en cours (les parties reçues sont gardées)."""

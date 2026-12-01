@@ -109,8 +109,8 @@ Tout est rangé sur ton ordinateur. Ce qui en sort :
 | Vers | Quoi | Quand |
 |---|---|---|
 | Lichess, Chess.com | ton pseudo (pour télécharger tes parties) | mise à jour de la liste |
-| le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire, coups clés de la partie ouverte (préparés d'avance), court test au démarrage (sans partie) |
-| Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts, préparée d'avance (Piper reste local) |
+| le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire, coups clés de la partie ouverte et des 3 dernières parties au plus (préparés d'avance, case à décocher dans ⚙ Paramètres), court test au démarrage (sans partie) |
+| Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts, préparée d'avance comme les commentaires (Piper reste local) |
 | GitHub | rien de personnel (vérification des mises à jour, téléchargements) | démarrage, toutes les 30 min |
 
 Les clés API restent dans le trousseau du système (GNOME Keyring) et ne sont jamais affichées
@@ -122,6 +122,14 @@ ni écrites dans un fichier.
 | `~/.local/share/chess_analyzer/engines/`, `voices/`, `speech/` | Stockfish, voix Piper, audios des commentaires |
 | `~/.local/share/chess_analyzer/app/` | le programme (versions, environnement Python, journal) |
 | `~/.config/chess_analyzer/config.toml` | tes réglages |
+
+### Dernières parties préparées à l'avance
+
+Au démarrage et dès qu'une mise à jour apporte des parties, l'analyse, les commentaires et la voix
+de la dernière partie (les 3 plus récentes s'il y en a plusieurs nouvelles) du compte affiché sont
+préparés : à l'ouverture, tout est prêt. Ouvrir une partie suspend cette préparation, revenir à la
+liste la reprend. Elle n'utilise que le premier service d'IA configuré, sans repli. Pour économiser
+son quota : ⚙ Paramètres, décocher « Préparer à l'avance… ».
 
 ### Cache disque
 

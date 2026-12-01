@@ -22,6 +22,16 @@ from chess_analyzer.models import (
 
 PGN = '[Event "Test"]\n[Result "1-0"]\n\n1. e4 e5 2. Qh5 Nc6 3. Bc4 Nf6 4. Qxf7# 1-0\n'
 
+
+@pytest.fixture(autouse=True)
+def isolated_settings(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Jamais les vrais réglages : un test qui retirait le compte n° 1 effaçait le compte affiché
+    (`last_player`) de l'utilisateur à chaque lancement des tests."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path_factory.mktemp("config")))
+
+
 MetaFactory = Callable[..., GameMeta]
 GameFactory = Callable[..., Game]
 

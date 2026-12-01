@@ -327,6 +327,9 @@ def test_private_helpers_are_not_exposed() -> None:
         "set_speech",
         "prepare_standard_audio",
         "prepare_comments",
+        "prepare_recent",
+        "set_prepare",
+        "set_screen",
         "stop_comments",
         "test_coach",
         "start_position",
@@ -551,7 +554,7 @@ class FakeCoach:
     def preferred(self) -> Any:
         return CoachModel("gemini", "gemini/test")
 
-    def comment(self, request: Any) -> Any:
+    def comment(self, request: Any, only_preferred: bool = False) -> Any:
         from chess_analyzer.models import CoachResponse
 
         self.requests.append(request)
@@ -719,7 +722,7 @@ def test_comment_of_an_old_analysis_is_not_cached(
         moves[2] = replace(moves[2], category=MoveCategory.BLUNDER)  # demi-coup 3
         return replace(analysis, report=replace(analysis.report, moves=tuple(moves)))
 
-    def reanalysed_meanwhile(request: Any) -> Any:
+    def reanalysed_meanwhile(request: Any, only_preferred: bool = False) -> Any:
         coach.comment = original  # type: ignore[method-assign]
         service.analyse_now = reclassified  # type: ignore[method-assign]
         api.analyse_game("lichess", "l1")
@@ -742,7 +745,7 @@ def test_reopening_during_a_comment_does_not_ask_twice(
     original = coach.comment
     started, release = threading.Event(), threading.Event()
 
-    def slow(request: Any) -> Any:
+    def slow(request: Any, only_preferred: bool = False) -> Any:
         started.set()
         release.wait(5)
         return original(request)
@@ -1037,7 +1040,7 @@ def test_user_request_during_preparation_is_not_duplicated(
     started, release = threading.Event(), threading.Event()
     original = coach.comment
 
-    def slow_comment(request: Any) -> CoachResponse:
+    def slow_comment(request: Any, only_preferred: bool = False) -> CoachResponse:
         if request.san == "e5":
             started.set()
             assert release.wait(5)
@@ -1068,7 +1071,7 @@ def test_stop_comments(
     started, release = threading.Event(), threading.Event()
     original = coach.comment
 
-    def slow_comment(request: Any) -> CoachResponse:
+    def slow_comment(request: Any, only_preferred: bool = False) -> CoachResponse:
         started.set()
         assert release.wait(5)
         return original(request)
@@ -1308,7 +1311,7 @@ def test_ai_failure_falls_back_to_the_move_sentence(
     original = coach.comment
     calls: list[str] = []
 
-    def broken(request: Any) -> Any:
+    def broken(request: Any, only_preferred: bool = False) -> Any:
         calls.append(request.san)
         raise CoachError("quota dépassé")
 
@@ -1420,7 +1423,7 @@ def test_stored_comment_works_while_the_ai_is_down(
     api.comment("lichess", "l1", 3)
     original = coach.comment
 
-    def broken(request: Any) -> Any:
+    def broken(request: Any, only_preferred: bool = False) -> Any:
         raise CoachError("quota dépassé")
 
     monkeypatch.setattr(coach, "comment", broken)
@@ -1449,7 +1452,7 @@ def test_stored_fallback_comment_can_be_asked_again(
 
     original = coach.comment
 
-    def broken(request: Any) -> Any:
+    def broken(request: Any, only_preferred: bool = False) -> Any:
         raise CoachError("quota dépassé")
 
     monkeypatch.setattr(coach, "comment", broken)
@@ -1474,7 +1477,7 @@ def test_ai_down_mark_expires(
     api.analyse_game("lichess", "l1")
     calls: list[str] = []
 
-    def broken(request: Any) -> Any:
+    def broken(request: Any, only_preferred: bool = False) -> Any:
         calls.append(request.san)
         raise CoachError("quota dépassé")
 
@@ -1500,7 +1503,7 @@ def test_stored_comment_of_a_deleted_game(
     api.analyse_game("lichess", "l1")
     original = coach.comment
 
-    def deleted_meanwhile(request: Any) -> Any:
+    def deleted_meanwhile(request: Any, only_preferred: bool = False) -> Any:
         api.delete_player(player["player_id"])
         return original(request)
 
@@ -1759,7 +1762,7 @@ def test_shutdown_stops_background_work(
     api, coach, _ = coach_api
     original = coach.comment
 
-    def slow(request: Any) -> Any:
+    def slow(request: Any, only_preferred: bool = False) -> Any:
         time.sleep(0.05)
         return original(request)
 

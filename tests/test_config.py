@@ -322,3 +322,21 @@ def test_unreadable_settings_file(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_bytes(b"\xff\xfe[coach]")
     assert load_settings(path) == Settings()
+
+
+def test_tests_never_touch_the_real_settings() -> None:
+    assert not default_settings_path().is_relative_to(Path.home())
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [("", True), ("prepare = false", False), ("prepare = true", True), ('prepare = "?"', True)],
+)
+def test_prepare_setting(tmp_path: Path, text: str, expected: bool) -> None:
+    """Préparation à l'avance : active par défaut, désactivable, gardée à l'enregistrement."""
+    path = tmp_path / "config.toml"
+    path.write_text(f"[coach]\n{text}\n", encoding="utf-8")
+    settings = load_settings(path)
+    assert settings.prepare is expected
+    save_settings(settings, path)
+    assert load_settings(path).prepare is expected

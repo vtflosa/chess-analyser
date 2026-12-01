@@ -683,3 +683,33 @@ def test_claude_code_logged_out_is_reported(request_for: Callable[..., CoachRequ
     assert response.provider == "gemini"
     reason = "connexion à refaire : lance claude dans un terminal, puis /login"
     assert response.failures == (f"Claude Code (abonnement) : {reason}",)
+
+
+def test_only_preferred_has_no_fallback(request_for: Callable[..., CoachRequest]) -> None:
+    """Préparation à l'avance : le modèle privilégié (1er avec sa clé) seul, sans repli."""
+    client = FakeClient({"g": "x", "m": ProviderError("rate_limit", "429"), "q": "Repli."})
+    coach = Coach(MODELS, MemoryKeyStore({"anthropic": "km", "groq": "kq"}), client)
+    with pytest.raises(CoachError):
+        coach.comment(request_for(), only_preferred=True)
+    assert client.calls == [("m", "km")]
+    assert coach.comment(request_for()).text == "Repli."
+    client.behaviour["m"] = "Bien joué."
+    assert coach.comment(request_for(), only_preferred=True).provider == "anthropic"
+
+
+def test_only_preferred_does_not_wait_long(request_for: Callable[..., CoachRequest]) -> None:
+    """Modèle muet : deux fois le délai rapide au plus (une partie ouverte peut l'attendre)."""
+
+    class SlowClient(FakeClient):
+        def complete(
+            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        ) -> str:
+            assert timeout == pytest.approx(0.4)
+            time.sleep(0.6)
+            return "trop tard"
+
+    coach = Coach(MODELS, MemoryKeyStore({"gemini": "a"}), SlowClient({}), quick_timeout=0.2)
+    started = time.monotonic()
+    with pytest.raises(CoachError):
+        coach.comment(request_for(), only_preferred=True)
+    assert time.monotonic() - started < 0.55

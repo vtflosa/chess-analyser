@@ -183,6 +183,7 @@ export function createSettings({ status, onChange }) {
 
   function render(settings) {
     shownSettings = settings;
+    $("prepare-check").checked = settings.prepare;
     renderSpeech(settings.speech);
     renderVoices(settings.speech);
     renderSound(settings.sound);
@@ -299,6 +300,17 @@ export function createSettings({ status, onChange }) {
       status("Style du commentaire enregistré.");
       onChange("coach");
     } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
+  });
+
+  $("prepare-check").addEventListener("change", async (event) => {
+    const on = event.target.checked;
+    try {
+      render(await api.setPrepare(on));
+      status(on ? "Dernières parties préparées à l'avance." : "Préparation à l'avance désactivée.");
+    } catch (error) {
+      event.target.checked = !on;
       status(error?.message ?? String(error), true);
     }
   });

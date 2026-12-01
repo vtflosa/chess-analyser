@@ -424,6 +424,24 @@ class GameDatabase:
             params += [limit, offset]
         return [_meta_from_row(row) for row in self._conn.execute(sql, params)]
 
+    def recent_games(
+        self, accounts: Iterable[tuple[Site, str]], since: datetime, limit: int
+    ) -> list[GameMeta]:
+        """La partie la plus récente de ces comptes et celles ajoutées à la base depuis `since`,
+        de la plus récente à la plus ancienne, au plus `limit`."""
+        where, params = _filters(None, None, accounts)
+        rows = self._conn.execute(
+            f"SELECT {_META_COLUMNS}, added_at FROM games {where} ORDER BY date DESC, game_id",
+            params,
+        )
+        recent: list[GameMeta] = []
+        for rank, (*columns, added_at) in enumerate(rows):
+            if len(recent) >= limit:
+                break
+            if rank == 0 or added_at >= _to_text(since):
+                recent.append(_meta_from_row(tuple(columns)))
+        return recent
+
     def iter_pgns(self, username: str | None = None, site: Site | None = None) -> Iterable[str]:
         """PGN des parties filtrées, de la plus ancienne à la plus récente."""
         where, params = _filters(username, site)

@@ -5,14 +5,16 @@ besoin, ≈ 2 s) et la connexion à la base qu'il utilise :
 
 - `analyse_now(site, game_id)` (partie ouverte) : prioritaire. Une analyse gardée en base est
   relue tout de suite, dans le thread appelant, sans moteur. Sinon, l'analyse d'arrière-plan
-  en cours s'interrompt à la position suivante (≈ 0,3 s) et reprendra plus tard. Une
+  en cours s'interrompt à la position suivante (≈ 0,3 s) et reprendra plus tard, sauf si c'est
+  la partie demandée : elle se termine au lieu de repartir de zéro. Une
   nouvelle demande prioritaire annule la précédente (`AnalysisCancelled`), qu'elle ait
   commencé ou non ;
 - `set_live_busy(True)` : l'analyse en direct de la position affichée (`analysis/live.py`,
   son propre moteur) occupe les cœurs ; l'arrière-plan s'interrompt et attend qu'elle finisse ;
 - arrière-plan : tant que rien n'est prioritaire et que la pause n'est pas active, le
-  service analyse les parties sans résumé, des plus récentes aux plus anciennes, et
-  enregistre leur résumé et leurs positions. Une partie au résumé périmé (anciennes règles de
+  service analyse d'abord les parties préférées (`prefer` : dernières parties préparées à
+  l'avance) dont l'analyse n'est pas gardée, puis les parties sans résumé, des plus récentes
+  aux plus anciennes, et enregistre leur résumé et leurs positions. Une partie au résumé périmé (anciennes règles de
   classement) dont les positions sont gardées est reclassée sans moteur ;
 - sans travail pendant `ENGINE_IDLE_S`, les moteurs sont arrêtés (≈ 80 Mo chacun) et relancés
   au prochain besoin (≈ 0,5 s).
@@ -49,6 +51,7 @@ from chess_analyzer.storage.database import DatabaseError, GameDatabase
 from chess_analyzer.ui.serialize import summary_to_dict
 
 Publish = Callable[[str, Any], None]
+GameKey = tuple[Site, str]
 # Plantages du moteur sur une même partie (arrière-plan) avant de la sauter pour la session.
 MAX_CRASHES = 2
 # Moteurs arrêtés après cette durée sans analyse (secondes).
@@ -70,6 +73,15 @@ class _Request:
     future: Future[GameAnalysis] = field(default_factory=Future)
     cancelled: threading.Event = field(default_factory=threading.Event)
     started: bool = False  # prise en charge par le thread de travail
+
+    @property
+    def key(self) -> GameKey:
+        return self.site, self.game_id
+
+
+def _progress_dict(key: GameKey, done: int, total: int) -> dict[str, Any]:
+    site, game_id = key
+    return {"site": str(site), "game_id": game_id, "done": done, "total": total}
 
 
 class _LatestPublisher:
@@ -131,7 +143,7 @@ class AnalysisService:
         self._depth = depth
         self._format = analysis_format(depth)
         self._idle_s = idle_s
-        self._on_stored: Callable[[], None] = lambda: None
+        self._on_stored: Callable[[GameKey], None] = lambda key: None
 
         self._cond = threading.Condition()
         self._priority: _Request | None = None
@@ -141,8 +153,13 @@ class AnalysisService:
         self._idle = False  # plus rien à analyser en arrière-plan (jusqu'au prochain `wake`)
         self._background_running = False
         self._error: str | None = None  # moteur introuvable : arrière-plan arrêté
-        self._skipped: set[tuple[Site, str]] = set()  # parties illisibles, sautées
-        self._crashes: dict[tuple[Site, str], int] = {}  # plantages du moteur par partie
+        self._skipped: set[GameKey] = set()  # parties illisibles, sautées
+        self._crashes: dict[GameKey, int] = {}  # plantages du moteur par partie
+        self._preferred: list[GameKey] = []  # parties dont l'analyse doit être gardée
+        # Déjà calculées pour `prefer` : une fois par session, sinon une analyse élaguée du
+        # cache aussitôt écrite serait refaite sans fin.
+        self._tried: set[GameKey] = set()
+        self._wakes = 0  # nombre de `wake` et `prefer`
 
         self._thread: threading.Thread | None = None
         self._engines: list[PositionAnalyser] | None = None
@@ -151,8 +168,9 @@ class AnalysisService:
 
     # --- API publique (appelée depuis d'autres threads) ------------------------------
 
-    def bind(self, on_stored: Callable[[], None]) -> None:
-        """Branche la fonction appelée après chaque analyse gardée (élagage du cache)."""
+    def bind(self, on_stored: Callable[[GameKey], None]) -> None:
+        """Branche la fonction appelée après chaque analyse gardée (élagage du cache,
+        préparation à l'avance). Elle ne doit pas publier : ce thread est celui de l'analyse."""
         self._on_stored = on_stored
 
     def start(self) -> None:
@@ -172,7 +190,7 @@ class AnalysisService:
             if self._stopping:
                 raise AnalysisCancelled("Application en cours de fermeture")
             self._cancel_priority()
-        if (kept := self._kept_analysis(site, game_id)) is not None:
+        if (kept := self.kept_analysis(site, game_id)) is not None:
             return kept
         request = _Request(site, game_id)
         with self._cond:
@@ -195,7 +213,7 @@ class AnalysisService:
             self._priority = None
             request.future.set_exception(AnalysisCancelled("Une autre partie a été ouverte"))
 
-    def _kept_analysis(self, site: Site, game_id: str) -> GameAnalysis | None:
+    def kept_analysis(self, site: Site, game_id: str) -> GameAnalysis | None:
         """Analyse gardée en base, reconstruite sans moteur ; `None` s'il faut la calculer."""
         with GameDatabase(self._db_path) as db:
             game = db.get_game(site, game_id)
@@ -210,6 +228,19 @@ class AnalysisService:
             return build_analysis(game.pgn, positions, self._depth, elos=elos)
         except ValueError:  # partie modifiée depuis (ou PGN illisible)
             return None
+
+    def prefer(self, keys: Sequence[GameKey]) -> None:
+        """Parties à analyser avant les autres si leur analyse n'est pas gardée, même si elles
+        ont déjà un résumé (remplace la liste précédente)."""
+        with self._cond:
+            self._preferred = list(keys)
+            self._idle = False
+            self._wakes += 1
+            self._cond.notify_all()
+
+    def cache_cleared(self) -> None:
+        """Cache vidé par l'utilisateur : les parties préférées peuvent être refaites."""
+        self._tried.clear()
 
     def set_live_busy(self, busy: bool) -> None:
         """Analyse en direct en cours (`True`) : l'arrière-plan cède les cœurs, puis reprend."""
@@ -229,6 +260,7 @@ class AnalysisService:
         qui n'avait pas démarré (PC trop chargé, pas encore installé) est réessayé."""
         with self._cond:
             self._idle = False
+            self._wakes += 1
             self._error = None
             self._cond.notify_all()
 
@@ -348,19 +380,15 @@ class AnalysisService:
             game = self._db.get_game(request.site, request.game_id)
             if game is None:
                 raise LookupError(f"Partie introuvable : {request.site}/{request.game_id}")
+            if (kept := self._rebuild(self._db, game)) is not None:
+                request.future.set_result(kept)  # l'arrière-plan vient de la terminer
+                return
             if request.cancelled.is_set():
                 raise AnalysisCancelled("Une autre partie a été ouverte")
             analyzer = GameAnalyzer(self._ensure_engines())
 
             def progress(done: int, total: int) -> None:
-                publisher.put(
-                    {
-                        "site": str(request.site),
-                        "game_id": request.game_id,
-                        "done": done,
-                        "total": total,
-                    }
-                )
+                publisher.put(_progress_dict(request.key, done, total))
 
             def stop() -> bool:
                 return request.cancelled.is_set() or self._stopping
@@ -387,21 +415,46 @@ class AnalysisService:
                 if self._priority is request:
                     self._priority = None
 
+    def _next_preferred(self) -> Game | None:
+        """Première partie préférée dont l'analyse n'est pas gardée."""
+        assert self._db is not None
+        while True:
+            with self._cond:
+                keys = self._preferred
+                if not keys:
+                    return None
+                key = keys[0]
+            if key not in self._skipped and key not in self._tried:
+                game = self._db.get_game(*key)
+                if game is not None and self._rebuild(self._db, game) is None:
+                    return game
+            with self._cond:
+                if self._preferred is keys:  # sinon remplacée entre-temps
+                    self._preferred = keys[1:]
+
     def _background_step(self) -> None:
         assert self._db is not None
-        candidates = [
-            m
-            for m in self._db.unanalysed_games(limit=len(self._skipped) + 1)
-            if m.key not in self._skipped
-        ]
-        if not candidates:
-            with self._cond:
-                self._idle = True
-                self._background_running = False
-            self._publish_status()
-            return
-        meta = candidates[0]
-        game = self._db.get_game(meta.site, meta.game_id)
+        with self._cond:
+            wakes = self._wakes
+        game = self._next_preferred()
+        preferred = game is not None
+        if game is not None:
+            meta = game.meta
+        else:
+            candidates = [
+                m
+                for m in self._db.unanalysed_games(limit=len(self._skipped) + 1)
+                if m.key not in self._skipped
+            ]
+            if not candidates:
+                with self._cond:
+                    # Parties arrivées pendant la recherche (`wake`, `prefer`) : on recommence.
+                    self._idle = self._wakes == wakes
+                    self._background_running = False
+                self._publish_status()
+                return
+            meta = candidates[0]
+            game = self._db.get_game(meta.site, meta.game_id)
         if game is None:  # pragma: no cover — supprimée entre-temps
             return
         if (kept := self._rebuild(self._db, game)) is not None:
@@ -422,14 +475,24 @@ class AnalysisService:
 
         def stop() -> bool:
             with self._cond:
-                return (
-                    self._stopping or self._paused or self._priority is not None or self._live_busy
-                )
+                if self._stopping:
+                    return True
+                if self._priority is not None:
+                    # C'est cette partie qu'on ouvre : elle se termine (même en pause), au lieu
+                    # de repartir de zéro ; `_handle_priority` la relira.
+                    return self._priority.key != meta.key
+                return self._paused or self._live_busy
+
+        publisher = _LatestPublisher(lambda value: self._publish("analysis", value))
+
+        def progress(done: int, total: int) -> None:
+            if self._priority is not None:
+                publisher.put(_progress_dict(meta.key, done, total))
 
         try:
             try:
                 analysis = GameAnalyzer(engines).analyse_game_detailed(
-                    game, self._depth, should_stop=stop
+                    game, self._depth, on_progress=progress, should_stop=stop
                 )
             except (AnalysisCancelled, EngineError, ValueError):
                 raise
@@ -437,6 +500,8 @@ class AnalysisService:
                 # Sautée pour la session, sinon elle bloquerait toutes les parties suivantes.
                 self._skipped.add(meta.key)
                 raise
+            finally:
+                publisher.close()
         except AnalysisCancelled:  # pause, partie ouverte ou analyse en direct : reprise plus tard
             with self._cond:
                 self._background_running = False
@@ -457,6 +522,8 @@ class AnalysisService:
             with self._cond:
                 self._background_running = False
             return
+        if preferred:
+            self._tried.add(meta.key)
         try:
             self._save(game.meta, analysis)
         except ValueError:  # partie supprimée pendant l'analyse (compte retiré)
@@ -472,7 +539,7 @@ class AnalysisService:
         self._db.save_analysis(
             meta.site, meta.game_id, self._format, analysis.positions, self._depth
         )
-        self._on_stored()
+        self._on_stored(meta.key)
 
     def _save_summary(self, meta: GameMeta, analysis: GameAnalysis) -> None:
         assert self._db is not None

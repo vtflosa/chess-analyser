@@ -27,6 +27,7 @@ const state = {
   total: 0,
   sort: { key: "date", descending: true }, // colonne de tri du tableau (tri fait par Python)
   syncing: false,
+  recent: null, // préparation à l'avance des dernières parties (publiée par Python)
   pendingSync: null, // comptes à mettre à jour dès la fin de la synchro en cours
   background: null,
 };
@@ -101,7 +102,11 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
+/** Écran affiché : la préparation à l'avance (Python) laisse la place à la partie ouverte. */
+const announce = (screen) => api.setScreen(screen).catch(() => {});
+
 async function openGame(meta) {
+  announce("game");
   $("home").hidden = true;
   $("game").hidden = false;
   game.shown();
@@ -116,12 +121,14 @@ async function openGame(meta) {
 
 function showHome() {
   game.close();
+  announce("home"); // reprise de la préparation à l'avance
   $("game").hidden = true;
   $("home").hidden = false;
   renderBackground();
 }
 
 async function openFreeBoard() {
+  announce("free");
   $("home").hidden = true;
   $("game").hidden = false;
   game.shown();
@@ -247,8 +254,9 @@ $("account-select").addEventListener("change", async (event) => {
   closeAccountForm();
   state.filter = value ? Number(value) : null;
   renderAccounts();
-  api.setLastPlayer(state.filter).catch(() => {});
+  const saved = api.setLastPlayer(state.filter).catch(() => {});
   try {
+    await saved; // les parties à préparer sont celles du compte affiché
     await loadGames();
   } catch (error) {
     status(errorText(error), true);
@@ -268,12 +276,16 @@ function currentAccounts() {
  */
 const viewAccounts = () => [...currentAccounts(), ...state.accounts];
 
-/** Met à jour les comptes affichés, sauf ceux mis à jour il y a moins de 5 min. */
+/**
+ * Met à jour les comptes affichés, sauf ceux mis à jour il y a moins de 5 min. Rien à télécharger :
+ * les dernières parties sont préparées tout de suite (sinon, dès qu'elles sont arrivées).
+ */
 function autoSync(accounts = currentAccounts()) {
   const now = Date.now();
   const stale = accounts.filter(
     (a) => !a.synced_at || now - Date.parse(a.synced_at) > AUTO_SYNC_MIN_INTERVAL_MS,
   );
+  if (!stale.length || state.syncing) api.prepareRecent().catch(() => {});
   if (!stale.length) return;
   if (state.syncing) {
     state.pendingSync = accounts; // relancé à la fin de la synchro en cours
@@ -435,10 +447,18 @@ $("sync-button").addEventListener("click", () => {
   // « Mettre à jour » revient au tri par date, partie la plus récente en haut.
   state.sort = { key: "date", descending: true };
   renderSort();
-  runSync(syncTargets(state.accounts));
+  // Compte affiché d'abord : ses parties arrivent, sont analysées et préparées plus tôt.
+  runSync(syncTargets([...new Set(viewAccounts())]));
 });
 
 // --- Analyse d'arrière-plan ----------------------------------------------------------------
+
+/** « Préparation de la dernière partie : 12/34 » (commentaires et voix, avant de l'ouvrir). */
+function preparingText(r) {
+  const many = r.games_left > 1;
+  const what = many ? `des ${r.games_left} dernières parties` : "de la dernière partie";
+  return `Préparation ${what}${r.total ? ` : ${r.done}/${r.total}` : "…"}`;
+}
 
 function renderBackground() {
   const b = state.background;
@@ -449,7 +469,8 @@ function renderBackground() {
     toggle.hidden = true;
     return;
   }
-  toggle.hidden = Boolean(b.error) || b.done >= b.total;
+  const preparing = state.recent?.running ? state.recent : null;
+  toggle.hidden = Boolean(b.error) || (b.done >= b.total && !preparing && !b.paused);
   toggle.textContent = b.paused ? "▶" : "⏸";
   toggle.title = b.paused ? "Reprendre l'analyse" : "Mettre l'analyse en pause";
   if (b.error) {
@@ -458,13 +479,20 @@ function renderBackground() {
     return;
   }
   text.classList.remove("error");
-  if (b.done >= b.total) text.textContent = `Toutes les parties sont analysées (${b.total})`;
+  if (b.done >= b.total && b.paused) text.textContent = "Préparation en pause";
+  else if (b.done >= b.total && preparing) text.textContent = preparingText(preparing);
+  else if (b.done >= b.total) text.textContent = `Toutes les parties sont analysées (${b.total})`;
   else if (b.paused) text.textContent = `Analyse en pause : ${b.done}/${b.total}`;
   else text.textContent = `Analyse : ${b.done}/${b.total}`;
 }
 
 api.onState("background", (value) => {
   state.background = value;
+  renderBackground();
+});
+
+api.onState("recent", (value) => {
+  state.recent = value;
   renderBackground();
 });
 

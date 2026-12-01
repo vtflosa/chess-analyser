@@ -633,6 +633,7 @@ kbd {
 
 /* --- Paramètres : lecture à voix haute ------------------------------------------------ */
 .check-row { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; cursor: pointer; }
+select + .check-row { margin-top: 10px; }
 .speech-grid { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; }
 .volume-row { display: flex; align-items: center; gap: 10px; }
 /* Analyse en direct : 4 curseurs (libellé, curseur, valeur), comme l'analyse de Lichess. */

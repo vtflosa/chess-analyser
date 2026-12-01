@@ -622,3 +622,29 @@ def test_edge_unexpected_error_is_a_speech_error(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(edge_tts, "Communicate", Unexpected)
     with pytest.raises(SpeechError, match="service modifié"):
         EdgeSynthesizer("fr-FR-DeniseNeural").synthesize("Bonjour")
+
+
+def test_prepare_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Audio mis en cache une fois, dans le bon dossier ; ni repli, ni téléchargement de voix."""
+    from chess_analyzer.speech.cache import AudioCache
+
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))  # aucune voix Piper
+    factory = Factory()
+    speaker = Speaker(SpeechSettings(), factory, cache=AudioCache(tmp_path / "audio"))
+    edge = SpeechSettings(engine=SpeechEngine.EDGE)
+    assert speaker.prepare_one("Commentaire.", edge) is True
+    assert speaker.prepare_one("Commentaire.", edge) is False  # déjà sur disque
+    assert speaker.prepare_one("Phrase.", edge, phrase=True) is True
+    assert speaker.prepare_one("", edge) is False
+    assert len(list((tmp_path / "audio" / "comments").iterdir())) == 1
+    assert len(list((tmp_path / "audio" / "phrases").iterdir())) == 1
+
+    piper = SpeechSettings(engine=SpeechEngine.PIPER)
+    assert speaker.prepare_one("Autre.", piper) is False  # voix à télécharger : rien
+    assert Speaker(SpeechSettings(), factory).prepare_one("Autre.", edge) is False  # sans cache
+
+    broken = Factory({SpeechEngine.EDGE: SpeechError("pas de réseau")})
+    offline = Speaker(SpeechSettings(), broken, cache=AudioCache(tmp_path / "audio"))
+    with pytest.raises(SpeechError):
+        offline.prepare_one("Hors ligne.", edge)
+    assert all(engine is SpeechEngine.EDGE for engine, _ in broken.created)  # pas de repli

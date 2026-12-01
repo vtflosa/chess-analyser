@@ -598,3 +598,32 @@ def test_opening_a_new_database_waits_for_the_journal(tmp_path: Path) -> None:
     finally:
         timer.join()
         other.close()
+
+
+def test_recent_games(db: GameDatabase, make_game: GameFactory) -> None:
+    """La dernière partie du compte, et celles ajoutées depuis, au plus `limit`."""
+    from datetime import timedelta
+
+    mine = [(Site.LICHESS, "VTFLOSA")]
+    start = datetime.now(UTC) + timedelta(hours=1)
+    assert db.recent_games(mine, start, 3) == []
+    for n in range(1, 6):
+        db.add_game(
+            make_game(game_id=f"g{n}", date=datetime(2026, 11, n, tzinfo=UTC), white="vtflosa")
+        )
+    other = make_game(
+        game_id="autre", date=datetime(2026, 11, 20, tzinfo=UTC), white="x", black="y"
+    )
+    db.add_game(other)
+
+    def ids(since: datetime, limit: int = 3) -> list[str]:
+        return [m.game_id for m in db.recent_games(mine, since, limit)]
+
+    assert ids(start) == ["g5"]  # rien de nouveau : la dernière seulement
+    assert ids(start - timedelta(hours=2)) == ["g5", "g4", "g3"]
+    db._conn.execute(
+        "UPDATE games SET added_at = ? WHERE game_id = 'g2'",
+        ((start + timedelta(hours=1)).isoformat(timespec="milliseconds"),),
+    )
+    assert ids(start) == ["g5", "g2"]  # partie ancienne tout juste reçue (correspondance)
+    assert db.recent_games([], start, 3) == []

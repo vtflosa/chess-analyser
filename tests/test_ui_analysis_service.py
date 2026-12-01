@@ -409,7 +409,7 @@ def test_stored_callback(db_path: Path, service_factory: Callable[..., Any]) -> 
     """`bind` : appelée pour chaque analyse calculée (élagage du cache)."""
     service, _ = service_factory()
     stored: list[int] = []
-    service.bind(lambda: stored.append(1))
+    service.bind(lambda key: stored.append(1))
     service.start()
     wait_until(lambda: len(stored) == 4)
 
@@ -590,3 +590,119 @@ def test_engine_is_tried_again_after_a_sync(db_path: Path, publish: Recorder) ->
     wait_until(lambda: analysed(db_path) == 4)
     assert service.status()["error"] is None
     service.shutdown()
+
+
+# --- Dernières parties préparées à l'avance -----------------------------------------------------
+
+
+def forget_analyses(db_path: Path) -> None:
+    """Résumés gardés, analyses effacées (parties analysées avant le cache, ou élaguées)."""
+    with GameDatabase(db_path) as db:
+        db.clear_cache()
+
+
+def test_preferred_games_first(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any]
+) -> None:
+    """Parties préférées avant les autres, dans l'ordre ; une partie absente est ignorée."""
+    service, _ = service_factory()
+    service.prefer([(Site.LICHESS, "absente"), (Site.LICHESS, "g1"), (Site.LICHESS, "g3")])
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    assert [v["game_id"] for v in publish.values("summary")] == ["g1", "g3", "g4", "g2"]
+
+
+def test_preferred_game_with_a_summary_is_analysed_again(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any]
+) -> None:
+    """Résumé présent mais analyse absente : calculée, **une fois** par session (élaguée aussitôt
+    écrite, elle serait refaite sans fin)."""
+    service, _ = service_factory()
+    stored: list[Any] = []
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    service.shutdown()
+    forget_analyses(db_path)
+
+    again, engines = service_factory([FakeEngine()])
+    again.bind(stored.append)
+    key = (Site.LICHESS, "g4")
+    again.start()
+    again.prefer([key])
+    wait_until(lambda: stored == [key])
+    assert again.kept_analysis(*key) is not None
+    forget_analyses(db_path)
+    again.prefer([key])
+    time.sleep(0.2)
+    assert stored == [key]
+    assert engines[0].calls == 13
+
+
+def test_kept_preferred_game_needs_no_engine(
+    db_path: Path, service_factory: Callable[..., Any]
+) -> None:
+    """Analyse déjà gardée : les moteurs ne démarrent pas."""
+    service, _ = service_factory()
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    service.shutdown()
+    again = AnalysisService(db_path, no_engine, depth=8)
+    again.start()
+    again.prefer([(Site.LICHESS, "g4")])
+    time.sleep(0.2)
+    assert again._engines is None
+    again.shutdown()
+
+
+@pytest.mark.parametrize("busy", ["", "pause", "direct"])
+def test_opening_the_game_being_analysed_finishes_it(
+    db_path: Path, publish: Recorder, service_factory: Callable[..., Any], busy: str
+) -> None:
+    """La partie ouverte est celle de l'arrière-plan : elle se termine (même en pause ou pendant
+    l'analyse en direct) au lieu de repartir de zéro, avec sa progression."""
+    service, engines = service_factory([FakeEngine(delay=0.05)])
+    service.start()
+    wait_until(lambda: engines[0].calls >= 4)
+    result: list[Any] = []
+    opened = threading.Thread(
+        target=lambda: result.append(service.analyse_now(Site.LICHESS, "g4")), daemon=True
+    )
+    opened.start()
+    wait_until(lambda: service._priority is not None)
+    if busy == "pause":
+        service.set_paused(True)
+    elif busy == "direct":
+        service.set_live_busy(True)
+    opened.join(10)
+    assert len(result[0].positions) == 13
+    if busy:  # rien d'autre n'a démarré
+        assert engines[0].calls == 13
+    progress = [v for v in publish.values("analysis") if v["game_id"] == "g4"]
+    assert progress[-1] == {"site": "lichess", "game_id": "g4", "done": 13, "total": 13}
+    assert 1 < progress[0]["done"] <= 13
+    assert publish.values("summary")[0]["game_id"] == "g4"
+
+
+def test_games_arriving_during_the_search_are_not_missed(
+    db_path: Path, make_game: GameFactory, service_factory: Callable[..., Any]
+) -> None:
+    """Partie reçue pendant que l'arrière-plan constate qu'il n'a plus rien : analysée quand même
+    (`wake` était écrasé, elle attendait la mise à jour suivante)."""
+    service, _ = service_factory()
+    service.start()
+    wait_until(lambda: analysed(db_path) == 4)
+    wait_until(lambda: service._idle)
+    original = service._db.unanalysed_games
+    late = [make_game(game_id="g9", date=day(9), pgn=SHUFFLE)]
+
+    def search(limit: int | None = None) -> Any:
+        found = original(limit)
+        if late:
+            with GameDatabase(db_path) as db:
+                db.add_game(late.pop())
+            service.wake()
+        return found
+
+    service._db.unanalysed_games = search
+    service.wake()
+    wait_until(lambda: analysed(db_path) == 5, timeout=3)

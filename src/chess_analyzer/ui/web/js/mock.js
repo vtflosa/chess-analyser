@@ -170,6 +170,12 @@ export const mockApi = {
     return { plies: [] }; // pas de préparation en tâche de fond dans le navigateur
   },
   async stop_comments() {},
+  async set_screen() {},
+  async prepare_recent() {},
+  async set_prepare(enabled) {
+    mockSettings.prepare = enabled;
+    return mockSettings;
+  },
   async comment(site, gameId, ply) {
     await sleep(700);
     return {
@@ -272,6 +278,7 @@ function silentWav(seconds) {
 
 const mockSettings = {
   coach_style: "coach",
+  prepare: true,
   styles: [
     { value: "coach", label: "Coach qui tutoie, 3 à 5 phrases" },
     { value: "short", label: "Neutre et très court, 1 à 2 phrases" },

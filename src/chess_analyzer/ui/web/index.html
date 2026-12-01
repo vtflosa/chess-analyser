@@ -138,6 +138,12 @@
     <section>
       <h3>Style du commentaire</h3>
       <select id="style-select" aria-label="Style du commentaire"></select>
+      <label class="check-row"><input type="checkbox" id="prepare-check"> Préparer à l'avance les commentaires des 3 dernières parties</label>
+      <p class="muted small">
+        Commentaires de l'IA et voix prêts avant d'ouvrir la partie (compte affiché). Utilise le
+        quota de l'IA et, avec edge-tts, envoie ces textes à Microsoft. Décoché : préparés
+        seulement à l'ouverture.
+      </p>
     </section>
     <section>
       <h3>Lecture à voix haute</h3>
@@ -326,6 +332,11 @@
         (jamais ceux de l'adversaire) est préparé à l'avance et lu en arrivant dessus : la phrase du coup, ou
         l'explication de l'IA sur tes imprécisions, erreurs, manqués et gaffes (la phrase si l'IA ne répond pas). « ⏹ Stop » coupe la
         lecture, « 🔊 Réécouter » la relance. Clés API, style et voix : ⚙ Paramètres.
+      </p>
+      <p class="small">
+        Les <b>dernières parties</b> du compte affiché (3 au plus) sont préparées au démarrage et dès qu'une
+        mise à jour les apporte : à l'ouverture, tout est prêt. Ouvrir une partie suspend cette préparation,
+        revenir à la liste la reprend (⏸ la met en pause ; case à décocher dans ⚙ Paramètres).
       </p>
     </section>
 

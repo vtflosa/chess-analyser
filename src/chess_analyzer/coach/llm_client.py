@@ -314,7 +314,7 @@ class Coach:
             self._client = LiteLLMClient()
         return self._client
 
-    def comment(self, request: CoachRequest) -> CoachResponse:
+    def comment(self, request: CoachRequest, only_preferred: bool = False) -> CoachResponse:
         """Commentaire du coup ; `CoachError` si aucun modèle n'a pu répondre.
 
         Les modèles sont essayés dans l'ordre ; un modèle qui ne répond pas en
@@ -322,17 +322,26 @@ class Coach:
         première bonne réponse, d'où qu'elle vienne, est gardée. Après le dernier modèle, on
         attend les appels encore en cours jusqu'à `timeout` secondes (échéance stricte :
         litellm dépasse parfois son propre délai).
+
+        `only_preferred` (préparation à l'avance, choix de Florian) : le modèle privilégié
+        seul, sans repli, pour ne pas garder des réponses moins justes ; attendu au plus deux
+        fois `quick_timeout`, car une partie ouverte entre-temps peut attendre ce commentaire.
         """
         from chess_analyzer.coach.prompt import build_messages
 
         messages = build_messages(request)
         chain = [(m, key) for m in self.models if (key := self._credential(m)) is not None]
+        if only_preferred:
+            chain = chain[:1]
         if not chain:
             raise CoachError(
                 "Aucune clé API configurée pour le coach (ni Claude Code installé) : "
                 "ajoute-en une dans ⚙ Paramètres."
             )
-        timeout = self._timeout
+        timeout, last_wait = self._timeout, self._timeout
+        if only_preferred:
+            last_wait = min(last_wait, self._quick_timeout)
+            timeout = min(timeout, 2 * self._quick_timeout)
 
         def call(model: CoachModel, key: str) -> str:
             client = self._client_for(model)
@@ -353,7 +362,7 @@ class Coach:
             response = self._first_answer(pending, self._quick_timeout, failures)
             if response:
                 return response
-        response = self._first_answer(pending, timeout, failures)
+        response = self._first_answer(pending, last_wait, failures)
         if response:
             return response
         for m, _ in pending.values():

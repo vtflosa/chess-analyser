@@ -12,6 +12,7 @@ Exemple :
       { provider = "gemini", model = "gemini/gemini-flash-lite-latest" },
       { provider = "groq", model = "groq/openai/gpt-oss-120b" },
     ]
+    prepare = true    # commentaires des 3 dernières parties préparés à l'avance
 
     [speech]
     engine = "edge"                     # edge (en ligne, edge-tts) | piper (local)
@@ -148,6 +149,8 @@ class Settings:
 
     coach_style: CoachStyle = CoachStyle.COACH
     coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
+    # Commentaires et voix des dernières parties préparés à l'avance (IA, voix en ligne).
+    prepare: bool = True
     speech: SpeechSettings = field(default_factory=SpeechSettings)
     sound: SoundSettings = field(default_factory=SoundSettings)
     live: LiveSettings = field(default_factory=LiveSettings)
@@ -272,6 +275,7 @@ def load_settings(path: Path | None = None) -> Settings:
     return Settings(
         coach_style=style,
         coach_models=_parse_models(coach.get("models")),
+        prepare=coach.get("prepare") is not False,
         speech=_parse_speech(data.get("speech")),
         sound=_parse_sound(data.get("sound")),
         live=_parse_live(data.get("live")),
@@ -325,6 +329,7 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
         "coach": {
             "style": str(settings.coach_style),
             "models": [{"provider": m.provider, "model": m.model} for m in settings.coach_models],
+            "prepare": settings.prepare,
         },
         "speech": {
             "engine": str(settings.speech.engine),

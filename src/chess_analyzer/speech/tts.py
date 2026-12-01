@@ -243,17 +243,38 @@ class Speaker:
         for raw in texts:
             if should_stop():
                 break
-            text = speakable(raw).strip()
-            if not text or self.cache.get(engine, voice, text):
-                continue
-            with lock or nullcontext():
-                try:
-                    audio = self._synthesizer(engine, voice).synthesize(text)
-                except (VoiceError, SpeechError):
-                    break
-            self._store(text, audio, keep=True)
-            made += 1
+            try:
+                made += self.prepare_one(raw, settings, keep=True, lock=lock)
+            except SpeechError:
+                break
         return made
+
+    def prepare_one(
+        self,
+        text: str,
+        settings: SpeechSettings,
+        keep: bool = False,
+        phrase: bool = False,
+        lock: AbstractContextManager[Any] | None = None,
+    ) -> bool:
+        """Met l'audio de `text` dans le cache disque s'il n'y est pas (`True` s'il a été généré).
+
+        Seulement avec le moteur choisi : sans repli, sans télécharger de voix Piper (rien à
+        faire dans ce cas). `SpeechError` si la synthèse échoue. `keep`, `phrase` : voir `speak`.
+        """
+        engine, voice = _voice_of(settings)
+        text = speakable(text).strip()
+        if self.cache is None or not text or self.cache.get(engine, voice, text):
+            return False
+        if engine is SpeechEngine.PIPER and installed_voice(voice) is None:
+            return False
+        with lock or nullcontext():
+            try:
+                audio = self._synthesizer(engine, voice).synthesize(text)
+            except VoiceError as exc:
+                raise SpeechError(str(exc)) from exc
+        self._store(text, audio, keep, phrase)
+        return True
 
 
 def _voice_of(settings: SpeechSettings) -> tuple[SpeechEngine, str]:

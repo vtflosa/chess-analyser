@@ -85,6 +85,15 @@ export const getSettings = () => backend.get_settings();
 export const setCoachStyle = (style) => backend.set_coach_style(style);
 export const prepareComments = (site, gameId, color) => backend.prepare_comments(site, gameId, color);
 export const stopComments = () => backend.stop_comments();
+// Dernières parties préparées à l'avance (`state.recent`) : elle laisse la place à la partie
+// ouverte. Deux appels peuvent se doubler en route : `seq` croissant, le plus récent l'emporte.
+let screenSeq = 0;
+export const setScreen = (screen) => {
+  screenSeq = Math.max(screenSeq + 1, Date.now());
+  return backend.set_screen(screen, screenSeq);
+};
+export const prepareRecent = () => backend.prepare_recent();
+export const setPrepare = (enabled) => backend.set_prepare(enabled);
 export const testCoach = (force) => backend.test_coach(force);
 export const coachStatus = () => backend.coach_status();
 export const updateStatus = () => backend.update_status();
