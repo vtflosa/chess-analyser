@@ -248,3 +248,23 @@ def test_every_column_and_unknown_sort(make_meta: MetaFactory) -> None:
         assert len(sort_games([(meta, None), (meta, summary(50.0))], ME, key, True)) == 2
     with pytest.raises(ValueError, match="Tri inconnu"):
         sort_games([], ME, "pseudo", True)
+
+
+def test_sort_by_player_name_then_color(make_meta: MetaFactory) -> None:
+    """Colonne « Joueur » : pseudo du compte (sans casse), puis blancs avant noirs ; avec un
+    seul compte, la couleur départage (égalités : la plus récente d'abord)."""
+    everyone = [*ME, (Site.LICHESS, "alice"), (Site.CHESSCOM, "Zoe")]
+    entries = newest_first(
+        [
+            (make_meta(game_id="a", date=day(1), white="x", black="Moi"), None),
+            (make_meta(game_id="b", date=day(2), white="Alice", black="y"), None),
+            (make_meta(game_id="c", date=day(3), white="Moi", black="z"), None),
+            (make_meta(game_id="d", date=day(4), site=Site.CHESSCOM, white="t", black="zoe"), None),
+            (make_meta(game_id="e", date=day(5), white="alice", black="w"), None),
+            (make_meta(game_id="f", date=day(6), white="v", black="moi"), None),
+        ]
+    )
+    assert ids(sort_games(entries, everyone, "player", False)) == ["e", "b", "c", "f", "a", "d"]
+    assert ids(sort_games(entries, everyone, "player", True)) == ["d", "f", "a", "c", "e", "b"]
+    mine = [e for e in entries if e[0].game_id in {"a", "c", "f"}]
+    assert ids(sort_games(mine, ME, "player", False)) == ["c", "f", "a"]

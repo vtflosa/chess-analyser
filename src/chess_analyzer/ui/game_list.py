@@ -112,6 +112,12 @@ def _opening(meta: GameMeta) -> tuple[str, str] | None:
     return ((meta.eco or "").upper(), name.casefold())
 
 
+def _player(meta: GameMeta, color: str) -> tuple[str, int]:
+    """Compte qui a joué la partie : pseudo (ordre alphabétique, sans casse), puis couleur
+    (blancs d'abord). Avec un seul compte affiché, c'est surtout la couleur qui départage."""
+    return (getattr(meta, color).casefold(), 0 if color == "white" else 1)
+
+
 def _accuracy(summary: ReportSummary | None, color: str) -> float | None:
     side = _side(summary, color)
     return None if side is None else side.accuracy
@@ -122,6 +128,7 @@ SortKey = Callable[[GameMeta, ReportSummary | None, str], Any]
 SORT_KEYS: dict[str, SortKey] = {
     "date": lambda m, s, c: m.date,
     "site": lambda m, s, c: m.site.label.casefold(),
+    "player": lambda m, s, c: _player(m, c),
     "opponent": lambda m, s, c: getattr(m, _opponent(c)).casefold(),
     "elo": lambda m, s, c: getattr(m, f"{c}_elo"),
     "result": lambda m, s, c: _result(m, c),

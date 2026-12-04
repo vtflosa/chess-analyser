@@ -146,6 +146,18 @@ table.games td.wide {
   text-overflow: ellipsis;
   color: var(--muted);
 }
+/* Pseudos limités à ≈ 20 caractères, complets dans l'infobulle. */
+table.games .name {
+  display: inline-block;
+  max-width: 20ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+}
+/* Un compte choisi : colonne « Couleur » réduite au carré, centré. */
+table.games .dot-only { width: 1px; text-align: center; }
+table.games td.dot-only .color-dot { margin-right: 0; }
 table.games tbody tr { cursor: pointer; }
 table.games tbody tr:hover { background: var(--panel); }
 table.games tbody tr.updated { animation: flash 1.2s ease-out; }

@@ -57,7 +57,25 @@ function ratings(mySide, oppSide) {
   return `<span class="rating">${value(mySide)}</span><span class="acc-opp">/ ${value(oppSide)}</span>`;
 }
 
-function cells(meta, accounts) {
+/** Nom limité à ≈ 20 caractères (« … » au-delà), complet dans l'infobulle. */
+function nameSpan(name) {
+  const text = escapeHtml(name ?? "");
+  return `<span class="name" title="${text}">${text}</span>`;
+}
+
+/**
+ * Titre de la colonne avant « Adversaire » : « Joueur » (tous les comptes : couleur + pseudo)
+ * ou « Couleur » (un compte choisi : couleur seule, pour gagner de la place).
+ */
+export function setPlayerHeader(th, showPlayer) {
+  th.textContent = showPlayer ? "Joueur" : "Couleur";
+  th.title = showPlayer
+    ? "Compte qui a joué et sa couleur (tri : nom, puis blancs d'abord)"
+    : "Couleur jouée (tri : blancs d'abord)";
+  th.classList.toggle("dot-only", !showPlayer);
+}
+
+function cells(meta, accounts, showPlayer) {
   const mine = accountColor(meta, accounts);
   const me = mine?.color ?? "white";
   const opp = me === "white" ? "black" : "white";
@@ -67,12 +85,14 @@ function cells(meta, accounts) {
   const o = outcome(meta.result, me);
   const oppElo = meta[`${opp}_elo`] ? ` <span class="muted">(${meta[`${opp}_elo`]})</span>` : "";
   const pending = `<span class="pending">…</span>`;
+  const colorTitle = me === "white" ? "Tu avais les blancs" : "Tu avais les noirs";
   const good = s ? chips(mySide.counts, GOOD_MOVES) : pending;
   const faults = s ? chips(mySide.counts, FAULTS) : pending;
   return `
     <td>${shortDate(meta.date)}</td>
     <td>${siteLogo(meta.site)}</td>
-    <td><span class="color-dot ${me}" title="Tu avais les ${me === "white" ? "blancs" : "noirs"}"></span>${escapeHtml(meta[opp])}${oppElo}</td>
+    <td class="player-col${showPlayer ? "" : " dot-only"}"><span class="color-dot ${me}" title="${colorTitle}"></span>${showPlayer ? nameSpan(meta[me]) : ""}</td>
+    <td>${nameSpan(meta[opp])}${oppElo}</td>
     <td>${meta[`${me}_elo`] ?? ""}</td>
     <td><span class="badge ${o}" title="${OUTCOME_TEXT[o].label}">${OUTCOME_BADGES[o]}</span></td>
     <td><span class="acc ${accuracyClass(mySide?.accuracy)}">${percent(mySide?.accuracy)}</span><span class="acc-opp">/ ${percent(oppSide?.accuracy)}</span></td>
@@ -86,6 +106,7 @@ function cells(meta, accounts) {
 export function createHome(tbody, onOpen) {
   const rows = new Map(); // clé → { tr, meta }
   let accounts = [];
+  let showPlayer = false; // « Tous les comptes » : pseudo du compte à côté de sa couleur
 
   tbody.addEventListener("click", (event) => {
     const tr = event.target.closest("tr");
@@ -93,8 +114,9 @@ export function createHome(tbody, onOpen) {
   });
 
   return {
-    render(games, accountList, { append = false } = {}) {
+    render(games, accountList, { append = false, showPlayer: withPlayer = false } = {}) {
       accounts = accountList;
+      showPlayer = withPlayer;
       if (!append) {
         tbody.replaceChildren();
         rows.clear();
@@ -102,7 +124,7 @@ export function createHome(tbody, onOpen) {
       for (const meta of games) {
         const tr = document.createElement("tr");
         tr.dataset.key = `${meta.site}|${meta.game_id}`;
-        tr.innerHTML = cells(meta, accounts);
+        tr.innerHTML = cells(meta, accounts, showPlayer);
         tbody.append(tr);
         rows.set(tr.dataset.key, { tr, meta });
       }
@@ -112,7 +134,7 @@ export function createHome(tbody, onOpen) {
       const row = rows.get(`${site}|${gameId}`);
       if (!row) return;
       row.meta = { ...row.meta, summary };
-      row.tr.innerHTML = cells(row.meta, accounts);
+      row.tr.innerHTML = cells(row.meta, accounts, showPlayer);
       row.tr.classList.remove("updated");
       void row.tr.offsetWidth; // relance l'animation
       row.tr.classList.add("updated");

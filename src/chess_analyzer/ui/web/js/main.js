@@ -3,7 +3,7 @@
 import * as api from "./api.js";
 import { escapeHtml, sameName, siteLabel } from "./format.js";
 import { createGameScreen } from "./game.js";
-import { createHome } from "./home.js";
+import { createHome, setPlayerHeader } from "./home.js";
 import { categoryIcon } from "./icons.js";
 import { setupNavigation } from "./navigation.js";
 import { createSettings } from "./settings.js";
@@ -338,7 +338,9 @@ async function loadGames({ append = false } = {}) {
   if (token !== listToken) return;
   state.total = total;
   state.loaded = offset + games.length;
-  home.render(games, viewAccounts(), { append });
+  const showPlayer = state.filter === null; // « Tous les comptes »
+  setPlayerHeader($("player-col"), showPlayer);
+  home.render(games, viewAccounts(), { append, showPlayer });
   $("games-count").textContent = total ? `${total} partie${total > 1 ? "s" : ""}` : "";
   $("load-more").hidden = state.loaded >= total;
   $("games-empty").hidden = total > 0;
