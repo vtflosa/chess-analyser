@@ -1,9 +1,9 @@
 """Préparation en tâche de fond des commentaires du coach et de leur voix.
 
 Juste après l'analyse Stockfish de la partie ouverte, le JS demande la préparation des
-fautes du joueur (`Api.prepare_comments`) : pour chaque demi-coup, dans l'ordre, le
-commentaire (LLM) puis sa voix, gardés dans les caches de l'API. En arrivant sur le coup,
-tout est prêt.
+coups de la partie, ceux du joueur et ceux de son adversaire (`Api.prepare_comments`) : pour
+chaque demi-coup, dans l'ordre donné, le commentaire (phrase ou LLM) puis sa voix, gardés dans
+les caches de l'API. En arrivant sur le coup, tout est prêt.
 
 - **Priorité** : une demande de l'utilisateur (`Api.comment` / `Api.speak`) s'exécute dans
   `priority()` ; la tâche de fond attend qu'aucune ne soit en cours avant chaque étape, puis

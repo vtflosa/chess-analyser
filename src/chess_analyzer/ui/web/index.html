@@ -113,11 +113,15 @@
         </div>
         <div class="player" id="player-bottom"></div>
         <nav class="controls" aria-label="Navigation">
-          <button type="button" data-nav="first" title="Début (Début, ↑)">⏮</button>
-          <button type="button" data-nav="prev" title="Coup précédent (←)">◀</button>
-          <button type="button" data-nav="next" title="Coup suivant (→)">▶</button>
-          <button type="button" data-nav="last" title="Fin (Fin, ↓)">⏭</button>
-          <button type="button" data-nav="flip" title="Tourner l'échiquier (F)">⇅</button>
+          <div class="nav-buttons">
+            <button type="button" data-nav="first" title="Début (Début, ↑)">⏮</button>
+            <button type="button" data-nav="prev" title="Coup précédent (←)">◀</button>
+            <button type="button" data-nav="next" title="Coup suivant (→)">▶</button>
+            <button type="button" data-nav="last" title="Fin (Fin, ↓)">⏭</button>
+            <button type="button" data-nav="flip" title="Tourner l'échiquier (F)">⇅</button>
+          </div>
+          <button type="button" id="listen-button" class="listen" data-nav="listen"
+            title="Lire le commentaire du coup à voix haute" disabled><span class="icon" aria-hidden="true">🔊</span><span class="label">Écouter</span></button>
         </nav>
       </section>
 
@@ -329,10 +333,12 @@
     <section>
       <h3>Commentaire du coach</h3>
       <p class="small">
-        « 💬 Commentaire » explique le coup affiché et le lit à voix haute. <b>Chacun de tes coups</b>
-        (jamais ceux de l'adversaire) est préparé à l'avance et lu en arrivant dessus : la phrase du coup, ou
-        l'explication de l'IA sur tes imprécisions, erreurs, manqués et gaffes (la phrase si l'IA ne répond pas). « ⏹ Stop » coupe la
-        lecture, « 🔊 Réécouter » la relance. Clés API, style et voix : ⚙ Paramètres.
+        « 💬 Commentaire » explique le coup affiché et le lit à voix haute. <b>Chaque coup</b>, le tien comme
+        celui de l'adversaire, est préparé à l'avance et lu en arrivant dessus : la phrase du coup, ou
+        l'explication de l'IA sur les imprécisions, erreurs, manqués et gaffes, les tiennes comme celles
+        de l'adversaire (« Ton adversaire… » : comment en profiter), la phrase si l'IA ne répond pas.
+        Le bouton « 🔊 Écouter », sous l'échiquier à droite des flèches, lit le commentaire du coup
+        affiché ; pendant la lecture, il devient « ⏹ Stop ». Clés API, style et voix : ⚙ Paramètres.
       </p>
       <p class="small">
         Les <b>dernières parties</b> du compte affiché (3 au plus) sont préparées au démarrage et dès qu'une

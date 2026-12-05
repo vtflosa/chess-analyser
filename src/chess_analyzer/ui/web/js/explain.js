@@ -1,6 +1,7 @@
 // Panneau d'explication du coup affiché, façon bulle de Chess.com : icône, « 7… e5 est une
 // gaffe » et l'évaluation, puis les faits du moteur, les boutons 💡 Expliquer / ★ Meilleur
-// (branches dans la liste des coups) et 💬 Commentaire (coach, lu à voix haute).
+// (branches dans la liste des coups) et 💬 Commentaire (coach, lu à voix haute : bouton
+// « 🔊 Écouter / ⏹ Stop » sous l'échiquier, `game.js`).
 
 import { escapeHtml, materialName } from "./format.js";
 import { CATEGORY_COLORS, categoryIcon } from "./icons.js";
@@ -8,30 +9,25 @@ import { CATEGORY_COLORS, categoryIcon } from "./icons.js";
 const megabytes = (n) => Math.round(n / 1e6);
 
 /**
- * Commandes de lecture à voix haute.
+ * État de la lecture à voix haute, sous le commentaire (le bouton « 🔊 Écouter / ⏹ Stop » est
+ * sous l'échiquier, à droite des flèches) : préparation ou téléchargement de la voix, erreur ;
+ * à droite, qui a écrit le commentaire ; dessous, la note d'un repli (voix Piper).
  * `speech` : { status: "loading" | "playing" | "ready" | "error", note, error } ou null ;
- * `download` : { voice, received, total } pendant le téléchargement d'une voix, sinon null ;
- * `source` : qui a écrit le commentaire, à droite du bouton (une ligne de gagnée).
+ * `download` : { voice, received, total } pendant le téléchargement d'une voix, sinon null.
  */
-function speechBlock(speech, download, source) {
-  const listen = (label) =>
-    `<button type="button" data-action="speak" title="Lire le commentaire à voix haute">🔊 ${label}</button>`;
-  const note = speech?.note ? `<div class="speech-note">${escapeHtml(speech.note)}</div>` : "";
-  if (!speech) return `<div class="speech">${listen("Écouter")}${source}</div>`;
-  if (speech.status === "loading") {
-    const text = download?.total
+function speechStatus(speech, download, source) {
+  let text = "";
+  if (speech?.status === "loading") {
+    text = download?.total
       ? `Téléchargement de la voix : ${megabytes(download.received)} / ${megabytes(download.total)} Mo…`
       : "Préparation de la voix…";
-    return `<div class="speech"><span class="muted">${text}</span>${source}</div>`;
+    text = `<span class="muted">${text}</span>`;
+  } else if (speech?.status === "error") {
+    text = `<span class="speech-error">${escapeHtml(speech.error)}</span>`;
   }
-  if (speech.status === "playing") {
-    return `<div class="speech"><button type="button" data-action="stop-speech" title="Arrêter la lecture">⏹ Stop</button>
-      <span class="muted small">lecture…</span>${source}</div>${note}`;
-  }
-  if (speech.status === "error") {
-    return `<div class="speech">${listen("Réessayer")}<span class="speech-error">${escapeHtml(speech.error)}</span>${source}</div>`;
-  }
-  return `<div class="speech">${listen("Réécouter")}${source}</div>${note}`;
+  const shown = speech?.status === "playing" || speech?.status === "ready";
+  const note = shown && speech.note ? `<div class="speech-note">${escapeHtml(speech.note)}</div>` : "";
+  return `<div class="speech">${text}${source}</div>${note}`;
 }
 
 /**
@@ -59,7 +55,7 @@ function coachBlock(comment, speech, download) {
   const author = `<span class="source${fallback}">${prefix}${source}${again}</span>`;
   return `<div class="coach">${escapeHtml(comment.text)}${down}
     ${comment.failures?.length ? `<div class="source failures${fallback}">Sauté${comment.failures.length > 1 ? "s" : ""} : ${escapeHtml(comment.failures.join(" · "))}</div>` : ""}
-    ${speechBlock(speech, download, author)}</div>`;
+    ${speechStatus(speech, download, author)}</div>`;
 }
 
 /** Boutons sous l'explication : branches (Expliquer, Meilleur) et commentaire du coach. */

@@ -166,9 +166,10 @@ class App:
         return len(list(folder.glob("*.mp3"))) if folder.is_dir() else 0
 
     def done(self, games: int) -> bool:
-        """`games` parties prêtes (4 coups des blancs chacune), plus rien en cours."""
+        """`games` parties prêtes (7 coups chacune : ceux du joueur et de l'adversaire), plus
+        rien en cours."""
         states = [v for k, v in self.events if k == "recent"]
-        return self.audios() == 4 * games and bool(states) and not states[-1]["running"]
+        return self.audios() == 7 * games and bool(states) and not states[-1]["running"]
 
     def settle(self) -> None:
         """Laisse le temps à un travail indésirable de commencer."""
@@ -201,7 +202,8 @@ def block(app: App, san: str) -> tuple[threading.Event, threading.Event]:
 
 
 def test_last_game_at_startup(app: App) -> None:
-    """Rien à télécharger : la dernière partie, et elle seule ; coups du joueur seulement."""
+    """Rien à télécharger : la dernière partie, et elle seule ; coups du joueur d'abord, puis
+    ceux de l'adversaire (« Ton adversaire… »)."""
     app.known(*(app.game(n) for n in range(1, 6)))
     api = app.launch()
     api.save_player(None, "moi", None)
@@ -211,7 +213,8 @@ def test_last_game_at_startup(app: App) -> None:
     wait_until(lambda: app.done(1))
     app.settle()
     assert app.prepared() == ["g5"]
-    assert sorted(app.coach.sans()) == sorted(WHITE)
+    assert app.coach.sans() == WHITE + BLACK
+    assert [r.by_opponent for r in app.coach.requests] == [False] * 4 + [True] * 3
     assert all(app.coach.modes)  # modèle privilégié seul
 
 
@@ -227,8 +230,8 @@ def test_opening_a_prepared_game_needs_nothing(app: App) -> None:
     api.set_screen("game", 1)
     api.open_game("lichess", "g2")
     assert api.analyse_game("lichess", "g2") is not None
-    assert api.prepare_comments("lichess", "g2", "white") == {"plies": [1, 3, 5, 7]}
-    for ply in (1, 3, 5, 7):
+    assert api.prepare_comments("lichess", "g2", "white") == {"plies": [1, 3, 5, 7, 2, 4, 6]}
+    for ply in range(1, 8):
         assert api.comment("lichess", "g2", ply, "white")["provider"] == "gemini"
         assert api.speak("lichess", "g2", ply, "white")["audio"].startswith("data:audio/mpeg")
     assert before[1:] == (len(app.coach.requests), len(app.spoken))
@@ -263,7 +266,7 @@ def test_first_launch_prepares_three_games_only(app: App) -> None:
         wait_until(lambda: db.count_unanalysed() == 0, timeout=20)
     app.settle()
     assert sorted(app.prepared()) == ["g58", "g59", "g60"]
-    assert len(app.coach.requests) == 12
+    assert len(app.coach.requests) == 21
 
 
 def test_new_games_after_an_update(app: App) -> None:
@@ -337,10 +340,10 @@ def test_game_between_two_accounts_is_seen_from_the_shown_one(app: App) -> None:
     mine = api.save_player(None, "moi", None)
     api.set_last_player(mine["player_id"])
     api.prepare_recent()
-    wait_until(lambda: len(app.coach.requests) == 3)
-    wait_until(lambda: app.audios() == 3)
-    assert sorted(app.coach.sans()) == sorted(BLACK)
-    assert not any(r.by_opponent for r in app.coach.requests)
+    wait_until(lambda: len(app.coach.requests) == 7)
+    wait_until(lambda: app.audios() == 7)
+    assert app.coach.sans() == BLACK + WHITE
+    assert [r.by_opponent for r in app.coach.requests] == [False] * 3 + [True] * 4
 
 
 def test_last_game_analysed_before_the_cache_existed(app: App) -> None:
@@ -455,9 +458,9 @@ def test_opening_the_same_game_redoes_nothing(app: App) -> None:
     api.prepare_comments("lichess", "g1", "white")
     time.sleep(0.1)
     release.set()
-    wait_until(lambda: app.audios() == 4)
-    assert app.coach.sans() == WHITE
-    assert app.coach.modes == [True, True, False, False]  # ensuite, chaîne complète
+    wait_until(lambda: app.audios() == 7)
+    assert app.coach.sans() == WHITE + BLACK
+    assert app.coach.modes == [True, True] + [False] * 5  # ensuite, chaîne complète
     assert api.comment("lichess", "g1", 3, "white")["text"] == "Coup Bc4, numéro 2."
 
 
@@ -477,16 +480,16 @@ def test_opening_another_game_does_not_wait(app: App) -> None:
 
     def ready() -> bool:
         seen = [v for k, v in app.events if k == "comments" and v["game_id"] == "g1"]
-        return bool(seen) and not seen[-1]["running"] and seen[-1]["ready"] == [1, 3, 5, 7]
+        return bool(seen) and not seen[-1]["running"] and seen[-1]["ready"] == [*range(1, 8)]
 
     wait_until(ready)  # pendant que l'appel de g2 est toujours bloqué
     release.set()
     app.settle()
-    assert app.coach.sans() == ["e4", "Bc4", *WHITE]  # g2 n'a pas continué
+    assert app.coach.sans() == ["e4", "Bc4", *WHITE, *BLACK]  # g2 n'a pas continué
     api.stop_comments()
     api.set_screen("home", 2)
     wait_until(lambda: app.done(2))
-    assert app.coach.sans() == ["e4", "Bc4", *WHITE, "Qh5", "Qxf7#"]
+    assert app.coach.sans() == ["e4", "Bc4", *WHITE, *BLACK, "Qh5", "Qxf7#", *BLACK]
 
 
 def test_leaving_the_last_game_before_it_is_ready(app: App) -> None:
@@ -506,7 +509,7 @@ def test_leaving_the_last_game_before_it_is_ready(app: App) -> None:
     api.set_screen("home", 2)
     release.set()
     wait_until(lambda: app.done(1))
-    assert app.coach.sans() == WHITE
+    assert app.coach.sans() == WHITE + BLACK
 
 
 def test_update_while_a_game_is_open(app: App) -> None:
@@ -624,13 +627,13 @@ def test_cleared_cache_is_not_refilled_at_once(app: App) -> None:
     wait_until(lambda: app.done(1))
     api.clear_cache()
     app.settle()
-    assert app.audios() == 0 and len(app.coach.requests) == 4
+    assert app.audios() == 0 and len(app.coach.requests) == 7
     for seq in (1, 2):  # au retour suivant à la liste (même deux fois de suite)
         if seq == 2:
             api.clear_cache()
         api.set_screen("home", seq)
         wait_until(lambda: app.done(1))
-    assert len(app.coach.requests) == 12
+    assert len(app.coach.requests) == 21
 
 
 def test_background_audio_does_not_hold_a_reading(app: App) -> None:

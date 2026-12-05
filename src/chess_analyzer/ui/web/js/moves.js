@@ -1,7 +1,7 @@
 // Liste des coups (colonne de droite), en paires blanc / noir, façon Chess.com :
 // - icône et couleur de la catégorie pour les **coups clés** seulement (choix de Florian) ;
-// - le coup en cours est remonté en haut de la liste, et **y reste** quand la liste change de
-//   hauteur (commentaire ou analyse en direct qui arrive dessous) ;
+// - le coup en cours est remonté en haut de la liste, et **y reste** ; la liste a une hauteur
+//   constante (CSS, choix de Florian, 05/12/2026), qui ne change qu'avec la fenêtre ;
 // - une variante (coups joués à la main, « Expliquer », « Meilleur ») s'affiche en **branche**,
 //   sur une rangée pleine largeur sous le coup d'où elle a été ouverte, le coup affiché en bleu ;
 //   ce coup d'origine reste en haut de la liste tant qu'on est dans la branche.
@@ -70,16 +70,16 @@ export function createMoveList(element, onSelect, onSelectVariation = () => {}) 
   }
 
   /**
-   * Les panneaux du dessous (commentaire, analyse en direct) fixent la hauteur de la liste et
-   * arrivent après le changement de coup : sans ça, le coup en cours sortait de la liste.
+   * Hauteur de la liste changée (fenêtre redimensionnée ; avant le 05/12/2026, aussi le
+   * commentaire et l'analyse en direct en dessous) : le coup en cours est remis en haut.
    * Seulement si la hauteur a changé : la molette reste libre pendant l'analyse en direct.
    */
   function settle() {
     if (element.clientHeight !== height) keepInView();
   }
 
-  // Fenêtre redimensionnée. Ne suffit pas pour les panneaux : une hauteur qui change puis revient
-  // entre deux images n'est pas signalée, alors que le défilement a été calculé pour l'autre.
+  // Fenêtre redimensionnée (une hauteur qui change puis revient entre deux images n'est pas
+  // signalée : d'où aussi les appels de `settle` après chaque dessin des panneaux).
   new ResizeObserver(settle).observe(element);
 
   return {

@@ -21,7 +21,7 @@ def test_shares_add_up_to_the_total() -> None:
 
 @pytest.mark.parametrize(
     ("total", "comments", "phrases", "games", "live"),
-    [(300, 165, 90, 30, 15), (500, 275, 150, 50, 25), (1000, 550, 300, 100, 50)],
+    [(300, 180, 99, 15, 6), (500, 300, 165, 25, 10), (1000, 600, 330, 50, 20)],
 )
 def test_shares(total: int, comments: int, phrases: int, games: int, live: int) -> None:
     budget = CacheBudget(total)

@@ -21,10 +21,11 @@ flèches, précision, classement de la partie. Un **coach** (IA) explique les co
 - **Revue façon Chess.com** : Brillant, Excellent, Meilleur, Très bien, Bon, Théorique,
   Imprécision, Erreur, Manqué, Gaffe, avec leurs icônes, sur l'échiquier et dans la liste des
   coups ; précision, classement de la partie et phases de jeu ; graphique de l'avantage.
-- **Coach** : chacun de tes coups (jamais ceux de l'adversaire) est commenté et **lu à voix
-  haute en arrivant dessus** : la phrase du coup, ou l'explication de l'IA sur tes fautes
-  (pourquoi c'est une faute, ce qu'il fallait jouer), préparées à l'avance ; « 💬 Commentaire »
-  pour les autres coups.
+- **Coach** : chaque coup, le tien comme celui de l'adversaire, est commenté et **lu à voix
+  haute en arrivant dessus** : la phrase du coup, ou l'explication de l'IA sur les fautes
+  (pourquoi c'est une faute, ce qu'il fallait jouer ; pour l'adversaire, comment en profiter),
+  préparées à l'avance ; « 🔊 Écouter / ⏹ Stop » sous l'échiquier, « 💬 Commentaire » pour
+  redemander l'IA.
 - **Échiquier d'analyse** : joue tes propres coups depuis n'importe quelle position, ils forment
   une branche analysée en direct ; les règles (roque, prise en passant, promotion…) sont
   vérifiées par python-chess.
@@ -162,10 +163,12 @@ jamais.
   Chess.com ; les phrases reconnaissent aussi les idées vues par le moteur (« Ton adversaire t'a
   empêché de mater », « Ce coup change le cours de la partie ! », « Tu as manqué le seul coup
   qui tenait »).
-- **Liste des coups** : icônes des coups clés, coup en cours remonté en haut ; **💡 Expliquer**
+- **Liste des coups** (hauteur fixe, 15 coups en plein écran) : icônes des coups clés, coup en
+  cours remonté en haut ; **💡 Expliquer**
   et **★ Meilleur** jouent la meilleure suite en branche, comme les coups joués à la main.
 - **Bilan** : précision, nombre de coups par catégorie, **classement de la partie** (niveau
-  estimé auquel chacun a joué) et icône par phase de jeu (ouverture, milieu, finale).
+  estimé auquel chacun a joué) et icône par phase de jeu (ouverture jusqu'au coup 12 ; finale
+  dès que les dames sont échangées ou qu'un camp n'a plus que 16 points de pièces ou moins).
 
 La précision est celle de Lichess. Le classement de la partie est une approximation (la formule
 de Chess.com n'est pas publiée) : `python tools/calibrate_game_rating.py <relevés.csv>` l'ajuste

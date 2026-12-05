@@ -9,6 +9,7 @@ from chess_analyzer.analysis.phases import (
     format_phases,
     game_phase,
     main,
+    move_phases,
     phase_accuracy,
     phase_icon,
 )
@@ -16,6 +17,12 @@ from chess_analyzer.models import GamePhase, MoveCategory, MoveEval, Score
 
 MIDDLEGAME = "r1bq1rk1/pp2bppp/2n1pn2/3p4/2PP4/2N1PN2/PP2BPPP/R2QKB1R w KQ - 2 15"
 ENDGAME = "8/5pk1/6p1/8/8/2R3P1/5PK1/3r4 w - - 0 40"
+# Défense berlinoise : dames échangées au coup 8 (« finale berlinoise »).
+BERLIN = "r1bk1b1r/ppp2ppp/2p5/4Pn2/8/5N2/PPP2PPP/RNB2RK1 w - - 0 9"
+# Dames sur l'échiquier ; blancs : dame, tour, fou = 17 ; noirs : dame, 2 tours, cavalier = 22.
+SIDE_17 = "r2qr1k1/ppp2ppp/2n5/8/8/2B5/PPP2PPP/3QR1K1 w - - 0 20"
+# Blancs sans dame : 2 tours, fou, cavalier = 16 ; les noirs ont encore la leur.
+SIDE_16 = "r2qr1k1/ppp2ppp/2n5/8/8/2B5/PPP2PPP/R3RNK1 w - - 0 20"
 
 
 def test_game_phase() -> None:
@@ -23,6 +30,32 @@ def test_game_phase() -> None:
     assert game_phase(chess.Board(MIDDLEGAME)) is GamePhase.MIDDLEGAME
     assert game_phase(chess.Board(ENDGAME)) is GamePhase.ENDGAME
     assert [p.label for p in GamePhase] == ["Ouverture", "Milieu de partie", "Finale"]
+
+
+def test_endgame_starts_when_queens_are_exchanged() -> None:
+    """Dames échangées : finale, même en pleine ouverture (choix de Florian)."""
+    assert game_phase(chess.Board(BERLIN)) is GamePhase.ENDGAME
+
+
+def test_endgame_starts_at_16_points_on_one_side() -> None:
+    """16 points ou moins hors pions et roi d'un seul côté suffisent ; 17 non."""
+    assert game_phase(chess.Board(SIDE_16)) is GamePhase.ENDGAME
+    assert game_phase(chess.Board(SIDE_17)) is GamePhase.MIDDLEGAME
+
+
+def test_endgame_lasts_until_the_end() -> None:
+    """Une fois commencée, la finale dure : un pion promu en dame n'y change rien."""
+    # MIDDLEGAME après la finale : comme une partie où une dame revient sur l'échiquier.
+    fens = [chess.STARTING_FEN, MIDDLEGAME, ENDGAME, MIDDLEGAME.replace(" w ", " b ")]
+    phases = move_phases([move(fen, 100) for fen in fens])
+    assert phases == [
+        GamePhase.OPENING,
+        GamePhase.MIDDLEGAME,
+        GamePhase.ENDGAME,
+        GamePhase.ENDGAME,
+    ]
+    black = phase_accuracy([move(fen, 100 - 10 * i) for i, fen in enumerate(fens)])[chess.BLACK]
+    assert black[GamePhase.ENDGAME] == 70 and black[GamePhase.MIDDLEGAME] is None
 
 
 @pytest.mark.parametrize(

@@ -347,7 +347,35 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
   color: var(--muted);
 }
 .player .clock.running { color: var(--text-strong); background: #3a3733; }
-.controls { display: flex; gap: 6px; margin-top: 6px; }
+/* Ligne sous l'échiquier, de la largeur des barres des joueurs : flèches toujours au centre,
+   bouton 🔊 Écouter / ⏹ Stop au bord droit de l'échiquier (choix de Florian, 05/12/2026). */
+.controls {
+  width: calc(var(--board) + 32px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 6px;
+}
+.controls .nav-buttons { grid-column: 2; display: flex; gap: 6px; }
+.controls .listen {
+  grid-column: 3;
+  justify-self: end;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 7.5em; /* même largeur pour « Écouter » et « Stop » : rien ne bouge */
+  white-space: nowrap;
+}
+.controls .listen .icon { font-size: 1.1rem; line-height: 1; }
+.controls .listen.playing { border-color: var(--accent); }
+/* Échiquier étroit (moins de 474 px : --board = min(100vw − 600px, 100vh − 230px)) : l'icône
+   seule, pour que les flèches restent au centre. */
+@media (max-width: 1074px), (max-height: 704px) {
+  .controls .listen { min-width: 54px; }
+  .controls .listen .label { display: none; }
+}
+#game.free .controls .listen { visibility: hidden; } /* échiquier libre : pas de commentaire */
 /* Coordonnées (a-h, 1-8) plus grandes que celles de chessground (9 px), selon la taille
    de l'échiquier. */
 .board coords {
@@ -390,7 +418,7 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .board.cat-mistake cg-board square.last-move { background-color: rgba(255, 164, 89, 0.55); }
 .board.cat-miss cg-board square.last-move { background-color: rgba(255, 119, 105, 0.55); }
 .board.cat-blunder cg-board square.last-move { background-color: rgba(250, 65, 45, 0.55); }
-.controls button { width: 54px; font-size: 1.1rem; }
+.controls .nav-buttons button { width: 54px; font-size: 1.1rem; }
 
 .evalbar {
   width: 24px;
@@ -418,16 +446,22 @@ table.games tbody tr.updated { animation: flash 1.2s ease-out; }
 .evalbar.pending { opacity: 0.35; }
 
 /* Colonne droite : coups, explication */
-.opening { padding: 10px; border-bottom: 1px solid var(--border); }
+.opening { padding: 10px; border-bottom: 1px solid var(--border); flex: none; }
+/* Liste des coups de hauteur constante (choix de Florian, 05/12/2026) : 15 rangées de 26 px
+   dès que la fenêtre fait 761 px de haut (plein écran) ; plus basse, ce qui laisse à l'analyse
+   en direct et à l'explication leur place (réserve de 371 px : barres et marges 104, ouverture
+   ≈ 37, direct ≈ 80, explication 150), jamais moins de 5 rangées. Le commentaire ne la change
+   plus : c'est l'explication, en dessous, qui s'allonge puis défile. */
 ol.moves {
+  --move-row: 26px; /* line-height 20 px + 3 + 3 px de marge (icône des coups clés : 16 px) */
   /* `relative` : `offsetTop` d'un coup se mesure dans la liste (défilement vers le haut). */
   position: relative;
   list-style: none;
   margin: 0;
   padding: 0;
   overflow-y: auto;
-  flex: 1;
-  min-height: 130px; /* ≈ 5 rangées : un long commentaire ne fait jamais disparaître les coups */
+  flex: none;
+  height: clamp(130px, calc(100vh - 371px), calc(15 * var(--move-row)));
   display: grid;
   grid-template-columns: 3em 1fr 1fr;
   align-content: start;
@@ -437,8 +471,15 @@ ol.moves .num {
   background: var(--panel-2);
   text-align: center;
   padding: 3px 0;
+  line-height: 20px;
 }
-ol.moves .move { padding: 3px 8px; cursor: pointer; color: var(--text-strong); white-space: nowrap; }
+ol.moves .move {
+  padding: 3px 8px;
+  line-height: 20px;
+  cursor: pointer;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
 ol.moves .move:hover { background: var(--panel-2); }
 ol.moves .move.current { background: #263a50; }
 /* Dans une branche : le coup de la partie d'où elle a été ouverte. */
@@ -459,11 +500,14 @@ ol.moves .branch {
 .branch .bmove { cursor: pointer; padding: 1px 4px; border-radius: 3px; margin-right: 2px; }
 .branch .bmove:hover { background: var(--panel-2); }
 .branch .bmove.current { background: #2f6ec4; color: #fff; }
+/* L'explication s'allonge vers le bas avec son texte ; arrivée au bas de la fenêtre, elle
+   défile (la liste des coups, au-dessus, garde sa hauteur). */
 .explain {
   border-top: 1px solid var(--border);
   padding: 10px 12px 12px;
-  min-height: 150px;
-  overflow-y: auto; /* fenêtre basse et long commentaire : l'explication défile */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   line-height: 1.45;
 }
 /* Titre façon bulle de Chess.com : icône, « 7… e5 est une gaffe », éval dans un cadre. */
@@ -495,7 +539,7 @@ ol.moves .branch {
 .explain .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 
 /* Analyse en direct de la position affichée (colonne de droite) */
-.live { border-top: 1px solid var(--border); padding: 6px 12px; font-size: 0.86rem; }
+.live { border-top: 1px solid var(--border); padding: 6px 12px; font-size: 0.86rem; flex: none; }
 .live-head { color: var(--muted); margin-bottom: 2px; }
 .live-head.error { color: #ff8080; }
 .live-line { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }

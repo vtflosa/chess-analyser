@@ -1,8 +1,8 @@
 """Préparation à l'avance des dernières parties : commentaires et voix, sans les avoir ouvertes.
 
-Dès que l'application est au repos sur la liste (démarrage, fin d'une mise à jour), les coups du
-joueur des **3 dernières parties** au plus sont commentés et lus d'avance : à l'ouverture, tout
-est déjà en cache. Les parties visées sont choisies par l'API (`set_targets`).
+Dès que l'application est au repos sur la liste (démarrage, fin d'une mise à jour), les coups des
+**3 dernières parties** au plus, ceux du joueur et ceux de son adversaire, sont commentés et lus
+d'avance : à l'ouverture, tout est déjà en cache. Les parties visées sont choisies par l'API (`set_targets`).
 
 - **Un thread à part** de `CommentPreparer` (partie ouverte) : celle-ci n'attend jamais la fin
   d'un appel lancé ici. Un commentaire en cours pour la même partie n'est pas redemandé (verrou

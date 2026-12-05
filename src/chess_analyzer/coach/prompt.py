@@ -7,7 +7,7 @@ gain, meilleur coup et sa suite, phase de jeu, niveau (Elo). Aucun pseudo n'est 
 
 import chess
 
-from chess_analyzer.analysis.phases import game_phase
+from chess_analyzer.analysis.phases import move_phases
 from chess_analyzer.coach.ideas import text_for
 from chess_analyzer.coach.tactics import (
     hanging_text,
@@ -222,7 +222,8 @@ def build_request(
         win_after=move.win_after,
         player_elo=getattr(meta, f"{player}_elo"),
         opponent_elo=getattr(meta, f"{opponent}_elo"),
-        phase=game_phase(board).label.lower(),
+        # Phase de la partie à ce coup : la finale dure jusqu'au bout une fois commencée.
+        phase=move_phases(analysis.report.moves[:ply], chess960)[-1].label.lower(),
         fen=before.fen,
         style=style,
         by_opponent=by_opponent,

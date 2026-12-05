@@ -10,6 +10,7 @@ import pytest
 from conftest import GameFactory
 
 from chess_analyzer.analysis.game_analyzer import GameAnalyzer
+from chess_analyzer.analysis.phases import game_phase
 from chess_analyzer.coach.llm_client import (
     Coach,
     CoachError,
@@ -23,7 +24,6 @@ from chess_analyzer.coach.prompt import (
     build_request,
     describe_line,
     describe_move,
-    game_phase,
 )
 from chess_analyzer.config.secrets import MemoryKeyStore
 from chess_analyzer.models import (

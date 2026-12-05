@@ -79,8 +79,8 @@ export function createGameScreen({ status }) {
     shownFen: null, // dernière position dessinée (son du coup quand elle change)
   };
 
-  // En arrivant sur une de ses fautes : commentaire affiché et lu, après un court arrêt sur
-  // le coup (pas de rafale d'appels en défilant avec ← →).
+  // En arrivant sur un coup (du joueur ou de son adversaire) : commentaire affiché et lu, après
+  // un court arrêt sur le coup (pas de rafale d'appels en défilant avec ← →).
   const AUTO_DELAY_MS = 300;
 
   // Un seul lecteur : une nouvelle lecture coupe la précédente.
@@ -96,8 +96,6 @@ export function createGameScreen({ status }) {
   $("explain").addEventListener("click", (event) => {
     const action = event.target.closest("[data-action]")?.dataset.action;
     if (action === "comment") requestComment(state.ply, true); // clic : retente l'IA si repli
-    else if (action === "speak") speak(state.ply);
-    else if (action === "stop-speech") stopSpeech();
     else if (action === "explain") explainBranch();
     else if (action === "best") bestBranch();
   });
@@ -110,6 +108,42 @@ export function createGameScreen({ status }) {
     state.playing = ply;
     if (ply !== null) state.speech.set(ply, { ...state.speech.get(ply), status: "playing" });
     if (state.view && (previous === state.ply || ply === state.ply)) renderExplain();
+    renderListen(); // la lecture d'un autre coup qui se termine repasse aussi sur « Écouter »
+  }
+
+  /**
+   * Bouton sous l'échiquier, à droite des flèches (choix de Florian, 05/12/2026) : « ⏹ Stop »
+   * dès qu'une lecture est en cours, quel que soit le coup ; sinon « 🔊 Écouter » le commentaire
+   * du coup affiché, grisé hors d'un coup de la partie et pendant la préparation de ce coup.
+   */
+  function renderListen() {
+    const button = $("listen-button");
+    const playing = state.playing !== null;
+    const busy =
+      state.comments.get(state.ply)?.status === "loading" ||
+      state.speech.get(state.ply)?.status === "loading";
+    const usable =
+      Boolean(state.view?.meta) && !state.free && Boolean(state.analysis) && state.ply > 0 && !state.variation;
+    button.disabled = !playing && (!usable || busy);
+    button.classList.toggle("playing", playing);
+    button.querySelector(".icon").textContent = playing ? "⏹" : "🔊";
+    button.querySelector(".label").textContent = playing ? "Stop" : "Écouter";
+    button.title = playing
+      ? "Arrêter la lecture"
+      : busy
+        ? "Préparation du commentaire ou de sa voix…"
+        : "Lire le commentaire du coup à voix haute";
+  }
+
+  /** Clic sur le bouton : arrête la lecture, ou lit le commentaire du coup (demandé s'il manque). */
+  function listen() {
+    if (state.playing !== null) {
+      stopSpeech();
+      return;
+    }
+    const status = state.comments.get(state.ply)?.status;
+    if (status === "done") speak(state.ply);
+    else if (status !== "loading") requestComment(state.ply, false, true);
   }
 
   function stopSpeech() {
@@ -174,7 +208,8 @@ export function createGameScreen({ status }) {
 
   /**
    * Après l'analyse : préparation (Python, tâche de fond) du commentaire et de la voix de
-   * **chacun des coups du joueur** (jamais ceux de l'adversaire), lus en arrivant dessus.
+   * **chacun des coups**, ceux du joueur et ceux de son adversaire (« Ton adversaire… »), lus
+   * en arrivant dessus.
    */
   async function prepareComments(meta, token) {
     try {
@@ -197,8 +232,8 @@ export function createGameScreen({ status }) {
   }
 
   /**
-   * Sur un coup du joueur, une fois par arrivée : affiche le commentaire (prioritaire s'il
-   * n'est pas prêt) et le lit (phrase du coup, ou commentaire de l'IA sur une faute).
+   * Sur un coup préparé, une fois par arrivée : affiche le commentaire (prioritaire s'il n'est
+   * pas prêt) et le lit (phrase du coup, ou commentaire de l'IA sur une faute).
    */
   async function arrive(ply, visit) {
     if (state.visit !== visit || state.handledVisit === visit) return;
@@ -212,7 +247,8 @@ export function createGameScreen({ status }) {
     requestComment(ply); // instantané si prêt ; sinon passe avant la tâche de fond
   }
 
-  async function requestComment(ply, retry = false) {
+  /** `speakAfter` : lu même sans lecture automatique (bouton « 🔊 Écouter »). */
+  async function requestComment(ply, retry = false, speakAfter = false) {
     const meta = state.view?.meta;
     if (!meta || !state.analysis || ply === 0) return;
     const token = state.token;
@@ -229,7 +265,8 @@ export function createGameScreen({ status }) {
       state.comments.set(ply, { status: "error", text: error?.message ?? String(error) });
     }
     if (state.ply === ply) renderExplain();
-    if (state.comments.get(ply)?.status !== "done" || !(await autoplayEnabled())) return;
+    if (state.comments.get(ply)?.status !== "done") return;
+    if (!speakAfter && !(await autoplayEnabled())) return;
     if (token === state.token && stillOn(ply)) speak(ply);
   }
 
@@ -256,6 +293,7 @@ export function createGameScreen({ status }) {
       viewer: viewerColor(),
       opening: state.view.meta?.opening ?? null,
     });
+    renderListen();
     moveList.settle();
   }
 
@@ -356,7 +394,8 @@ export function createGameScreen({ status }) {
     $("explain").scrollTop = 0; // autre coup : l'explication se lit depuis le début
     requestLive(shown.fen);
     renderLive();
-    // Défilement après les panneaux du dessous : leur hauteur fixe celle de la liste.
+    // Défilement une fois la liste dessinée (sa hauteur est fixe, le panneau du dessous
+    // s'allonge seul).
     moveList.highlight(state.ply, state.variation);
   }
 
@@ -880,6 +919,7 @@ export function createGameScreen({ status }) {
         renderPlayers();
         refreshBoard(); // la variante affichée est gardée
       },
+      listen, // bouton « 🔊 Écouter / ⏹ Stop »
     },
   };
 }

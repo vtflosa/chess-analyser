@@ -230,7 +230,8 @@ class Api:
         self._publish = publish or (lambda key, value: None)
         self._sync_lock = threading.Lock()
         self._cancel = threading.Event()
-        # Commentaires (et voix) des fautes du joueur préparés en tâche de fond.
+        # Commentaires (et voix) des coups de la partie ouverte (les deux camps) préparés en
+        # tâche de fond.
         self._preparer = CommentPreparer(self._comment, self._background_audio, self._publish)
         # Un verrou par commentaire : la tâche de fond et une demande de l'utilisateur ne
         # demandent jamais deux fois le même commentaire au LLM.
@@ -774,13 +775,15 @@ class Api:
             return self._speak(site, game_id, int(ply), viewer)
 
     def prepare_comments(self, site: str, game_id: str, color: str) -> dict[str, Any]:
-        """Prépare en tâche de fond commentaires et voix de **tous les coups** du camp `color`.
+        """Prépare en tâche de fond commentaires et voix de **tous les coups** de la partie.
 
-        Chaque coup de « white » ou « black » (le joueur du compte, jamais l'adversaire) :
-        **d'abord les coups clés**, commentés par le coach (fautes, brillant, excellent, forcé ;
-        la phrase en repli), puis les autres (phrase du coup), chaque groupe dans l'ordre de la
-        partie, avec leur voix. Sauter sur un coup clé le trouve ainsi prêt plus tôt. Le JS lit le commentaire en arrivant sur le coup. Remplace la préparation en
-        cours. Progression publiée dans `comments`. Renvoie `{plies}` : les demi-coups visés.
+        `color` (« white » ou « black ») : le joueur du compte, à qui le coach parle ; ses coups
+        et ceux de son adversaire (« Ton adversaire… », choix de Florian, 05/12/2026) sont
+        préparés dans l'ordre de `_game_steps` : coups clés commentés par le coach (fautes,
+        brillant, excellent, forcé ; la phrase en repli), puis les autres (phrase du coup), avec
+        leur voix. Sauter sur un coup clé le trouve ainsi prêt plus tôt. Le JS lit le
+        commentaire en arrivant sur le coup. Remplace la préparation en cours. Progression
+        publiée dans `comments`. Renvoie `{plies}` : les demi-coups visés.
         """
         if color not in ("white", "black"):
             raise ValueError(f"Couleur inconnue : {color}")
@@ -788,18 +791,23 @@ class Api:
             kept = self._analyses.get((_parse_site(site), game_id))
         if kept is None:
             raise LookupError("Analyse de la partie introuvable : rouvre la partie.")
-        plies = [step.ply for step in self._player_steps(kept[0], color)]
+        plies = [step.ply for step in self._game_steps(kept[0], color)]
         with self._cache_lock:
             self._viewers[(_parse_site(site), game_id)] = color
         self._preparer.start(site, game_id, plies)
         return {"plies": plies}
 
     @staticmethod
-    def _player_steps(analysis: GameAnalysis, color: str) -> list[Step]:
-        """Coups du camp `color` à préparer : ceux que l'IA commente d'abord, puis les autres."""
-        mine = [m for m in analysis.report.moves if m.is_white == (color == "white")]
-        steps = [Step(m.ply, m.category not in STANDARD_CATEGORIES) for m in mine]
-        return sorted(steps, key=lambda s: not s.ai)  # tri stable : ordre de la partie gardé
+    def _game_steps(analysis: GameAnalysis, color: str) -> list[Step]:
+        """Coups de la partie à préparer, vus par le joueur `color` : les coups clés (commentés
+        par l'IA) du joueur, puis ceux de son adversaire, puis les phrases des deux camps."""
+        steps = []
+        for move in analysis.report.moves:
+            ai = move.category not in STANDARD_CATEGORIES
+            mine = move.is_white == (color == "white")
+            steps.append((0 if ai and mine else 1 if ai else 2, Step(move.ply, ai)))
+        # Tri stable : l'ordre de la partie est gardé dans chaque groupe.
+        return [step for _, step in sorted(steps, key=lambda item: item[0])]
 
     def stop_comments(self) -> None:
         """Arrête la préparation en tâche de fond (retour à la liste) ; le prêt reste en cache."""
@@ -894,7 +902,7 @@ class Api:
         analysis = self._keep_analysis(game.meta, analysis, read_pgn(game.pgn).board().chess960)
         with self._cache_lock:
             self._viewers[key] = color
-        return self._player_steps(analysis, color)
+        return self._game_steps(analysis, color)
 
     def _advance_comment(self, key: GameKey, ply: int) -> dict[str, Any]:
         with self._cache_lock:

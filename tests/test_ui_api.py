@@ -1009,23 +1009,47 @@ def wait_comments(publish: Recorder, game_id: str = "l1") -> dict[str, Any]:
     raise AssertionError("préparation trop longue")
 
 
-def test_prepare_comments_only_for_my_side(
+def test_prepare_comments_for_both_sides(
     coach_api: tuple[Api, FakeCoach, MemoryKeyStore],
     publish: Recorder,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Tous les coups du camp demandé, jamais ceux de l'adversaire ; commentaires ensuite
-    servis depuis le cache."""
+    """Les coups du joueur et ceux de son adversaire (« Ton adversaire… », choix de Florian,
+    05/12/2026) ; commentaires ensuite servis depuis le cache."""
     api, coach, _ = coach_api
     api.analyse_game("lichess", "l1")  # 1. e4 e5 2. Bc4 Nc6 3. Qh5 Nf6 4. Qxf7#
-    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [1, 3, 5, 7]}
+    # (le faux moteur ne trouve aucune faute : l'ordre de la partie)
+    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [1, 2, 3, 4, 5, 6, 7]}
     done = wait_comments(publish)
-    assert done["ready"] == [1, 3, 5, 7] and done["error"] is None
-    assert sorted(r.san for r in coach.requests) == ["Bc4", "Qh5", "Qxf7#", "e4"]
+    assert done["ready"] == [1, 2, 3, 4, 5, 6, 7] and done["error"] is None
+    assert [(r.san, r.by_opponent) for r in coach.requests] == [
+        ("e4", False),
+        ("e5", True),
+        ("Bc4", False),
+        ("Nc6", True),
+        ("Qh5", False),
+        ("Nf6", True),
+        ("Qxf7#", False),
+    ]
     api.comment("lichess", "l1", 3)
-    assert len(coach.requests) == 4  # déjà prêt
+    api.comment("lichess", "l1", 4)
+    assert len(coach.requests) == 7  # déjà prêts
     with pytest.raises(ValueError, match="Couleur"):
         api.prepare_comments("lichess", "l1", "vert")
+
+
+def test_opponent_moves_are_prepared_in_the_opponent_voice(
+    analysed_api: Api, publish: Recorder
+) -> None:
+    """Sans IA : la phrase d'un coup de l'adversaire est dite à son sujet (« Ton adversaire… »)."""
+    view = analysed_api.analyse_game("lichess", "l1")
+    assert view is not None
+    analysed_api.prepare_comments("lichess", "l1", "white")
+    wait_comments(publish)
+    texts = [move["text"] for move in view["moves"]]
+    assert texts[1]["opponent"] != texts[1]["self"]
+    assert analysed_api.comment("lichess", "l1", 2)["text"] == texts[1]["opponent"]
+    assert analysed_api.comment("lichess", "l1", 1)["text"] == texts[0]["self"]
 
 
 def test_user_request_during_preparation_is_not_duplicated(
@@ -1048,7 +1072,7 @@ def test_user_request_during_preparation_is_not_duplicated(
 
     coach.comment = slow_comment  # type: ignore[method-assign]
     api.analyse_game("lichess", "l1")
-    api.prepare_comments("lichess", "l1", "black")  # 1...e5 2...Nc6 3...Nf6
+    api.prepare_comments("lichess", "l1", "black")  # 1...e5 d'abord
     assert started.wait(5)
     user = threading.Thread(target=api.comment, args=("lichess", "l1", 2))
     user.start()
@@ -1291,10 +1315,11 @@ def test_update_loop_publishes_notes_then_stops_when_ready(
 def test_prepare_comments_without_coach_prepares_the_move_sentences(
     analysed_api: Api, publish: Recorder
 ) -> None:
-    """Sans coach : chaque coup du joueur reçoit quand même sa phrase (lue à l'arrivée)."""
+    """Sans coach : chaque coup reçoit quand même sa phrase (lue à l'arrivée)."""
     analysed_api.analyse_game("lichess", "l1")
-    assert analysed_api.prepare_comments("lichess", "l1", "black") == {"plies": [2, 4, 6]}
-    assert wait_comments(publish)["ready"] == [2, 4, 6]
+    plies = [1, 2, 3, 4, 5, 6, 7]
+    assert analysed_api.prepare_comments("lichess", "l1", "black") == {"plies": plies}
+    assert wait_comments(publish)["ready"] == plies
     comment = analysed_api.comment("lichess", "l1", 2, "black")
     assert comment["provider"] == "standard" and comment["text"]
 
@@ -1516,7 +1541,8 @@ def test_key_moves_are_prepared_first(
     publish: Recorder,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Coups commentés par l'IA d'abord (5 et 7), puis les phrases, chaque groupe dans l'ordre."""
+    """Coups du joueur commentés par l'IA d'abord (5 et 7), puis ceux de l'adversaire (4), puis
+    les phrases des deux camps, chaque groupe dans l'ordre de la partie."""
     api, _, _ = coach_api
     service = api._analysis
     assert service is not None
@@ -1526,13 +1552,15 @@ def test_key_moves_are_prepared_first(
         analysis = original(site, game_id)
         moves = list(analysis.report.moves)
         for i, move in enumerate(moves):
-            category = MoveCategory.BLUNDER if i in (4, 6) else MoveCategory.BEST
+            category = MoveCategory.BLUNDER if i in (3, 4, 6) else MoveCategory.BEST
             moves[i] = replace(move, category=category)
         return replace(analysis, report=replace(analysis.report, moves=tuple(moves)))
 
     monkeypatch.setattr(service, "analyse_now", with_faults)
     api.analyse_game("lichess", "l1")
-    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [5, 7, 1, 3]}
+    assert api.prepare_comments("lichess", "l1", "white") == {"plies": [5, 7, 4, 1, 2, 3, 6]}
+    wait_comments(publish)
+    assert api.prepare_comments("lichess", "l1", "black") == {"plies": [4, 5, 7, 1, 2, 3, 6]}
     wait_comments(publish)
 
 
@@ -1654,9 +1682,9 @@ def test_lowering_the_cache_prunes_and_raising_keeps(
     usage = api.set_cache_budget(300)
     items = {i["key"]: i for i in usage["items"]}
     assert usage["max_mb"] == 300
-    assert 0 < items["comments"]["bytes"] <= 4950  # 55 %
-    assert 0 < items["phrases"]["bytes"] <= 2700  # 30 %
-    assert items["games"]["bytes"] <= 900  # 10 %
+    assert 0 < items["comments"]["bytes"] <= 5400  # 60 %
+    assert 0 < items["phrases"]["bytes"] <= 2970  # 33 %
+    assert items["games"]["bytes"] <= 450  # 5 %
     assert usage["standard_bytes"] == 1000
     raised = {i["key"]: i["bytes"] for i in api.set_cache_budget(1000)["items"]}
     assert raised == {key: item["bytes"] for key, item in items.items()}
@@ -1692,8 +1720,8 @@ def test_settings_limit_the_audio_cache_from_the_start(db_path: Path, tmp_path: 
         settings_path=tmp_path / "config.toml",
         speaker=Speaker(SpeechSettings(), cache=cache),
     )
-    assert cache.max_bytes == 165 * 1024 * 1024
-    assert cache.max_phrase_bytes == 90 * 1024 * 1024
+    assert cache.max_bytes == 180 * 1024 * 1024
+    assert cache.max_phrase_bytes == 99 * 1024 * 1024
 
 
 def test_cache_is_pruned_every_so_often(
