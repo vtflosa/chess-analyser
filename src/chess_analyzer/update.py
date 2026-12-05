@@ -464,8 +464,15 @@ def _modifications(n: int) -> str:
     return f"{n} modification{'s' if n > 1 else ''}"
 
 
-def check_once(root: Path, github: GitHub, run: Runner, running: str | None) -> Status:
-    """Cherche et installe la mise à jour, sans jamais lever d'exception."""
+def check_once(
+    root: Path,
+    github: GitHub,
+    run: Runner,
+    running: str | None,
+    on_install: Callable[[str], None] | None = None,
+) -> Status:
+    """Cherche et installe la mise à jour, sans jamais lever d'exception. `on_install(sha)` est
+    appelé quand une version est trouvée, avant de l'installer (une à quelques minutes)."""
     state = load_state(root)
     current: str | None = state.get("current")
     notes = state.get("notes") or {}
@@ -486,6 +493,8 @@ def check_once(root: Path, github: GitHub, run: Runner, running: str | None) -> 
         if target.waiting:
             return Status("waiting", "Tests en cours sur GitHub.", current)
         return Status("up_to_date", "", current)
+    if on_install is not None:
+        on_install(target.sha)
     try:
         with locked(root):
             titles = install_release(root, github, target.sha, run, running)
@@ -763,7 +772,7 @@ def install(root: Path, github: GitHub, run: Runner, *, desktop: Path | None) ->
 
 
 def version_text(module_file: str | Path | None = None) -> str:
-    """« v0.1.0 (commit a1b2c3d du 30/11/2026) » une fois installé, sinon « v0.1.0 »."""
+    """« v1.0.1 (commit a1b2c3d du 30/11/2026) » une fois installé, sinon « v1.0.1 »."""
     root = installed_root(module_file)
     state = load_state(root) if root else {}
     sha, when = state.get("current"), state.get("installed_at")

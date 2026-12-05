@@ -99,6 +99,8 @@ export const coachStatus = () => backend.coach_status();
 export const updateStatus = () => backend.update_status();
 export const appInfo = () => backend.app_info();
 export const restartApp = () => backend.restart_app();
+export const checkUpdates = () => backend.check_updates();
+export const setAutoUpdate = (enabled) => backend.set_auto_update(enabled);
 export const setCoachModels = (models) => backend.set_coach_models(models);
 export const setApiKey = (provider, key) => backend.set_api_key(provider, key);
 export const speak = (site, gameId, ply, viewer) => backend.speak(site, gameId, ply, viewer);

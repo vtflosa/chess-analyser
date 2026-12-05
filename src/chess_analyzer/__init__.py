@@ -1,6 +1,6 @@
 """Analyseur de parties d'échecs : téléchargement, analyse Stockfish et commentaires vocaux."""
 
-__version__ = "0.1.0"
+__version__ = "1.0.1"
 
 # Dépôt GitHub public du projet (mises à jour automatiques, User-Agent, aide).
 REPO = "vtflosa/chess-analyser"

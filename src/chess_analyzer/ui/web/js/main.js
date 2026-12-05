@@ -527,11 +527,12 @@ $("coach-status").addEventListener("click", () => document.querySelector(".setti
 
 const modifications = (n) => `${n} modification${n > 1 ? "s" : ""}`;
 
-/** Mise à jour installée (clic : redémarrer), nouveautés après une mise à jour, ou souci.
- * Rien pour « à jour », « tests en cours » et « hors ligne » (nouvel essai plus tard). */
+/** Mise à jour en cours d'installation, installée (clic : redémarrer), nouveautés après une
+ * mise à jour, ou souci. Rien pour « à jour », « tests en cours » et « hors ligne » (nouvel
+ * essai plus tard). */
 function renderUpdateStatus(s) {
   const el = $("update-status");
-  el.hidden = !s || !["ready", "updated", "tests_failed", "error"].includes(s.state);
+  el.hidden = !s || !["installing", "ready", "updated", "tests_failed", "error"].includes(s.state);
   if (el.hidden) return;
   el.className = `coach-status update-status ${s.state}`;
   const titles = s.titles ?? [];
@@ -542,6 +543,9 @@ function renderUpdateStatus(s) {
     el.title = [s.message, list, "Clic : redémarrer maintenant (sinon, au prochain lancement)."]
       .filter(Boolean)
       .join("\n\n");
+  } else if (s.state === "installing") {
+    el.textContent = "⬇ Installation de la mise à jour…";
+    el.title = `${s.message}\nElle sera active au prochain lancement. Clic : masquer.`;
   } else if (s.state === "updated") {
     const more = titles.length > 1 ? ` (+${titles.length - 1})` : "";
     el.textContent = titles.length ? `✓ Mis à jour : ${titles[0]}${more}` : "✓ Mis à jour";

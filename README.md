@@ -82,6 +82,10 @@ Le programme se met à jour tout seul depuis la branche `main` de ce dépôt :
   ensuite une fois ;
 - la session en cours n'est jamais modifiée pendant que tu l'utilises.
 
+Dans **⚙ Paramètres**, section « Mises à jour » (tout en bas) : la case **« Mises à jour
+automatiques »** (cochée au départ) les coupe, et le bouton **« Rechercher les mises à jour »**
+en cherche une tout de suite, même quand elles sont coupées.
+
 En ligne de commande :
 
 ```bash
@@ -112,7 +116,7 @@ Tout est rangé sur ton ordinateur. Ce qui en sort :
 | Lichess, Chess.com | ton pseudo (pour télécharger tes parties) | mise à jour de la liste |
 | le service d'IA choisi (Anthropic, Google, Groq) | les faits de la position : coups, évaluations, Elo, **sans aucun pseudo** | 💬 Commentaire, coups clés de la partie ouverte et des 3 dernières parties au plus (préparés d'avance, case à décocher dans ⚙ Paramètres), court test au démarrage (sans partie) |
 | Microsoft (edge-tts) | le texte du commentaire à lire | lecture à voix haute avec edge-tts, préparée d'avance comme les commentaires (Piper reste local) |
-| GitHub | rien de personnel (vérification des mises à jour, téléchargements) | démarrage, toutes les 30 min |
+| GitHub | rien de personnel (vérification des mises à jour, téléchargements) | démarrage, toutes les 30 min (désactivable dans ⚙ Paramètres), « Rechercher les mises à jour » |
 
 Les clés API restent dans le trousseau du système (GNOME Keyring) et ne sont jamais affichées
 ni écrites dans un fichier.

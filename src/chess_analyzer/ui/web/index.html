@@ -231,6 +231,20 @@
       <div id="cache-usage" class="cache-usage"></div>
       <p class="muted small" id="cache-text"></p>
     </section>
+    <section>
+      <h3>Mises à jour</h3>
+      <label class="check-row"><input type="checkbox" id="auto-update-check"> Mises à jour automatiques</label>
+      <p class="muted small">
+        Recherche sur GitHub au démarrage puis toutes les 30 min. Une nouvelle version n'est installée que
+        si ses tests ont réussi, et devient active au lancement suivant (ou par « Redémarrer »). Décoché :
+        seulement avec le bouton ci-dessous.
+      </p>
+      <div class="update-row">
+        <button id="check-update-button" type="button">Rechercher les mises à jour</button>
+        <span id="update-result" class="small"></span>
+      </div>
+      <p class="muted small" id="update-version"></p>
+    </section>
   </dialog>
 
   <!-- ============ Aide et raccourcis (F1) ============ -->
@@ -358,7 +372,8 @@
         <span id="help-version">Analyseur d'échecs</span>. Une fois installé, le programme se met à jour
         tout seul depuis GitHub : une nouvelle version est préparée en arrière-plan (seulement si ses
         tests ont réussi) et devient active au lancement suivant, ou tout de suite par le bouton
-        « ⬆ … Redémarrer » de la barre d'état. Retour à la version précédente :
+        « ⬆ … Redémarrer » de la barre d'état. ⚙ Paramètres, section « Mises à jour » : couper les
+        mises à jour automatiques, ou en rechercher une tout de suite. Retour à la version précédente :
         <kbd>chess-analyzer --rollback</kbd> dans un terminal, application fermée.
         <a id="help-project" href="#" target="_blank" rel="noopener" hidden>Le projet sur GitHub</a>
       </p>

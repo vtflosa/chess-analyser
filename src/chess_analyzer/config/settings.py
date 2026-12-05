@@ -36,6 +36,9 @@ Exemple :
     [cache]
     max_mb = 500                        # cache disque : 300 à 1000 Mo, par pas de 100
 
+    [update]
+    auto = true                         # mises à jour automatiques (application installée)
+
 Les clés API ne sont **jamais** ici : voir `config/secrets.py`.
 
 Test manuel :
@@ -160,6 +163,8 @@ class Settings:
     arrows: str = DEFAULT_ARROWS
     # Cache disque en Mo (voir `cache_budget.py`).
     cache_mb: int = DEFAULT_CACHE_MB
+    # Mises à jour automatiques (application installée) ; sinon seulement à la demande.
+    auto_update: bool = True
 
     def with_style(self, style: CoachStyle) -> "Settings":
         """Copie avec un autre style de commentaire."""
@@ -282,7 +287,12 @@ def load_settings(path: Path | None = None) -> Settings:
         last_player=_parse_last_player(data.get("ui")),
         arrows=_parse_arrows(data.get("board")),
         cache_mb=_parse_cache(data.get("cache")),
+        auto_update=_parse_auto_update(data.get("update")),
     )
+
+
+def _parse_auto_update(value: Any) -> bool:
+    return not (isinstance(value, dict) and value.get("auto") is False)
 
 
 def _parse_cache(value: Any) -> int:
@@ -346,6 +356,7 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
         },
         "board": {"arrows": settings.arrows},
         "cache": {"max_mb": settings.cache_mb},
+        "update": {"auto": settings.auto_update},
     }
     if settings.last_player is not None:  # TOML n'a pas de valeur nulle
         data["ui"] = {"last_player": settings.last_player}
@@ -384,6 +395,7 @@ def main() -> int:
     )
     print(f"Flèches : {ARROW_MODES[settings.arrows]}")
     print(f"Cache disque : {settings.cache_mb} Mo au plus")
+    print(f"Mises à jour automatiques : {'oui' if settings.auto_update else 'non'}")
     return 0
 
 

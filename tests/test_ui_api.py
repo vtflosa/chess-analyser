@@ -14,9 +14,16 @@ import chess
 import pytest
 from conftest import FakeEngine, FakeLiveEngine, GameFactory
 
+from chess_analyzer import __version__
 from chess_analyzer.analysis.live import LiveAnalyzer
 from chess_analyzer.config.secrets import MemoryKeyStore
-from chess_analyzer.config.settings import LiveSettings, Settings, SpeechSettings, save_settings
+from chess_analyzer.config.settings import (
+    LiveSettings,
+    Settings,
+    SpeechSettings,
+    load_settings,
+    save_settings,
+)
 from chess_analyzer.downloads import ProgressCallback
 from chess_analyzer.models import (
     CoachModel,
@@ -316,6 +323,8 @@ def test_private_helpers_are_not_exposed() -> None:
         "start_coach_check",
         "start_update_check",
         "update_status",
+        "check_updates",
+        "set_auto_update",
         "app_info",
         "restart_app",
         "comment",
@@ -1263,7 +1272,7 @@ def test_updates_are_off_outside_an_installation(api: Api) -> None:
     """Dépôt de développement : pas de recherche de mise à jour (aucun appel réseau)."""
     assert api.start_update_check() is False
     assert api.update_status() is None
-    assert api.app_info()["version"] == "v0.1.0"
+    assert api.app_info()["version"] == f"v{__version__}"
     assert api.app_info()["url"].startswith("https://github.com/")
 
 
@@ -1296,8 +1305,9 @@ def test_update_loop_publishes_notes_then_stops_when_ready(
         "take_notes",
         lambda root, running: update.Status("updated", "Mis à jour.", None, ["X"]),
     )
-    monkeypatch.setattr(update, "check_once", lambda *args: next(statuses))
-    monkeypatch.setattr("chess_analyzer.ui.api.time.sleep", lambda s: None)
+    monkeypatch.setattr(update, "check_once", lambda *args, **kwargs: next(statuses))
+    monkeypatch.setattr(update, "FIRST_CHECK_DELAY_S", 0)
+    monkeypatch.setattr(update, "CHECK_INTERVAL_S", 0)
     api._update_loop(tmp_path)
     states = [value["state"] for key, value in publish.events if key == "update"]
     assert states == ["updated", "waiting", "ready"]
@@ -1307,6 +1317,124 @@ def test_update_loop_publishes_notes_then_stops_when_ready(
         "current": "aaaaaaa",
         "titles": ["Titre"],
     }
+
+
+@pytest.fixture
+def installed_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[threading.Event]:
+    """Application « installée » : `check_once` remplacé ; chaque appel attend son feu vert
+    (renvoyé) puis répond « à jour »."""
+    from chess_analyzer import update
+
+    root = tmp_path / "app"
+    root.mkdir()
+    update.save_state(root, {"current": "c" * 40, "last_check": "2026-12-05T14:30:00+00:00"})
+    calls: list[threading.Event] = []
+
+    def check_once(*args: object, **kwargs: object) -> update.Status:
+        go = threading.Event()
+        calls.append(go)
+        assert go.wait(5)
+        return update.Status("up_to_date", "", "c" * 40)
+
+    monkeypatch.setattr(update, "installed_root", lambda module_file=None: root)
+    monkeypatch.setattr(update, "running_release", lambda module_file=None: "c" * 12)
+    monkeypatch.setattr(update, "take_notes", lambda root, running: None)
+    monkeypatch.setattr(update, "check_once", check_once)
+    monkeypatch.setattr(update, "FIRST_CHECK_DELAY_S", 0)
+    monkeypatch.setattr(update, "CHECK_INTERVAL_S", 3600)
+    return calls
+
+
+def test_settings_show_the_update_section(api: Api, installed_app: list[threading.Event]) -> None:
+    info = api.get_settings()["update"]
+    assert info["installed"] is True and info["auto"] is True  # activées par défaut
+    assert info["version"] == f"v{__version__} (commit ccccccc)"
+    assert info["last_check"] == "2026-12-05T14:30:00+00:00"
+    assert info["status"] is None
+
+
+def test_updates_section_outside_an_installation(api: Api) -> None:
+    """Dépôt de développement : section affichée, recherche refusée (aucun appel réseau)."""
+    info = api.get_settings()["update"]
+    assert info["installed"] is False and info["last_check"] is None
+    with pytest.raises(RuntimeError, match="application installée"):
+        api.check_updates()
+
+
+def test_disabled_auto_updates_do_not_check_until_reenabled(
+    api: Api, installed_app: list[threading.Event]
+) -> None:
+    """Case décochée : la boucle ne cherche plus ; recochée : recherche tout de suite, sans
+    attendre les 30 min suivantes."""
+    settings = api.set_auto_update(False)
+    assert settings["update"]["auto"] is False
+    assert load_settings().auto_update is False  # enregistré dans le TOML
+    assert api.start_update_check() is True
+    time.sleep(0.3)
+    assert installed_app == []  # 1re recherche sautée
+    assert api.set_auto_update(True)["update"]["auto"] is True
+    wait_until(lambda: len(installed_app) == 1)
+    installed_app[0].set()
+    time.sleep(0.2)
+    assert len(installed_app) == 1  # la suivante dans 30 min
+    api.shutdown()
+
+
+def test_manual_check_works_even_when_auto_updates_are_off(
+    api: Api, publish: Recorder, installed_app: list[threading.Event]
+) -> None:
+    api.set_auto_update(False)
+    result: list[dict[str, Any]] = []
+    worker = threading.Thread(target=lambda: result.append(api.check_updates()))
+    worker.start()
+    wait_until(lambda: len(installed_app) == 1)
+    installed_app[0].set()
+    worker.join(5)
+    assert result[0]["result"]["state"] == "up_to_date"
+    assert result[0]["auto"] is False and result[0]["installed"] is True
+    assert [k for k, _ in publish.events if k == "update"] == []  # « à jour » : rien à afficher
+
+
+def test_one_update_check_at_a_time(api: Api, installed_app: list[threading.Event]) -> None:
+    """Bouton cliqué pendant la recherche automatique : il attend sa fin, puis cherche à son
+    tour (le verrou de l'installation aurait sinon répondu « une autre mise à jour est en
+    cours »)."""
+    api.start_update_check()
+    wait_until(lambda: len(installed_app) == 1)  # recherche automatique en cours
+    worker = threading.Thread(target=api.check_updates)
+    worker.start()
+    time.sleep(0.3)
+    assert len(installed_app) == 1  # le bouton attend
+    installed_app[0].set()
+    wait_until(lambda: len(installed_app) == 2)
+    installed_app[1].set()
+    worker.join(5)
+    assert not worker.is_alive()
+    api.shutdown()
+
+
+def test_installation_is_published_then_ready(
+    api: Api, publish: Recorder, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Version trouvée : « installation en cours » (barre d'état, ⚙ Paramètres), puis prête ;
+    un souci précédent est effacé par « à jour »."""
+    from chess_analyzer import update
+
+    def check_once(root, github, run, running, on_install=None):  # type: ignore[no-untyped-def]
+        on_install("d" * 40)
+        return update.Status("ready", "Mise à jour installée (1 modification).", "d" * 40, ["T"])
+
+    monkeypatch.setattr(update, "installed_root", lambda module_file=None: tmp_path)
+    monkeypatch.setattr(update, "running_release", lambda module_file=None: "c" * 12)
+    monkeypatch.setattr(update, "check_once", check_once)
+    assert api.check_updates()["result"]["state"] == "ready"
+    events = [v for k, v in publish.events if k == "update"]
+    assert [e["state"] for e in events] == ["installing", "ready"]
+    assert events[0]["current"] == "ddddddd"
+    api._update_status = {"state": "error", "message": "x", "current": None, "titles": []}
+    monkeypatch.setattr(update, "check_once", lambda *a, **k: update.Status("up_to_date"))
+    api.check_updates()
+    assert api.update_status()["state"] == "up_to_date"  # l'erreur ne reste pas affichée
 
 
 # --- Lecture de chaque coup du joueur, repli quand l'IA ne répond pas ----------------------

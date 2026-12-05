@@ -198,10 +198,17 @@ export const mockApi = {
     return null; // pas de mise à jour hors installation
   },
   async app_info() {
-    return { version: "v0.1.0 (données factices)", url: "https://github.com/vtflosa/chess-analyser" };
+    return { version: "v1.0.1 (données factices)", url: "https://github.com/vtflosa/chess-analyser" };
   },
   async restart_app() {
     throw new Error("Redémarrage impossible ici : relance l'application à la main.");
+  },
+  async check_updates() {
+    throw new Error("Les mises à jour ne concernent que l'application installée (ici : données factices).");
+  },
+  async set_auto_update(enabled) {
+    mockSettings.update.auto = enabled;
+    return mockSettings;
   },
   async coach_status() {
     return {
@@ -309,6 +316,7 @@ const mockSettings = {
   },
   live: { time_s: 8, lines: 2, threads: 7, hash_mb: 64, time_choices: [4, 6, 8, 10, 12], max_lines: 3,
     cpu_count: 8, hash_choices: [16, 32, 64, 128, 256, 512, 1024] },
+  update: { installed: false, auto: true, version: "v1.0.1 (données factices)", last_check: null, status: null },
   speech: {
     engine: "piper",
     engines: [

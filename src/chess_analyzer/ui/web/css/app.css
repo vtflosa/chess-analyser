@@ -585,6 +585,7 @@ ol.moves .branch {
 .coach-status:hover { text-decoration: underline; }
 /* Mise à jour (installation) : prête (clic = redémarrer), nouveautés, ou souci (orange). */
 .update-status.ready { color: var(--accent); }
+.update-status.installing { color: var(--muted); font-style: italic; }
 .update-status.updated { color: var(--best); }
 .update-status.tests_failed, .update-status.error { color: #f0a040; }
 .coach-status.fallback { color: #f0a040; }
@@ -696,6 +697,15 @@ select + .check-row { margin-top: 10px; }
 .live-grid { display: grid; grid-template-columns: auto 1fr 4.5em; gap: 8px 12px; align-items: center; }
 .installed-voices div { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 6px; }
 .installed-voices button { font-size: 0.8rem; padding: 2px 8px; white-space: nowrap; }
+/* Mises à jour : bouton et résultat de la recherche sur la même ligne. */
+.update-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.update-row button { white-space: nowrap; }
+#update-result.ok { color: #8ccf45; }
+#update-result.ready { color: var(--accent); }
+#update-result.warn { color: #f0a040; }
+#update-result.error { color: #ff8080; }
+#update-result.testing { color: var(--muted); font-style: italic; }
+#update-result button { margin-left: 6px; font-size: 0.8rem; padding: 2px 8px; }
 .cache-usage { display: grid; grid-template-columns: auto 1fr auto; gap: 6px 12px; align-items: center; margin-top: 10px; font-size: 0.85rem; }
 .cache-usage .bar { height: 8px; border-radius: 4px; background: #1c1b19; overflow: hidden; }
 .cache-usage .bar span { display: block; height: 100%; background: var(--accent); }

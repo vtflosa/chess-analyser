@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chess-analyzer"
-version = "0.1.0"
+version = "1.0.1"
 description = "Analyseur de parties d'échecs Lichess et Chess.com avec Stockfish et commentaires vocaux. Vibecodé avec Amour et Claude par Flo"
 readme = "README.md"
 license = "GPL-3.0-or-later"

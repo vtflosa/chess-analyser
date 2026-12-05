@@ -340,3 +340,24 @@ def test_prepare_setting(tmp_path: Path, text: str, expected: bool) -> None:
     assert settings.prepare is expected
     save_settings(settings, path)
     assert load_settings(path).prepare is expected
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", True),
+        ("[update]\nauto = false", False),
+        ("[update]\nauto = true", True),
+        ('[update]\nauto = "non"', True),
+        ("update = false", True),
+    ],
+)
+def test_auto_update_setting(tmp_path: Path, text: str, expected: bool) -> None:
+    """Mises à jour automatiques : actives par défaut, désactivables, gardées à l'enregistrement."""
+    path = tmp_path / "config.toml"
+    path.write_text(text, encoding="utf-8")
+    settings = load_settings(path)
+    assert settings.auto_update is expected
+    save_settings(settings, path)
+    assert load_settings(path).auto_update is expected
+    assert f"[update]\nauto = {str(expected).lower()}" in path.read_text(encoding="utf-8")

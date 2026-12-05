@@ -206,6 +206,10 @@ class Api:
         self._maintenance_lock = threading.Lock()  # un élagage du cache disque à la fois
         self._unpruned = {"games": 0, "live": 0}  # écritures depuis le dernier élagage
         self._update_status: dict[str, Any] | None = None
+        # Une recherche de mise à jour à la fois (automatique ou demandée dans ⚙ Paramètres).
+        self._update_cond = threading.Condition()
+        self._update_busy = False
+        self._update_wake = threading.Event()  # mises à jour automatiques réactivées
         self._analysis = analysis
         self._coach = coach
         self._keys = keys
@@ -1038,6 +1042,7 @@ class Api:
                 "cpu_count": cpu_count(),
                 "hash_choices": hash_choices(),
             },
+            "update": self._update_info(settings),
         }
 
     @staticmethod
@@ -1306,6 +1311,7 @@ class Api:
     def shutdown(self) -> None:
         """Arrête les tâches de fond (fermeture de l'application)."""
         self._closing.set()
+        self._update_wake.set()  # la boucle des mises à jour s'arrête
         self._recent.shutdown(1.0)
         self._preparer.shutdown(1.0)
 
@@ -1365,13 +1371,14 @@ class Api:
         )
         return active
 
-    # --- Mises à jour automatiques (installation seulement) ------------------------------
+    # --- Mises à jour (installation seulement) --------------------------------------------
 
     def start_update_check(self) -> bool:
-        """Mises à jour automatiques : nouveautés de la version lancée (une fois), puis
-        recherche 30 s après le démarrage et toutes les 30 min, jusqu'à une mise à jour
-        installée (active au prochain lancement). État dans `state.update`. `False` hors
-        installation (dépôt de développement) : aucun appel réseau."""
+        """Mises à jour : nouveautés de la version lancée (une fois), puis, si elles sont
+        automatiques (`[update] auto`, ⚙ Paramètres), recherche 30 s après le démarrage et
+        toutes les 30 min, jusqu'à une mise à jour installée (active au prochain lancement).
+        État dans `state.update`. `False` hors installation (dépôt de développement) : aucun
+        appel réseau."""
         from chess_analyzer import update
 
         root = update.installed_root()
@@ -1391,19 +1398,102 @@ class Api:
             notes = None
         if notes is not None:
             self._set_update_status(notes.to_dict())
-        time.sleep(update.FIRST_CHECK_DELAY_S)
+        delay: float = update.FIRST_CHECK_DELAY_S
         while True:
-            try:
-                status = update.check_once(
-                    root, update.GitHub.default(), update.subprocess_runner, running
-                )
-            except Exception as exc:  # noqa: BLE001 — affiché dans la barre d'état, jamais levé
-                status = update.Status("error", f"Mise à jour impossible : {exc}")
-            if status.state != "up_to_date":
-                self._set_update_status(status.to_dict())
-            if status.state == "ready":
+            # Réveillée tout de suite quand on recoche « Mises à jour automatiques ».
+            self._update_wake.wait(delay)
+            self._update_wake.clear()
+            if self._closing.is_set():
                 return
-            time.sleep(update.CHECK_INTERVAL_S)
+            delay = update.CHECK_INTERVAL_S
+            if not load_settings(self._settings_path).auto_update:
+                continue  # désactivées : seulement par le bouton de ⚙ Paramètres
+            if self._check_update(root, running)["state"] == "ready":
+                return
+
+    def _check_update(self, root: Path, running: str | None) -> dict[str, Any]:
+        """Cherche (et installe) une mise à jour, une recherche à la fois : une demande pendant
+        la recherche automatique attend sa fin, puis cherche à son tour. Publie l'état utile ;
+        ne lève jamais d'exception."""
+        from chess_analyzer import update
+
+        with self._update_cond:
+            while self._update_busy:
+                self._update_cond.wait()
+            self._update_busy = True
+        try:
+            status = update.check_once(
+                root,
+                update.GitHub.default(),
+                update.subprocess_runner,
+                running,
+                on_install=self._update_installing,
+            ).to_dict()
+        except Exception as exc:  # noqa: BLE001 — affiché, jamais levé
+            status = update.Status("error", f"Mise à jour impossible : {exc}").to_dict()
+        finally:
+            with self._update_cond:
+                self._update_busy = False
+                self._update_cond.notify_all()
+        # « À jour » n'est pas affiché dans la barre d'état (il masquerait les nouveautés de la
+        # version lancée) ; il remplace seulement un souci ou une installation en cours.
+        previous = (self._update_status or {}).get("state")
+        if status["state"] != "up_to_date" or previous in ("error", "tests_failed", "installing"):
+            self._set_update_status(status)
+        return status
+
+    def _update_installing(self, sha: str) -> None:
+        """Nouvelle version trouvée : son installation prend une à quelques minutes."""
+        self._set_update_status(
+            {
+                "state": "installing",
+                "message": "Nouvelle version trouvée : installation en cours…",
+                "current": sha[:7],
+                "titles": [],
+            }
+        )
+
+    def check_updates(self) -> dict[str, Any]:
+        """Bouton « Rechercher les mises à jour » de ⚙ Paramètres : cherche tout de suite et
+        installe la version trouvée (active au prochain lancement, ou par Redémarrer), même si
+        les mises à jour automatiques sont coupées. Répond à la fin de la recherche (et de
+        l'installation) : section « Mises à jour » de ⚙ Paramètres, avec `result` = état."""
+        from chess_analyzer import update
+
+        root = update.installed_root()
+        if root is None:
+            raise RuntimeError(
+                "Les mises à jour ne concernent que l'application installée "
+                "(ici : dépôt de développement)."
+            )
+        result = self._check_update(root, update.running_release())
+        return {**self._update_info(), "result": result}
+
+    def set_auto_update(self, enabled: bool) -> dict[str, Any]:
+        """Active ou coupe les mises à jour automatiques (⚙ Paramètres). Réactivées : recherche
+        tout de suite, sans attendre la suivante (30 min)."""
+        settings = update_settings(
+            lambda s: replace(s, auto_update=bool(enabled)), self._settings_path
+        )
+        if settings.auto_update:
+            self._update_wake.set()
+        return self.get_settings()
+
+    def _update_info(self, settings: Settings | None = None) -> dict[str, Any]:
+        """Section « Mises à jour » de ⚙ Paramètres : version, réglage, dernière recherche
+        (ISO, UTC) et dernier état publié."""
+        from chess_analyzer import update
+
+        settings = settings or load_settings(self._settings_path)
+        root = update.installed_root()
+        last = update.load_state(root).get("last_check") if root is not None else None
+        return {
+            "installed": root is not None,
+            "auto": settings.auto_update,
+            "version": update.version_text(),
+            "last_check": last if isinstance(last, str) else None,
+            "status": self._update_status,
+        }
 
     def _set_update_status(self, status: dict[str, Any]) -> None:
         self._update_status = status
@@ -1414,7 +1504,7 @@ class Api:
         return self._update_status
 
     def app_info(self) -> dict[str, Any]:
-        """Version affichée dans l'aide : « v0.1.0 (commit a1b2c3d du 30/11/2026) »."""
+        """Version affichée dans l'aide : « v1.0.1 (commit a1b2c3d du 30/11/2026) »."""
         from chess_analyzer import PROJECT_URL, update
 
         return {"version": update.version_text(), "url": PROJECT_URL}

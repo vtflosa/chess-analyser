@@ -1,5 +1,5 @@
-// Fenêtre Paramètres : style du commentaire, lecture à voix haute et clés API
-// (les clés ne reviennent jamais de Python).
+// Fenêtre Paramètres : style du commentaire, lecture à voix haute, clés API (elles ne
+// reviennent jamais de Python), cache disque et mises à jour.
 
 import * as api from "./api.js";
 import { escapeHtml } from "./format.js";
@@ -13,6 +13,9 @@ export function createSettings({ status, onChange }) {
   let shownSettings = null; // derniers paramètres affichés
   let checks = null; // résultat du test des clés : [{ provider, model, ok, reason, … }]
   let testing = false;
+  let shownUpdate = null; // section « Mises à jour » affichée (version, réglage…)
+  let checkingUpdate = false; // recherche demandée en cours
+  let updateResult = null; // résultat de la dernière recherche demandée (ou installation)
 
   const seconds = (s) => `${s.toLocaleString("fr-FR", { maximumFractionDigits: 1 })} s`;
   const stateSpan = ({ cls, text, title = "" }) =>
@@ -184,6 +187,7 @@ export function createSettings({ status, onChange }) {
   function render(settings) {
     shownSettings = settings;
     $("prepare-check").checked = settings.prepare;
+    renderUpdate(settings.update);
     renderSpeech(settings.speech);
     renderVoices(settings.speech);
     renderSound(settings.sound);
@@ -458,6 +462,117 @@ export function createSettings({ status, onChange }) {
   });
 
   $("retest-button").addEventListener("click", () => runTest(true));
+
+  // --- Mises à jour -------------------------------------------------------------------------
+
+  const dateTime = (iso) =>
+    new Date(iso).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" });
+
+  /** Résultat d'une recherche : texte, couleur, bouton Redémarrer si une version est prête. */
+  function updateText(s) {
+    const n = s.titles?.length ?? 0;
+    const what = n ? `${n} modification${n > 1 ? "s" : ""}` : "nouvelle version";
+    switch (s.state) {
+      case "checking":
+        return { cls: "testing", text: "Recherche sur GitHub…" };
+      case "up_to_date":
+        return { cls: "ok", text: "✓ Tu as la dernière version." };
+      case "installing":
+        return { cls: "testing", text: "Nouvelle version trouvée : installation (une à quelques minutes)…" };
+      case "ready":
+        return { cls: "ready", text: `⬆ Mise à jour installée (${what}), active au prochain lancement.`, restart: true };
+      case "updated":
+        return { cls: "ok", text: `✓ Mis à jour (${what}).` };
+      case "waiting":
+        return { cls: "warn", text: "Une nouvelle version est en test sur GitHub : réessaie dans quelques minutes." };
+      case "offline":
+      case "tests_failed":
+        return { cls: "warn", text: s.message };
+      default:
+        return { cls: "error", text: s.message || "Mise à jour impossible." };
+    }
+  }
+
+  function renderUpdateResult(s) {
+    const el = $("update-result");
+    if (!s) {
+      el.className = "small";
+      el.textContent = "";
+      el.title = "";
+      return;
+    }
+    const { cls, text, restart } = updateText(s);
+    el.className = `small ${cls}`;
+    el.innerHTML = escapeHtml(text) + (restart ? ' <button type="button" data-restart>Redémarrer</button>' : "");
+    el.title = (s.titles ?? []).map((t) => `• ${t}`).join("\n");
+  }
+
+  function renderUpdate(info) {
+    if (!info) return;
+    shownUpdate = info;
+    const auto = $("auto-update-check");
+    auto.checked = info.auto;
+    auto.disabled = !info.installed;
+    const button = $("check-update-button");
+    button.disabled = !info.installed || checkingUpdate;
+    button.textContent = checkingUpdate ? "Recherche en cours…" : "Rechercher les mises à jour";
+    const parts = [`Version ${info.version}`];
+    if (info.last_check) parts.push(`dernière recherche le ${dateTime(info.last_check)}`);
+    if (!info.installed) parts.push("mises à jour seulement dans l'application installée (ici : dépôt de développement)");
+    $("update-version").textContent = parts.join(" · ");
+    // Sans recherche demandée : une version prête, en cours d'installation ou un souci.
+    const shown = ["ready", "installing", "tests_failed", "error"].includes(info.status?.state) ? info.status : null;
+    renderUpdateResult(updateResult ?? shown);
+  }
+
+  // Installation commencée, version prête : publiées par Python pendant la recherche.
+  api.onState("update", (s) => {
+    if (!s || !(checkingUpdate || ["installing", "ready"].includes(s.state))) return;
+    updateResult = s;
+    renderUpdateResult(s);
+  });
+
+  $("auto-update-check").addEventListener("change", async (event) => {
+    const on = event.target.checked;
+    try {
+      render(await api.setAutoUpdate(on));
+      status(
+        on
+          ? "Mises à jour automatiques activées."
+          : "Mises à jour automatiques désactivées : ⚙ Paramètres › « Rechercher les mises à jour ».",
+      );
+    } catch (error) {
+      event.target.checked = !on;
+      status(error?.message ?? String(error), true);
+    }
+  });
+
+  $("check-update-button").addEventListener("click", async () => {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    updateResult = { state: "checking" };
+    renderUpdate(shownUpdate);
+    let info = shownUpdate;
+    try {
+      info = await api.checkUpdates();
+      updateResult = info.result;
+    } catch (error) {
+      updateResult = { state: "error", message: error?.message ?? String(error) };
+    } finally {
+      checkingUpdate = false;
+      renderUpdate(info);
+    }
+  });
+
+  $("update-result").addEventListener("click", async (event) => {
+    if (!event.target.closest("[data-restart]")) return;
+    try {
+      status("Redémarrage sur la nouvelle version…");
+      await api.restartApp();
+    } catch (error) {
+      status(error?.message ?? String(error), true);
+    }
+  });
 
   $("providers").addEventListener("click", async (event) => {
     const button = event.target.closest("[data-action]");

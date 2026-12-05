@@ -12,7 +12,7 @@ from typing import Any, Self
 
 import pytest
 
-from chess_analyzer import REPO
+from chess_analyzer import REPO, __version__
 from chess_analyzer import update as up
 from chess_analyzer.update import GitHub, Target, UpdateError
 
@@ -221,6 +221,22 @@ def test_update_is_installed_for_the_next_launch(root: Path, hub: FakeHub) -> No
     assert up.take_notes(root, running=C2[:12]) is None  # une seule fois
 
 
+def test_installation_is_announced_before_it_starts(root: Path, hub: FakeHub) -> None:
+    """`on_install` : version trouvée, appelé avant l'installation (une à quelques minutes,
+    affichée dans la barre d'état et ⚙ Paramètres), jamais quand il n'y a rien à installer."""
+    runner = FakeRunner()
+    installed(root, hub, runner)
+    seen: list[tuple[str, str | None]] = []
+    announce = lambda sha: seen.append((sha, up.current_release(root)))
+    assert up.check_once(root, github(hub), runner, C1[:12], on_install=announce).state == (
+        "up_to_date"
+    )
+    assert seen == []
+    hub.add(C2)
+    assert up.check_once(root, github(hub), runner, C1[:12], on_install=announce).state == "ready"
+    assert seen == [(C2, C1[:12])]  # annoncée avant la bascule
+
+
 def test_dependencies_installed_when_they_change(root: Path, hub: FakeHub) -> None:
     runner = FakeRunner()
     installed(root, hub, runner)
@@ -364,8 +380,8 @@ def test_install_waits_for_tests_and_refuses_failed_commits(
 def test_version_text(root: Path, hub: FakeHub) -> None:
     installed(root, hub, FakeRunner())
     module = root / "releases" / C1[:12] / "src" / "chess_analyzer" / "update.py"
-    assert up.version_text(module).startswith("v0.1.0 (commit 1111111 du ")
-    assert up.version_text() == "v0.1.0"  # dépôt de développement
+    assert up.version_text(module).startswith(f"v{__version__} (commit 1111111 du ")
+    assert up.version_text() == f"v{__version__}"  # dépôt de développement
 
 
 def test_github_requests() -> None:
