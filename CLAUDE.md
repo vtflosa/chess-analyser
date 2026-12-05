@@ -366,6 +366,12 @@ Choix de Florian (30/11/2026, en partant de son projet EiTodo : `install_EiTodo.
 - Ne jamais écrire de clé API dans le code, les tests ou les fixtures.
 - Avant d'ajouter une dépendance non listée ici, demander à Florian.
 - Les paquets `storage/`, `analysis/`, `ui/` ne réexportent rien dans leur `__init__.py` (sinon `python -m paquet.module` affiche un RuntimeWarning).
+- **Version à chaque commit** (choix de Florian, 05/12/2026, sans qu'il ait à le redemander) : avant chaque commit, augmenter la version dans `pyproject.toml` et `src/chess_analyzer/__init__.py` (les deux identiques ; les tests lisent `__version__`, rien d'autre à changer), selon la nature du changement :
+  - `x.y.Z` (correctif) : bug corrigé, petite retouche d'affichage ou de texte, documentation, tests ;
+  - `x.Y.0` (nouveauté) : nouvelle fonction ou nouveau réglage visible, changement de comportement compatible avec les données existantes ;
+  - `X.0.0` (majeure) : changement qui casse la compatibilité (migration de base non réversible, réglages incompatibles, refonte importante).
+
+  En cas de doute sur le niveau, demander à Florian avant de commiter. Poser l'étiquette git `vX.Y.Z` sur le commit quand Florian la demande.
 
 ## Travail sur deux ordinateurs (MEGA)
 
