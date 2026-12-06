@@ -179,7 +179,7 @@ def test_styles_change_instructions(request_for: Callable[..., CoachRequest]) ->
     """Les trois styles donnent des consignes différentes (longueur, tutoiement)."""
     systems = {s: build_messages(request_for(s))[0]["content"] for s in CoachStyle}
     assert len(set(systems.values())) == 3
-    assert "3 à 5 phrases" in systems[CoachStyle.COACH]
+    assert "3 à 4 phrases" in systems[CoachStyle.COACH]
     assert "impersonnel" in systems[CoachStyle.SHORT]
     assert "6 à 8 phrases" in systems[CoachStyle.DETAILED]
     assert all("markdown" in s for s in systems.values())
@@ -212,11 +212,18 @@ class FakeClient:
     def __init__(self, behaviour: dict[str, Any]) -> None:
         self.behaviour = behaviour
         self.calls: list[tuple[str, str]] = []
+        self.efforts: list[str] = []  # effort demandé à chaque appel
 
     def complete(
-        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        api_key: str,
+        timeout: float,
+        effort: str = "low",
     ) -> str:
         self.calls.append((model, api_key))
+        self.efforts.append(effort)
         result = self.behaviour[model]
         if isinstance(result, Exception):
             raise result
@@ -301,7 +308,12 @@ def test_check_runs_models_concurrently() -> None:
 
     class SlowClient(FakeClient):
         def complete(
-            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+            self,
+            messages: list[dict[str, str]],
+            model: str,
+            api_key: str,
+            timeout: float,
+            effort: str = "low",
         ) -> str:
             time.sleep(0.3)
             return "OK"
@@ -390,7 +402,12 @@ def test_check_has_a_hard_deadline() -> None:
 
     class HangingClient(FakeClient):
         def complete(
-            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+            self,
+            messages: list[dict[str, str]],
+            model: str,
+            api_key: str,
+            timeout: float,
+            effort: str = "low",
         ) -> str:
             if model == "g":
                 release.wait(5)  # ignore le délai demandé, comme litellm parfois
@@ -414,14 +431,19 @@ class SlowClient(FakeClient):
         self.release = threading.Event()
 
     def complete(
-        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        api_key: str,
+        timeout: float,
+        effort: str = "low",
     ) -> str:
         delay = self.delays.get(model, 0.0)
         if delay is None:
             self.release.wait(5)  # ne répond pas (ignore le délai demandé, comme litellm)
         elif delay:
             self.release.wait(delay)
-        return super().complete(messages, model, api_key, timeout)
+        return super().complete(messages, model, api_key, timeout, effort)
 
 
 def test_slow_model_hands_over_to_next(request_for: Callable[..., CoachRequest]) -> None:
@@ -572,8 +594,26 @@ def test_claude_api_sends_effort_and_no_temperature(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(litellm, "completion", complete)
     LiteLLMClient().complete([], "anthropic/claude-sonnet-5-5", "k", 5.0)
     LiteLLMClient().complete([], "gemini/gemini-flash-lite-latest", "k", 5.0)
+    LiteLLMClient().complete([], "anthropic/claude-opus-5-5", "k", 5.0, "max")
+    LiteLLMClient().complete([], "gemini/gemini-flash-lite-latest", "k", 5.0, "max")
     assert seen[0]["reasoning_effort"] == "low" and "temperature" not in seen[0]
     assert seen[1]["temperature"] == 0.4 and "reasoning_effort" not in seen[1]
+    assert seen[2]["reasoning_effort"] == "max" and "temperature" not in seen[2]
+    assert seen[3]["temperature"] == 0.4 and "reasoning_effort" not in seen[3]
+
+
+def test_claude_effort_is_chosen_but_check_stays_low(
+    request_for: Callable[..., CoachRequest],
+) -> None:
+    """Effort choisi dans ⚙ Paramètres : envoyé à Claude, modifiable pour les commentaires
+    suivants ; le test des clés reste en effort faible (il vérifie seulement la réponse)."""
+    claude = FakeClaudeCode({"claude-sonnet-5-5": "Très bon coup."})
+    coach = Coach(CLAUDE_CHAIN, MemoryKeyStore(), FakeClient({}), claude_code=claude, effort="high")
+    coach.comment(request_for())
+    coach.effort = "max"
+    coach.comment(request_for())
+    assert coach.check(timeout=2)[0].ok
+    assert claude.efforts == ["high", "max", "low"]
 
 
 # --- Client Claude Code (commande claude -p) ----------------------------------------------
@@ -585,7 +625,10 @@ class Completed:
 
 
 def run_claude(
-    monkeypatch: pytest.MonkeyPatch, outcome: Any, env: dict[str, str] | None = None
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: Any,
+    env: dict[str, str] | None = None,
+    effort: str = "low",
 ) -> tuple[str, dict[str, Any]]:
     """Appelle `ClaudeCodeClient` avec un faux `subprocess.run` ; renvoie le texte et l'appel."""
     import subprocess
@@ -605,7 +648,7 @@ def run_claude(
         monkeypatch.setenv(name, value)
     messages = [{"role": "system", "content": "Consignes"}, {"role": "user", "content": "Faits"}]
     client = claude_code.ClaudeCodeClient(command="/opt/claude")
-    return client.complete(messages, "claude-sonnet-5-5", "", 9.0), seen
+    return client.complete(messages, "claude-sonnet-5-5", "", 9.0, effort), seen
 
 
 def test_claude_code_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -624,6 +667,14 @@ def test_claude_code_command(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args[args.index("--tools") + 1] == "" and "--strict-mcp-config" in args
     assert (seen["input"], seen["timeout"], seen["cwd"]) == ("Faits", 9.0, WORK_DIR)
     assert "ANTHROPIC_API_KEY" not in seen["env"] and seen["env"]["LANG"] == "fr"
+
+
+def test_claude_code_effort(monkeypatch: pytest.MonkeyPatch) -> None:
+    """L'effort choisi est passé à la commande (sinon celui de ~/.claude/settings.json)."""
+    ok = Completed('{"result": "Bon coup.", "is_error": false}')
+    _, seen = run_claude(monkeypatch, ok, effort="xhigh")
+    args = seen["args"]
+    assert args[args.index("--effort") + 1] == "xhigh"
 
 
 @pytest.mark.parametrize(
@@ -702,7 +753,12 @@ def test_only_preferred_does_not_wait_long(request_for: Callable[..., CoachReque
 
     class SlowClient(FakeClient):
         def complete(
-            self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+            self,
+            messages: list[dict[str, str]],
+            model: str,
+            api_key: str,
+            timeout: float,
+            effort: str = "low",
         ) -> str:
             assert timeout == pytest.approx(0.4)
             time.sleep(0.6)

@@ -164,7 +164,7 @@ def main(argv: list[str] | None = None) -> int:
     keys = KeyringStore()
     settings_path = default_settings_path()
     settings = load_settings(settings_path)
-    coach = Coach(settings.coach_models, keys)
+    coach = Coach(settings.coach_models, keys, effort=settings.claude_effort)
     # Synthèse vocale : Piper (voix téléchargée au premier usage) ou edge-tts ; les
     # paramètres sont relus à chaque lecture par l'API.
     speaker = Speaker(settings.speech, cache=AudioCache())

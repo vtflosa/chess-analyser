@@ -41,7 +41,7 @@
         <button id="bg-toggle" type="button" title="Pause / reprise de l'analyse">⏸</button>
       </div>
       <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
-      <button id="settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
+      <button id="settings-button" class="settings-open" type="button" title="Style du commentaire, modèle Claude, lecture à voix haute, clés API">⚙ Paramètres</button>
     </header>
 
     <div class="home-body">
@@ -89,7 +89,7 @@
       </div>
       <div class="game-head end">
         <button class="help-open" type="button" title="Aide et raccourcis clavier (F1)">? Aide</button>
-        <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, lecture à voix haute, clés API">⚙ Paramètres</button>
+        <button id="game-settings-button" class="settings-open" type="button" title="Style du commentaire, modèle Claude, lecture à voix haute, clés API">⚙ Paramètres</button>
       </div>
     </header>
 
@@ -148,6 +148,23 @@
         Commentaires de l'IA et voix prêts avant d'ouvrir la partie (compte affiché). Utilise le
         quota de l'IA et, avec edge-tts, envoie ces textes à Microsoft. Décoché : préparés
         seulement à l'ouverture.
+      </p>
+    </section>
+    <section>
+      <h3>Claude, le coach</h3>
+      <div class="speech-grid">
+        <label for="claude-model-select">Modèle</label>
+        <select id="claude-model-select" aria-label="Modèle Claude"></select>
+        <label for="claude-effort-select">Effort</label>
+        <select id="claude-effort-select" aria-label="Effort de Claude"></select>
+      </div>
+      <p class="muted small">
+        Le même par ton abonnement (Claude Code) et par la clé API, pour les prochains commentaires
+        (ceux déjà faits sont gardés). Plus d'effort : Claude réfléchit plus longtemps avant de
+        répondre. Au banc d'essai (58 positions), Sonnet en effort faible était aussi juste qu'Opus ou
+        qu'un effort plus élevé, en ≈ 3 s. Au-delà de 6 s, le fournisseur suivant de l'ordre d'essai
+        est lancé en même temps (la première réponse l'emporte). Par clé API, Opus coûte 2 fois plus
+        que Sonnet, Fable 4 fois plus.
       </p>
     </section>
     <section>
@@ -352,7 +369,8 @@
         l'explication de l'IA sur les imprécisions, erreurs, manqués et gaffes, les tiennes comme celles
         de l'adversaire (« Ton adversaire… » : comment en profiter), la phrase si l'IA ne répond pas.
         Le bouton « 🔊 Écouter », sous l'échiquier à droite des flèches, lit le commentaire du coup
-        affiché ; pendant la lecture, il devient « ⏹ Stop ». Clés API, style et voix : ⚙ Paramètres.
+        affiché ; pendant la lecture, il devient « ⏹ Stop ». Clés API, style, modèle et effort de Claude,
+        voix : ⚙ Paramètres.
       </p>
       <p class="small">
         Les <b>dernières parties</b> du compte affiché (3 au plus) sont préparées au démarrage et dès qu'une

@@ -32,7 +32,7 @@ class FakeClaude:
     def available(self) -> bool:
         return self.installed
 
-    def complete(self, messages: Any, model: str, api_key: str, timeout: float) -> str:
+    def complete(self, messages: Any, model: str, api_key: str, timeout: float, *_: Any) -> str:
         self.calls += 1
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -90,7 +90,7 @@ def test_check_runs_here_when_litellm_is_loaded(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(llm_client, "litellm_loaded", lambda: True)
     called: list[str] = []
 
-    def complete(self: Any, messages: Any, model: str, api_key: str, timeout: float) -> str:
+    def complete(self: Any, messages: Any, model: str, api_key: str, *_: Any) -> str:
         called.append(model)
         return "OK"
 
@@ -130,7 +130,7 @@ def test_failed_process_is_reported(error: Exception, kind: str) -> None:
 def test_worker_answers_with_the_checks(monkeypatch: pytest.MonkeyPatch) -> None:
     """La réponse du processus ne contient jamais la clé, même citée dans l'erreur."""
 
-    def complete(self: Any, messages: Any, model: str, api_key: str, timeout: float) -> str:
+    def complete(self: Any, messages: Any, model: str, api_key: str, *_: Any) -> str:
         if model == FLASH.model:
             raise ProviderError("auth", f"API key {api_key} not valid")
         return "OK"
@@ -266,7 +266,7 @@ def test_fallback_loads_litellm_before_the_clock_starts(monkeypatch: pytest.Monk
     called: list[str] = []
     loaded: list[int] = []
 
-    def complete(self: Any, messages: Any, model: str, api_key: str, timeout: float) -> str:
+    def complete(self: Any, messages: Any, model: str, api_key: str, *_: Any) -> str:
         called.append(model)
         return "Réponse."
 

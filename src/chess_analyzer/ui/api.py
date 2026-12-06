@@ -43,6 +43,8 @@ from chess_analyzer.coach.standard import (
 from chess_analyzer.config.secrets import PROVIDERS, KeyStore, provider
 from chess_analyzer.config.settings import (
     ARROW_MODES,
+    CLAUDE_EFFORTS,
+    CLAUDE_MODELS,
     LIVE_MAX_LINES,
     LIVE_TIME_CHOICES,
     LiveSettings,
@@ -1009,6 +1011,7 @@ class Api:
             "coach_style": str(settings.coach_style),
             "styles": [{"value": str(s), "label": s.label} for s in CoachStyle],
             "models": [{"provider": m.provider, "model": m.model} for m in settings.coach_models],
+            "claude": self._claude_settings(settings),
             "providers": [
                 {
                     "id": p.id,
@@ -1043,6 +1046,19 @@ class Api:
                 "hash_choices": hash_choices(),
             },
             "update": self._update_info(settings),
+        }
+
+    @staticmethod
+    def _claude_settings(settings: Settings) -> dict[str, Any]:
+        """Modèle et effort de Claude (abonnement et clé API), avec les choix possibles."""
+        models = [{"value": k, "label": v} for k, v in CLAUDE_MODELS.items()]
+        if settings.claude_model not in CLAUDE_MODELS:  # écrit à la main dans le fichier
+            models.insert(0, {"value": settings.claude_model, "label": settings.claude_model})
+        return {
+            "model": settings.claude_model,
+            "effort": settings.claude_effort,
+            "models": models,
+            "efforts": [{"value": k, "label": v} for k, v in CLAUDE_EFFORTS.items()],
         }
 
     @staticmethod
@@ -1570,6 +1586,27 @@ class Api:
         if self._coach is not None:
             self._coach.models = settings.coach_models
         self._check, self._check_token = None, object()  # autre chaîne : à retester
+        return self.get_settings()
+
+    def set_claude(self, changes: dict[str, Any]) -> dict[str, Any]:
+        """Change le modèle (`model`, tous les maillons Claude de la chaîne) et / ou l'effort
+        (`effort`) de Claude ; enregistré et appliqué tout de suite aux commentaires suivants.
+
+        Les commentaires déjà faits sont gardés. Le test des clés est toujours fait en effort
+        faible : seul un changement de modèle le rend périmé.
+        """
+        model, effort = changes.get("model"), changes.get("effort")
+        if model is not None and not isinstance(model, str):
+            raise ValueError(f"Modèle Claude inconnu : {model}")
+        if effort is not None and not isinstance(effort, str):
+            raise ValueError(f"Effort inconnu : {effort}")
+        before = load_settings(self._settings_path).coach_models
+        settings = update_settings(lambda s: s.with_claude(model, effort), self._settings_path)
+        if self._coach is not None:
+            self._coach.models = settings.coach_models
+            self._coach.effort = settings.claude_effort
+        if settings.coach_models != before:
+            self._check, self._check_token = None, object()  # autre modèle : à retester
         return self.get_settings()
 
     def set_api_key(self, provider_id: str, key: str) -> dict[str, Any]:

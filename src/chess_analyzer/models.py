@@ -572,7 +572,7 @@ class CoachStyle(StrEnum):
     def label(self) -> str:
         """Libellé français pour l'interface."""
         return {
-            CoachStyle.COACH: "Coach qui tutoie, 3 à 5 phrases",
+            CoachStyle.COACH: "Coach qui tutoie, 3 à 4 phrases",
             CoachStyle.SHORT: "Neutre et très court, 1 à 2 phrases",
             CoachStyle.DETAILED: "Détaillé et pédagogique, 6 à 8 phrases",
         }[self]

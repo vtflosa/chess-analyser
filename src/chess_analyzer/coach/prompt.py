@@ -37,7 +37,7 @@ CLEAR_LINE_PLIES = 4
 
 STYLE_RULES = {
     CoachStyle.COACH: (
-        "Tutoie le joueur. Fais 3 à 5 phrases : dis si le coup est bon ou mauvais et "
+        "Tutoie le joueur. Fais 3 à 4 phrases : dis si le coup est bon ou mauvais et "
         "pourquoi, puis ce que le meilleur coup apportait, et termine par un conseil concret "
         "pour les prochaines parties."
     ),

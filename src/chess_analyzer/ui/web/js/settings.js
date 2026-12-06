@@ -1,5 +1,5 @@
-// Fenêtre Paramètres : style du commentaire, lecture à voix haute, clés API (elles ne
-// reviennent jamais de Python), cache disque et mises à jour.
+// Fenêtre Paramètres : style du commentaire, modèle et effort de Claude, lecture à voix haute,
+// clés API (elles ne reviennent jamais de Python), cache disque et mises à jour.
 
 import * as api from "./api.js";
 import { escapeHtml } from "./format.js";
@@ -203,6 +203,11 @@ export function createSettings({ status, onChange }) {
           `<option value="${s.value}"${s.value === settings.coach_style ? " selected" : ""}>${escapeHtml(s.label)}</option>`,
       )
       .join("");
+    if (settings.claude) {
+      const { claude } = settings;
+      $("claude-model-select").innerHTML = claude.models.map((m) => option(m.value, m.label, m.value === claude.model)).join("");
+      $("claude-effort-select").innerHTML = claude.efforts.map((e) => option(e.value, e.label, e.value === claude.effort)).join("");
+    }
     renderChain(settings);
     const restoreKeys = typedKeys();
     $("providers").innerHTML = settings.providers
@@ -307,6 +312,28 @@ export function createSettings({ status, onChange }) {
       status(error?.message ?? String(error), true);
     }
   });
+
+  /** Modèle ou effort de Claude : appliqué aux prochains commentaires (ceux faits restent). */
+  async function saveClaude(changes, message, retest) {
+    try {
+      render(await api.setClaude(changes));
+      status(message);
+      if (retest) runTest(); // autre modèle : le test des clés est à refaire
+    } catch (error) {
+      if (shownSettings) render(shownSettings); // le choix enregistré revient
+      status(error?.message ?? String(error), true);
+    }
+  }
+
+  const chosen = (select) => select.selectedOptions[0]?.textContent.split(" — ")[0] ?? select.value;
+
+  $("claude-model-select").addEventListener("change", (event) =>
+    saveClaude({ model: event.target.value }, `Modèle Claude enregistré : ${chosen(event.target)}.`, true),
+  );
+
+  $("claude-effort-select").addEventListener("change", (event) =>
+    saveClaude({ effort: event.target.value }, `Effort de Claude enregistré : ${chosen(event.target).toLowerCase()}.`, false),
+  );
 
   $("prepare-check").addEventListener("change", async (event) => {
     const on = event.target.checked;

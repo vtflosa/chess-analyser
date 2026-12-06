@@ -36,6 +36,7 @@ class Provider:
 
 
 CLAUDE_CODE = "claude-code"
+ANTHROPIC = "anthropic"
 
 PROVIDERS: tuple[Provider, ...] = (
     Provider(
@@ -46,7 +47,7 @@ PROVIDERS: tuple[Provider, ...] = (
         needs_key=False,
     ),
     Provider(
-        "anthropic",
+        ANTHROPIC,
         "Claude (clé API)",
         "https://console.anthropic.com/settings/keys",
         "ANTHROPIC_API_KEY",

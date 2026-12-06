@@ -331,6 +331,7 @@ def test_private_helpers_are_not_exposed() -> None:
         "get_settings",
         "set_coach_style",
         "set_coach_models",
+        "set_claude",
         "set_api_key",
         "speak",
         "set_speech",
@@ -850,6 +851,51 @@ def test_set_coach_models_reorders_chain(
         api.set_coach_models(reordered[:-1])
     with pytest.raises(ValueError, match="Ordre invalide"):
         api.set_coach_models([*reordered[:-1], "openai/gpt-4o"])
+
+
+def test_set_claude_model_and_effort(
+    coach_api: tuple[Api, FakeCoach, MemoryKeyStore], tmp_path: Path
+) -> None:
+    """Modèle et effort de Claude : enregistrés, appliqués tout de suite au coach ; le modèle
+    change les deux maillons Claude (abonnement et clé API) ; Sonnet low par défaut."""
+    api, coach, _ = coach_api
+    claude = api.get_settings()["claude"]
+    assert (claude["model"], claude["effort"]) == ("claude-sonnet-5-5", "low")
+    assert [m["value"] for m in claude["models"]] == [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+    ]
+    assert [e["value"] for e in claude["efforts"]] == ["low", "medium", "high", "xhigh", "max"]
+    api._check = (time.monotonic(), {"results": []})  # test des clés gardé
+
+    settings = api.set_claude({"effort": "high"})
+    assert settings["claude"]["effort"] == "high"
+    assert coach.effort == "high"  # type: ignore[attr-defined]
+    assert api._check is not None  # le test des clés est fait en effort faible : toujours bon
+
+    settings = api.set_claude({"model": "claude-opus-5-5"})
+    assert (settings["claude"]["model"], settings["claude"]["effort"]) == (
+        "claude-opus-5-5",
+        "high",
+    )
+    assert [m["model"] for m in settings["models"]][:2] == [
+        "claude-opus-5-5",
+        "anthropic/claude-opus-5-5",
+    ]
+    assert [m.model for m in coach.models][:2] == [  # type: ignore[attr-defined]
+        "claude-opus-5-5",
+        "anthropic/claude-opus-5-5",
+    ]
+    assert api._check is None  # autre modèle : à retester
+    saved = (tmp_path / "config.toml").read_text(encoding="utf-8")
+    assert 'claude_effort = "high"' in saved and '"anthropic/claude-opus-5-5"' in saved
+
+    for bad in ({"model": "gpt-5"}, {"effort": "ultra"}, {"model": 3}):
+        with pytest.raises(ValueError, match="inconnu"):
+            api.set_claude(bad)
+    assert api.get_settings()["claude"]["model"] == "claude-opus-5-5"  # rien de changé
 
 
 # --- Lecture à voix haute -----------------------------------------------------------------

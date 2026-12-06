@@ -27,6 +27,7 @@ from functools import partial
 from typing import Any, Protocol, TypeVar
 
 from chess_analyzer.config.secrets import CLAUDE_CODE, KeyStore, provider
+from chess_analyzer.config.settings import DEFAULT_CLAUDE_EFFORT
 from chess_analyzer.models import (
     CoachModel,
     CoachRequest,
@@ -55,12 +56,12 @@ LATE_ANSWER_S = 0.01
 # Large : certains modèles (Gemini récents, gpt-oss) « réfléchissent » sur ce budget.
 MAX_TOKENS = 2048
 TEMPERATURE = 0.4
-# Claude : meilleur rapport vitesse / qualité du banc d'essai v7 (29/11/2026, 58 positions,
-# arbitre Opus à l'aveugle) : Sonnet effort low, 8,1/10, 3,4 s, aussi juste que medium et
-# qu'Opus. Même réglage par l'abonnement (Claude Code) et par clé API. Sonnet 5.5 refuse une
-# température autre que 1 : elle n'est pas envoyée aux modèles Claude.
-CLAUDE_MODEL = "claude-sonnet-5-5"
-CLAUDE_EFFORT = "low"
+# Claude : modèle et effort choisis dans ⚙ Paramètres (`config/settings.py`, Sonnet low par
+# défaut), les mêmes par l'abonnement (Claude Code) et par clé API. Les Claude récents refusent
+# une température autre que celle par défaut : elle ne leur est pas envoyée.
+# Test des clés : toujours en effort faible, quel que soit le réglage. Il vérifie que le modèle
+# répond, pas la qualité du commentaire ; un effort élevé le ferait déclarer « délai dépassé ».
+CHECK_EFFORT = "low"
 
 KIND_LABELS = {
     "rate_limit": "quota dépassé",
@@ -114,17 +115,25 @@ class CoachError(Exception):
 
 
 class LLMClient(Protocol):
-    """Appel d'un modèle ; lève `ProviderError` en cas d'échec."""
+    """Appel d'un modèle ; lève `ProviderError` en cas d'échec.
+
+    `effort` : effort de réflexion des modèles Claude (ignoré par les autres).
+    """
 
     def complete(
-        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        api_key: str,
+        timeout: float,
+        effort: str = DEFAULT_CLAUDE_EFFORT,
     ) -> str: ...
 
 
-def model_params(model: str) -> dict[str, Any]:
+def model_params(model: str, effort: str = DEFAULT_CLAUDE_EFFORT) -> dict[str, Any]:
     """Réglages propres au modèle : effort pour Claude (pas de température), sinon température."""
     if model.startswith("anthropic/"):
-        return {"reasoning_effort": CLAUDE_EFFORT}  # litellm → output_config.effort
+        return {"reasoning_effort": effort}  # litellm → output_config.effort
     return {"temperature": TEMPERATURE}
 
 
@@ -169,7 +178,12 @@ class LiteLLMClient:
     """Client réel, via litellm (import différé : il est lent)."""
 
     def complete(
-        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        api_key: str,
+        timeout: float,
+        effort: str = DEFAULT_CLAUDE_EFFORT,
     ) -> str:
         import litellm
 
@@ -191,7 +205,7 @@ class LiteLLMClient:
                 timeout=timeout,
                 num_retries=0,  # le repli se fait sur le modèle suivant
                 max_tokens=MAX_TOKENS,
-                **model_params(model),
+                **model_params(model, effort),
             )
         except Exception as exc:
             # 402 : clé valide mais compte sans forfait ni crédit (ex. Mistral sans
@@ -256,12 +270,15 @@ class Coach:
         claude_code: Any = None,
         remote_check: RemoteCheck | None = None,
         loader: Callable[[], None] = preload,
+        effort: str = DEFAULT_CLAUDE_EFFORT,
     ) -> None:
         """`claude_code` : client de Claude Code (`ClaudeCodeClient` par défaut), avec
         `available()` ; les autres fournisseurs passent par `client` (litellm par défaut).
         `remote_check` : test de modèles dans un processus à part (`check_worker.run`) ;
-        `loader` : import de litellm."""
+        `loader` : import de litellm ; `effort` : effort des modèles Claude (modifiable,
+        comme `models`, pour les commentaires suivants)."""
         self.models = tuple(models)
+        self.effort = effort
         self._keys = keys
         self._client = client
         self._claude_code = claude_code
@@ -330,6 +347,7 @@ class Coach:
         from chess_analyzer.coach.prompt import build_messages
 
         messages = build_messages(request)
+        effort = self.effort
         chain = [(m, key) for m in self.models if (key := self._credential(m)) is not None]
         if only_preferred:
             chain = chain[:1]
@@ -345,7 +363,7 @@ class Coach:
 
         def call(model: CoachModel, key: str) -> str:
             client = self._client_for(model)
-            return clean_text(client.complete(messages, model.model, key, timeout))
+            return clean_text(client.complete(messages, model.model, key, timeout, effort))
 
         failures: list[str] = []
         pending: dict[Future[str], tuple[CoachModel, float]] = {}
@@ -463,7 +481,7 @@ class Coach:
             return ModelCheck(m.provider, m.model, False, "no_key", reason)
         started = time.monotonic()
         try:
-            text = self._client_for(m).complete(CHECK_PROMPT, m.model, key, timeout)
+            text = self._client_for(m).complete(CHECK_PROMPT, m.model, key, timeout, CHECK_EFFORT)
         except ProviderError as exc:
             detail = _hide(str(exc), key)[:CHECK_DETAIL_MAX]
             reason = failure_reason(m.provider, exc.kind, str(exc))
@@ -571,7 +589,8 @@ def main(argv: list[str] | None = None) -> int:
             print(f"--- {message['role']} ---\n{message['content']}\n")
         return 0
     try:
-        response = Coach(settings.coach_models, KeyringStore()).comment(request)
+        coach = Coach(settings.coach_models, KeyringStore(), effort=settings.claude_effort)
+        response = coach.comment(request)
     except CoachError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 1

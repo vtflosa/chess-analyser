@@ -13,6 +13,7 @@ Exemple :
       { provider = "groq", model = "groq/openai/gpt-oss-120b" },
     ]
     prepare = true    # commentaires des 3 dernières parties préparés à l'avance
+    claude_effort = "low"   # effort de Claude : low | medium | high | xhigh | max
 
     [speech]
     engine = "edge"                     # edge (en ligne, edge-tts) | piper (local)
@@ -58,8 +59,32 @@ from typing import Any
 import tomli_w
 
 from chess_analyzer.cache_budget import DEFAULT_CACHE_MB, nearest_choice
-from chess_analyzer.config.secrets import PROVIDER_IDS
+from chess_analyzer.config.secrets import ANTHROPIC, CLAUDE_CODE, PROVIDER_IDS
 from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
+
+# Claude, par l'abonnement (Claude Code) et par clé API : même modèle, même effort, choisis dans
+# ⚙ Paramètres. Défaut (choix de Florian, banc d'essai v7 du 29/11/2026, 58 positions, arbitre
+# Opus à l'aveugle) : Sonnet effort low, 8,1/10, 3,4 s, aussi juste que medium et qu'Opus low
+# (7,5, 6,7 s) ; Haiku low 4,1 (erreurs d'échecs), juste seulement à partir de high (10 à 17 s).
+# Fable 5.2 n'a pas été mesuré. Tous acceptent les 5 efforts (`claude --effort`, API
+# `output_config.effort`, litellm `reasoning_effort`).
+CLAUDE_MODELS: dict[str, str] = {
+    "claude-haiku-5-5": "Haiku 5.5 — le plus rapide, moins juste",
+    "claude-sonnet-5-5": "Sonnet 5.5 — conseillé (par défaut)",
+    "claude-opus-5-5": "Opus 5.5 — plus lent",
+    "claude-fable-5-2": "Fable 5.2 — le plus puissant, le plus lent",
+}
+DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
+CLAUDE_EFFORTS: dict[str, str] = {
+    "low": "Faible — rapide, conseillé (par défaut)",
+    "medium": "Moyen",
+    "high": "Élevé",
+    "xhigh": "Très élevé",
+    "max": "Maximal — le plus lent",
+}
+DEFAULT_CLAUDE_EFFORT = "low"
+# Fournisseurs dont le modèle est un Claude (le modèle de la clé API est préfixé par litellm).
+_CLAUDE_PREFIX = {CLAUDE_CODE: "", ANTHROPIC: "anthropic/"}
 
 # Chaîne par défaut : on passe au suivant sur 429, clé absente (Claude Code non installé) ou
 # panne. Ordre (choix de Florian : meilleur rapport vitesse / qualité, banc d'essai v7 du
@@ -70,8 +95,8 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 # 4. Gemini flash (gratuit) : 7,2 mais 1 réponse sur 23 (503, délais, quota du jour) ;
 # 5. gpt-oss-120b (Groq, gratuit) : 4,2, 57 % d'erreurs graves, gardé en dernier recours.
 DEFAULT_COACH_MODELS: tuple[CoachModel, ...] = (
-    CoachModel("claude-code", "claude-sonnet-5-5"),
-    CoachModel("anthropic", "anthropic/claude-sonnet-5-5"),
+    CoachModel(CLAUDE_CODE, DEFAULT_CLAUDE_MODEL),
+    CoachModel(ANTHROPIC, f"anthropic/{DEFAULT_CLAUDE_MODEL}"),
     CoachModel("gemini", "gemini/gemini-flash-lite-latest"),
     CoachModel("gemini", "gemini/gemini-flash-latest"),
     CoachModel("groq", "groq/openai/gpt-oss-120b"),
@@ -154,6 +179,8 @@ class Settings:
     coach_models: tuple[CoachModel, ...] = field(default=DEFAULT_COACH_MODELS)
     # Commentaires et voix des dernières parties préparés à l'avance (IA, voix en ligne).
     prepare: bool = True
+    # Effort de Claude (clé de `CLAUDE_EFFORTS`) ; son modèle est celui de la chaîne.
+    claude_effort: str = DEFAULT_CLAUDE_EFFORT
     speech: SpeechSettings = field(default_factory=SpeechSettings)
     sound: SoundSettings = field(default_factory=SoundSettings)
     live: LiveSettings = field(default_factory=LiveSettings)
@@ -173,6 +200,34 @@ class Settings:
     def with_models(self, models: Sequence[CoachModel]) -> "Settings":
         """Copie avec une autre chaîne de modèles (ordre d'essai)."""
         return replace(self, coach_models=tuple(models))
+
+    @property
+    def claude_model(self) -> str:
+        """Modèle Claude de la chaîne (le premier maillon Claude), sans le préfixe de litellm."""
+        for m in self.coach_models:
+            if m.provider in _CLAUDE_PREFIX:
+                return m.model.removeprefix(_CLAUDE_PREFIX[m.provider])
+        return DEFAULT_CLAUDE_MODEL
+
+    def with_claude(self, model: str | None = None, effort: str | None = None) -> "Settings":
+        """Copie avec un autre modèle Claude (tous les maillons Claude de la chaîne, abonnement
+        et clé API) et / ou un autre effort ; `ValueError` si l'un ou l'autre est inconnu."""
+        if effort is not None and effort not in CLAUDE_EFFORTS:
+            raise ValueError(f"Effort inconnu : {effort}")
+        settings = replace(self, claude_effort=effort) if effort is not None else self
+        if model is None:
+            return settings
+        if model not in CLAUDE_MODELS:
+            raise ValueError(f"Modèle Claude inconnu : {model}")
+        if not any(m.provider in _CLAUDE_PREFIX for m in self.coach_models):
+            raise ValueError("Aucun modèle Claude dans l'ordre d'essai (fichier de paramètres)")
+        chain: list[CoachModel] = []
+        for m in self.coach_models:
+            if m.provider in _CLAUDE_PREFIX:
+                m = CoachModel(m.provider, _CLAUDE_PREFIX[m.provider] + model)
+            if m not in chain:  # deux maillons Claude du même fournisseur : un seul reste
+                chain.append(m)
+        return settings.with_models(chain)
 
     def with_speech(self, **changes: Any) -> "Settings":
         """Copie avec des paramètres de lecture modifiés (`engine`, `piper_voice`…)."""
@@ -281,6 +336,7 @@ def load_settings(path: Path | None = None) -> Settings:
         coach_style=style,
         coach_models=_parse_models(coach.get("models")),
         prepare=coach.get("prepare") is not False,
+        claude_effort=_parse_effort(coach.get("claude_effort")),
         speech=_parse_speech(data.get("speech")),
         sound=_parse_sound(data.get("sound")),
         live=_parse_live(data.get("live")),
@@ -289,6 +345,10 @@ def load_settings(path: Path | None = None) -> Settings:
         cache_mb=_parse_cache(data.get("cache")),
         auto_update=_parse_auto_update(data.get("update")),
     )
+
+
+def _parse_effort(value: Any) -> str:
+    return value if isinstance(value, str) and value in CLAUDE_EFFORTS else DEFAULT_CLAUDE_EFFORT
 
 
 def _parse_auto_update(value: Any) -> bool:
@@ -340,6 +400,7 @@ def save_settings(settings: Settings, path: Path | None = None) -> Path:
             "style": str(settings.coach_style),
             "models": [{"provider": m.provider, "model": m.model} for m in settings.coach_models],
             "prepare": settings.prepare,
+            "claude_effort": settings.claude_effort,
         },
         "speech": {
             "engine": str(settings.speech.engine),
@@ -382,6 +443,7 @@ def main() -> int:
     print("Chaîne de modèles :")
     for m in settings.coach_models:
         print(f"  {m.provider:<8} {m.model}")
+    print(f"Claude : {settings.claude_model}, effort {settings.claude_effort}")
     sp = settings.speech
     voice = sp.piper_voice if sp.engine == SpeechEngine.PIPER else sp.edge_voice
     autoplay = "automatique" if sp.autoplay else "au clic"

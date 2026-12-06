@@ -63,7 +63,9 @@ l'installation sans toucher à tes parties ni à tes réglages.
    - **Claude Code**, si tu as un abonnement Claude : rien à saisir, il suffit que la commande
      `claude` soit installée et connectée ;
    - ou une **clé API** : Gemini (Google, offre gratuite), Groq, Anthropic. Les clés sont rangées
-     dans le trousseau du système, jamais dans un fichier.
+     dans le trousseau du système, jamais dans un fichier ;
+   - modèle de Claude (Sonnet 5.5 par défaut, ou Haiku, Opus, Fable) et effort de réflexion
+     (faible par défaut), les mêmes par l'abonnement et par la clé API.
 4. **Voix** : edge-tts (en ligne, voix Microsoft) par défaut, ou Piper (locale, téléchargée à la
    première lecture).
 

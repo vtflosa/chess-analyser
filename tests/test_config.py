@@ -18,6 +18,8 @@ from chess_analyzer.config.secrets import (
 )
 from chess_analyzer.config.settings import (
     ARROW_MODES,
+    CLAUDE_EFFORTS,
+    CLAUDE_MODELS,
     DEFAULT_COACH_MODELS,
     LiveSettings,
     Settings,
@@ -46,6 +48,91 @@ def test_defaults_when_file_missing(tmp_path: Path) -> None:
         ("gemini", "gemini/gemini-flash-latest"),
         ("groq", "groq/openai/gpt-oss-120b"),
     ]
+
+
+def test_claude_defaults() -> None:
+    """Claude par défaut : Sonnet 5.5, effort faible (banc d'essai v7) ; 4 modèles, 5 efforts."""
+    settings = Settings()
+    assert (settings.claude_model, settings.claude_effort) == ("claude-sonnet-5-5", "low")
+    assert list(CLAUDE_MODELS) == [
+        "claude-haiku-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+    ]
+    assert list(CLAUDE_EFFORTS) == ["low", "medium", "high", "xhigh", "max"]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("", "low"),
+        ('claude_effort = "high"', "high"),
+        ('claude_effort = "max"', "max"),
+        ('claude_effort = "énorme"', "low"),
+        ("claude_effort = 3", "low"),
+    ],
+)
+def test_claude_effort_setting(tmp_path: Path, text: str, expected: str) -> None:
+    """Effort de Claude : faible par défaut, valeur inconnue ignorée, gardé à l'enregistrement."""
+    path = tmp_path / "config.toml"
+    path.write_text(f"[coach]\n{text}\n", encoding="utf-8")
+    settings = load_settings(path)
+    assert settings.claude_effort == expected
+    save_settings(settings, path)
+    assert load_settings(path).claude_effort == expected
+
+
+def test_with_claude_changes_both_claude_links() -> None:
+    """Un autre modèle Claude remplace celui de l'abonnement et celui de la clé API, à la même
+    place ; les autres maillons et l'effort ne bougent pas."""
+    settings = Settings().with_claude("claude-opus-5-5")
+    assert settings.claude_model == "claude-opus-5-5"
+    assert settings.claude_effort == "low"
+    assert settings.coach_models == (
+        CoachModel("claude-code", "claude-opus-5-5"),
+        CoachModel("anthropic", "anthropic/claude-opus-5-5"),
+        *DEFAULT_COACH_MODELS[2:],
+    )
+    assert settings.with_claude(effort="xhigh").coach_models == settings.coach_models
+    assert settings.with_claude(effort="xhigh").claude_effort == "xhigh"
+
+
+def test_with_claude_merges_duplicate_links() -> None:
+    """Deux maillons Claude du même fournisseur (fichier écrit à la main) : un seul reste."""
+    chain = (
+        CoachModel("claude-code", "claude-sonnet-5-5"),
+        CoachModel("gemini", "gemini/x"),
+        CoachModel("claude-code", "claude-haiku-5-5"),
+    )
+    settings = Settings(coach_models=chain).with_claude("claude-fable-5-2")
+    assert settings.coach_models == (
+        CoachModel("claude-code", "claude-fable-5-2"),
+        CoachModel("gemini", "gemini/x"),
+    )
+
+
+def test_with_claude_rejects_unknown_values() -> None:
+    """Modèle ou effort inconnu, ou chaîne sans Claude : erreur claire, rien de changé."""
+    with pytest.raises(ValueError, match="Modèle Claude inconnu"):
+        Settings().with_claude("gpt-5")
+    with pytest.raises(ValueError, match="Effort inconnu"):
+        Settings().with_claude(effort="ultra")
+    without = Settings(coach_models=(CoachModel("gemini", "gemini/x"),))
+    assert without.claude_model == "claude-sonnet-5-5"
+    with pytest.raises(ValueError, match="Aucun modèle Claude"):
+        without.with_claude("claude-opus-5-5")
+
+
+def test_claude_model_read_from_chain(tmp_path: Path) -> None:
+    """Le modèle Claude est celui du premier maillon Claude du fichier, sans préfixe."""
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[coach]\nmodels = [{ provider = "gemini", model = "gemini/x" },'
+        ' { provider = "anthropic", model = "anthropic/claude-haiku-5-5" }]\n',
+        encoding="utf-8",
+    )
+    assert load_settings(path).claude_model == "claude-haiku-5-5"
 
 
 def test_round_trip(tmp_path: Path) -> None:

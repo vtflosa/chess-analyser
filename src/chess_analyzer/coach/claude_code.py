@@ -4,7 +4,8 @@ Testé le 28/11/2026 (Claude Code 2.1.332, connexion claude.ai) puis mesuré par
 d'essai v7 (`TEMP/banc-coach/`, 29/11/2026, 58 positions, arbitre Opus à l'aveugle) :
 **Sonnet effort `low`** donne la meilleure note (8,1/10, 2 % d'erreurs graves) en 3,4 s
 (98 % des réponses en moins de 6 s, aucun échec). Sonnet medium n'est pas meilleur (8,2) et
-plus lent par moments ; Opus low 7,5 en 6,7 s ; Haiku low 4,1 (erreurs d'échecs).
+plus lent par moments ; Opus low 7,5 en 6,7 s ; Haiku low 4,1 (erreurs d'échecs). C'est le
+réglage par défaut ; modèle et effort se choisissent dans ⚙ Paramètres (`config/settings.py`).
 
 Règles d'appel :
 
@@ -27,7 +28,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from chess_analyzer.coach.llm_client import CLAUDE_EFFORT, CLAUDE_MODEL, ProviderError
+from chess_analyzer.coach.llm_client import ProviderError
+from chess_analyzer.config.settings import DEFAULT_CLAUDE_EFFORT, DEFAULT_CLAUDE_MODEL
 
 # Dossier vide d'où la commande est lancée (pas de CLAUDE.md, pas de projet).
 WORK_DIR = Path(tempfile.gettempdir()) / "chess-analyzer-claude-code"
@@ -63,8 +65,7 @@ def _error_kind(message: str) -> str:
 class ClaudeCodeClient:
     """`LLMClient` qui appelle `claude -p` ; `api_key` est ignorée (abonnement)."""
 
-    def __init__(self, effort: str = CLAUDE_EFFORT, command: str | None = None) -> None:
-        self.effort = effort
+    def __init__(self, command: str | None = None) -> None:
         self._command = command
 
     def available(self) -> bool:
@@ -72,7 +73,12 @@ class ClaudeCodeClient:
         return bool(self._command or find_claude())
 
     def complete(
-        self, messages: list[dict[str, str]], model: str, api_key: str, timeout: float
+        self,
+        messages: list[dict[str, str]],
+        model: str,
+        api_key: str,
+        timeout: float,
+        effort: str = DEFAULT_CLAUDE_EFFORT,
     ) -> str:
         command = self._command or find_claude()
         if not command:
@@ -82,7 +88,7 @@ class ClaudeCodeClient:
         args = [
             command, "-p",
             "--model", model,
-            "--effort", self.effort,
+            "--effort", effort,
             "--tools", "",
             "--strict-mcp-config",
             "--no-session-persistence",
@@ -127,16 +133,17 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="Appelle Claude par l'abonnement (claude -p).")
     parser.add_argument("text", help="message de l'utilisateur")
-    parser.add_argument("--model", default=CLAUDE_MODEL)
-    parser.add_argument("--effort", default=CLAUDE_EFFORT)
+    parser.add_argument("--model", default=DEFAULT_CLAUDE_MODEL)
+    parser.add_argument("--effort", default=DEFAULT_CLAUDE_EFFORT)
     args = parser.parse_args(argv)
-    client = ClaudeCodeClient(args.effort)
+    client = ClaudeCodeClient()
     if not client.available():
         print("Erreur : Claude Code n'est pas installé (commande claude)", file=sys.stderr)
         return 1
     started = time.monotonic()
     try:
-        text = client.complete([{"role": "user", "content": args.text}], args.model, "", 60)
+        messages = [{"role": "user", "content": args.text}]
+        text = client.complete(messages, args.model, "", 60, args.effort)
     except ProviderError as exc:
         print(f"Erreur ({exc.kind}) : {exc}", file=sys.stderr)
         return 1

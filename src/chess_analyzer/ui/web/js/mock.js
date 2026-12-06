@@ -237,6 +237,17 @@ export const mockApi = {
     mockSettings.models = models.map((m) => byModel[m]);
     return mockSettings;
   },
+  async set_claude({ model, effort }) {
+    if (effort) mockSettings.claude.effort = effort;
+    if (model) {
+      mockSettings.claude.model = model;
+      for (const m of mockSettings.models) {
+        if (m.provider === "claude-code") m.model = model;
+        if (m.provider === "anthropic") m.model = `anthropic/${model}`;
+      }
+    }
+    return mockSettings;
+  },
   async set_api_key(provider, key) {
     const p = mockSettings.providers.find((x) => x.id === provider);
     p.configured = Boolean(key);
@@ -287,7 +298,7 @@ const mockSettings = {
   coach_style: "coach",
   prepare: true,
   styles: [
-    { value: "coach", label: "Coach qui tutoie, 3 à 5 phrases" },
+    { value: "coach", label: "Coach qui tutoie, 3 à 4 phrases" },
     { value: "short", label: "Neutre et très court, 1 à 2 phrases" },
     { value: "detailed", label: "Détaillé et pédagogique, 6 à 8 phrases" },
   ],
@@ -298,6 +309,23 @@ const mockSettings = {
     { provider: "gemini", model: "gemini/gemini-flash-latest" },
     { provider: "groq", model: "groq/openai/gpt-oss-120b" },
   ],
+  claude: {
+    model: "claude-sonnet-5-5",
+    effort: "low",
+    models: [
+      { value: "claude-haiku-5-5", label: "Haiku 5.5 — le plus rapide, moins juste" },
+      { value: "claude-sonnet-5-5", label: "Sonnet 5.5 — conseillé (par défaut)" },
+      { value: "claude-opus-5-5", label: "Opus 5.5 — plus lent" },
+      { value: "claude-fable-5-2", label: "Fable 5.2 — le plus puissant, le plus lent" },
+    ],
+    efforts: [
+      { value: "low", label: "Faible — rapide, conseillé (par défaut)" },
+      { value: "medium", label: "Moyen" },
+      { value: "high", label: "Élevé" },
+      { value: "xhigh", label: "Très élevé" },
+      { value: "max", label: "Maximal — le plus lent" },
+    ],
+  },
   providers: [
     { id: "claude-code", label: "Claude Code (abonnement)", key_url: "https://code.claude.com/docs/en/setup", needs_key: false, configured: true, in_chain: true },
     { id: "anthropic", label: "Claude (clé API)", key_url: "https://console.anthropic.com/settings/keys", needs_key: true, configured: false, in_chain: true },
