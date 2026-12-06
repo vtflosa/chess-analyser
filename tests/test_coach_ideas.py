@@ -5,11 +5,14 @@ Chess.com étudiées le 30/11/2026 ; seuls les coups sont gardés, sans les joue
 coup cité, la flèche jaune de Chess.com et la nôtre doivent montrer la même idée.
 """
 
+from typing import Any
+
 import chess
 import pytest
 
 from chess_analyzer.coach.ideas import (
     GENERAL,
+    MoveText,
     general_texts,
     idea_arrows,
     main,
@@ -176,9 +179,29 @@ def test_engine_ideas() -> None:
     assert text.self_text.startswith("Tu évites le mat que ton adversaire préparait.")
 
     board, move, recapture = position(27)  # 14. dxe5 (Chess.com : « a changé le cours… »)
-    turning = EngineFacts(win_before=63.0, win_after=90.0)
+    # Chances mesurées (profondeur 14) : 61,2 % avant 13... e5 (faute), 80,4 → 79,7 % pour dxe5.
+    turning = EngineFacts(win_before=80.4, win_after=79.7, win_before_previous=61.2)
     text = move_text(board, move, MoveCategory.GREAT, None, None, None, recapture, 27, turning)
-    assert text.self_text.startswith("Le seul bon coup ! Ce coup change le cours de la partie !")
+    assert text.self_text.startswith("Le seul bon coup, et il change le cours de la partie !")
+    assert text.opponent_text.startswith(
+        "Ton adversaire trouve le seul bon coup, et il change le cours de la partie."
+    )
+    text = move_text(board, move, MoveCategory.BEST, None, None, None, recapture, 27, turning)
+    assert text.self_text.startswith("Ce coup change le cours de la partie !")
+    assert text.opponent_text.startswith(
+        "Ton adversaire change le cours de la partie avec ce coup."
+    )
+    # Un mat n'est pas un « tournant » : « Échec et mat ! » suffit.
+    mate = chess.Board("6k1/5ppp/8/8/8/8/8/K3R3 w - - 0 1")
+    text = move_text(mate, chess.Move.from_uci("e1e8"), MoveCategory.BEST, facts=turning)
+    assert "cours de la partie" not in text.self_text and "mat" in text.self_text
+    for kept in (
+        EngineFacts(win_before=63.0, win_after=90.0),  # même coup : impossible (ancien critère)
+        EngineFacts(win_before=80.4, win_after=79.7, win_before_previous=70.0),  # déjà bien
+        EngineFacts(win_before=80.4, win_after=74.0, win_before_previous=61.2),  # pas assez
+    ):
+        text = move_text(board, move, MoveCategory.GREAT, None, None, None, recapture, 27, kept)
+        assert "cours de la partie" not in text.self_text
 
     board, move, recapture = position(43)  # 22. Rah1 alors que Rf6+ gagnait le fou f5
     still = EngineFacts(win_before=95.0, win_after=94.0)
@@ -326,3 +349,197 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
     out = capsys.readouterr().out
     assert "c1→f4" in out and "Ce coup permet à ton fou d'entrer en jeu." in out
     assert main(["1. d4 zz"]) == 1
+
+
+# --- Phrases sans répétitions (06/12/2026) -------------------------------------------------
+# Relevé sur les 7 831 coups des parties de Florian : 17 textes disaient « Ton adversaire »
+# trois fois de suite, 290 deux fois, et des phrases se faisaient écho (« Son meilleur coup
+# était d'échanger les pièces. Tu as une chance d'échanger les pièces. »). Positions fabriquées.
+
+
+def phrase(
+    fen: str, uci: str, category: MoveCategory = MoveCategory.BEST, **kwargs: Any
+) -> MoveText:
+    board = chess.Board(fen)
+    return move_text(board, chess.Move.from_uci(uci), category, **kwargs)
+
+
+def test_subject_is_not_repeated() -> None:
+    """« Ton adversaire » une fois, puis « Il »."""
+    text = phrase("4k3/8/8/8/4p3/8/8/K3R3 w - - 0 1", "e1e4", MoveCategory.GREAT)
+    assert text.opponent_text == (
+        "Ton adversaire trouve le seul bon coup. Il prend ton pion, laissé en prise. "
+        "Il te met en échec."
+    )
+    assert (
+        text.self_text
+        == "Le seul bon coup ! Tu prends le pion adverse, gratuit ! Échec au roi adverse !"
+    )
+
+
+def test_join_keeps_a_different_piece_named() -> None:
+    """Une pièce n'est reprise par « elle » que si elle était le sujet : « Ce coup défend ta
+    tour » puis « Ta tour se place… » parlent de deux tours."""
+    from chess_analyzer.coach.ideas import _join
+
+    assert _join(
+        ["Ta dame cloue le pion adverse sur le roi adverse.", "Ta dame attaque la tour adverse."]
+    ) == ("Ta dame cloue le pion adverse sur le roi adverse. Elle attaque la tour adverse.")
+    kept = [
+        "Ce coup défend ta tour, qui était en prise.",
+        "Ta tour se place sur une meilleure case.",
+    ]
+    assert _join(kept) == " ".join(kept)
+    # Une phrase sans verbe entre les deux ne coupe pas la reprise.
+    assert _join(
+        [
+            "Ton adversaire trouve le seul bon coup.",
+            "Une reprise évidente.",
+            "Ton adversaire pare l'échec.",
+        ]
+    ) == ("Ton adversaire trouve le seul bon coup. Une reprise évidente. Il pare l'échec.")
+
+
+def test_fork_of_two_pieces_of_the_same_kind() -> None:
+    """« Son cavalier attaque ton pion et ton pion à la fois » (24 lignes du relevé)."""
+    text = phrase("7k/8/p1p5/8/8/3N4/8/K7 w - - 0 1", "d3b4")
+    assert text.self_text == "Fourchette ! Ton cavalier attaque deux pions adverses à la fois."
+    assert text.opponent_text == "Fourchette ! Son cavalier attaque deux de tes pions à la fois."
+
+
+def test_another_piece_of_the_kind_just_taken() -> None:
+    text = phrase("7k/8/8/p2p4/8/8/8/K2R4 w - - 0 1", "d1d5")
+    assert (
+        text.self_text
+        == "Tu prends le pion adverse, gratuit ! Ta tour attaque un autre pion adverse."
+    )
+    assert text.opponent_text == (
+        "Ton adversaire prend ton pion, laissé en prise. Sa tour attaque un autre de tes pions."
+    )
+
+
+def test_pinned_piece_is_not_also_threatened() -> None:
+    """Le clouage dit déjà que la pièce est attaquée."""
+    board, move = chess.Board("4k3/8/2n5/8/8/8/8/K4B2 w - - 0 1"), chess.Move.from_uci("f1b5")
+    kinds = [i.kind for i in move_ideas(board, move)]
+    assert IdeaKind.PIN in kinds and IdeaKind.THREAT not in kinds
+    assert (
+        phrase(board.fen(), "f1b5").self_text
+        == "Ton fou cloue le cavalier adverse sur le roi adverse."
+    )
+
+
+@pytest.mark.parametrize(
+    ("fen", "uci", "mine", "theirs"),
+    [
+        (
+            "7k/8/8/8/8/1r6/8/1K6 w - - 0 1",
+            "b1c2",
+            "Tu écartes ton roi de la tour qui le mettait en échec, et il l'attaque à son tour.",
+            "Le roi adverse se soustrait à l'échec de ta tour et l'attaque à son tour.",
+        ),
+        (
+            "4q2k/8/8/8/8/8/4K3/4R3 w - - 0 1",
+            "e2d2",
+            "Tu écartes ton roi de la dame qui le mettait en échec, et ta tour l'attaque maintenant.",
+            "Le roi adverse se soustrait à l'échec de ta dame, et sa tour l'attaque maintenant.",
+        ),
+    ],
+)
+def test_king_escapes_and_attacks_the_checker(fen: str, uci: str, mine: str, theirs: str) -> None:
+    """Une phrase au lieu de deux qui nommaient deux fois le roi et la pièce qui fait échec."""
+    text = phrase(fen, uci)
+    assert (text.self_text, text.opponent_text) == (mine, theirs)
+    assert len(text.arrows) == 1  # la flèche de l'attaque est gardée
+
+
+def test_only_move_without_idea_is_not_called_a_good_move() -> None:
+    """« Le seul bon coup ! Bon coup, tu ne perds presque rien. » se contredisait."""
+    text = phrase("7k/8/8/8/8/8/8/K7 w - - 0 1", "a1a2", MoveCategory.GREAT)
+    assert (text.self_text, text.opponent_text) == (
+        "Le seul bon coup !",
+        "Ton adversaire trouve le seul bon coup.",
+    )
+
+
+def test_reply_on_the_same_piece_says_it() -> None:
+    """Le pion qu'il fallait défendre est celui que la réponse prend : « le capturer »."""
+    text = phrase(
+        "rnbqkb1r/pppppppp/5n2/8/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 1 2",
+        "h2h3",
+        MoveCategory.MISTAKE,
+        best_uci="d2d3",
+        reply_uci="f6e4",
+    )
+    assert text.opponent_text == (
+        "Son meilleur coup était de défendre un pion attaqué. Tu as une chance de le capturer."
+    )
+
+
+def test_fault_text_without_echo() -> None:
+    """Même idée pour le meilleur coup et la réponse : « le faire » ; l'adversaire déjà nommé :
+    « Tu lui as permis »."""
+    from chess_analyzer.coach.ideas import _fault_text, _idea
+
+    exchange = _idea(
+        IdeaKind.EXCHANGE, lambda v: "C'est un échange de même valeur.", "échanger les pièces"
+    )
+    develop = _idea(IdeaKind.DEVELOPMENT, lambda v: "…", "développer un fou")
+    pin = _idea(IdeaKind.PIN, lambda v: "…", "clouer un cavalier")
+    args = (MoveCategory.MISTAKE, None, [exchange], "Bxc6", [exchange], None)
+    assert _fault_text(True, *args) == (
+        "Ton meilleur coup était d'échanger les pièces. Tu as laissé ton adversaire le faire à ta place."
+    )
+    assert _fault_text(False, *args) == (
+        "Son meilleur coup était d'échanger les pièces. C'est maintenant toi qui peux le faire."
+    )
+    # Meilleur coup non décrit (seul coup qui tenait) : rien à reprendre par « le faire ».
+    only = (MoveCategory.MISTAKE, None, [exchange], "Bxc6", [exchange], None, None, True)
+    assert _fault_text(False, *only) == (
+        "Ton adversaire n'avait qu'un seul bon coup et il lui a échappé. "
+        "Tu as une chance d'échanger les pièces."
+    )
+    missed = (MoveCategory.MISS, MissKind.OPPORTUNITY, [develop], "Bc4", [pin], None)
+    assert _fault_text(True, *missed) == (
+        "Tu n'as pas puni la faute de ton adversaire. Ton meilleur coup était de développer un fou. "
+        "Tu lui as permis de clouer un cavalier."
+    )
+
+
+@pytest.mark.parametrize(
+    ("infinitive", "named_in", "expected"),
+    [
+        ("capturer un pion gratuit", "défendre un pion attaqué", "le capturer"),
+        ("mettre une dame à l'abri", "attaquer une dame", "la mettre à l'abri"),
+        ("attaquer un fou", "mettre un fou à l'abri", "l'attaquer"),
+        ("défendre une tour attaquée", "gagner une tour", "la défendre"),
+        ("repousser un fou", "attaquer un cavalier", None),  # autre pièce : rien à reprendre
+        ("faire une fourchette avec un cavalier", "gagner un cavalier", None),
+    ],
+)
+def test_pronoun_keeps_the_rest_of_the_idea(
+    infinitive: str, named_in: str, expected: str | None
+) -> None:
+    """« la mettre à l'abri », pas « la mettre » (vu sur les données factices)."""
+    from chess_analyzer.coach.ideas import _with_pronoun
+
+    assert _with_pronoun(infinitive, named_in) == expected
+
+
+def test_engine_facts_read_the_chances_before_the_opponent_move() -> None:
+    """Tournant : chances du joueur avant le coup adverse précédent (100 − celles de l'adversaire
+    avant son coup)."""
+    from types import SimpleNamespace
+
+    from chess_analyzer.coach.ideas import engine_facts
+
+    moves = [
+        SimpleNamespace(is_white=True, win_before=50.0, win_after=48.0),
+        SimpleNamespace(is_white=False, win_before=52.0, win_after=20.0),  # faute des noirs
+        SimpleNamespace(is_white=True, win_before=80.0, win_after=79.0),  # punie
+    ]
+    positions = [SimpleNamespace(lines=[], score=None) for _ in range(4)]
+    analysis = SimpleNamespace(report=SimpleNamespace(moves=moves), positions=positions)
+    assert engine_facts(analysis, 0).win_before_previous is None  # type: ignore[arg-type]
+    facts = engine_facts(analysis, 2)  # type: ignore[arg-type]
+    assert (facts.win_before_previous, facts.win_after) == (48.0, 79.0)

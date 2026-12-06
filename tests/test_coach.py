@@ -20,6 +20,7 @@ from chess_analyzer.coach.llm_client import (
     clean_text,
     failure_reason,
 )
+from chess_analyzer.coach.processes import ClosingError
 from chess_analyzer.coach.prompt import (
     build_messages,
     build_request,
@@ -643,10 +644,8 @@ def run_claude(
     env: dict[str, str] | None = None,
     effort: str = "low",
 ) -> tuple[str, dict[str, Any]]:
-    """Appelle `ClaudeCodeClient` avec un faux `subprocess.run` ; renvoie le texte et l'appel."""
-    import subprocess
-
-    from chess_analyzer.coach import claude_code
+    """Appelle `ClaudeCodeClient` avec un faux `processes.run` ; renvoie le texte et l'appel."""
+    from chess_analyzer.coach import claude_code, processes
 
     seen: dict[str, Any] = {}
 
@@ -656,7 +655,7 @@ def run_claude(
             raise outcome
         return outcome
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(processes, "run", run)
     for name, value in (env or {}).items():
         monkeypatch.setenv(name, value)
     messages = [{"role": "system", "content": "Consignes"}, {"role": "user", "content": "Faits"}]
@@ -706,6 +705,7 @@ FABLE_CREDITS = (
         (Completed('{"result": "", "is_error": false}'), "empty"),
         (Completed("", "Error: boom"), "other"),
         (FileNotFoundError("claude"), "not_installed"),
+        (ClosingError("application en cours de fermeture"), "unavailable"),
     ],
 )
 def test_claude_code_errors(monkeypatch: pytest.MonkeyPatch, outcome: Any, kind: str) -> None:

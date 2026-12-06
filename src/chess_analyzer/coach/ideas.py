@@ -19,6 +19,7 @@ Essai sur une partie :
 """
 
 import argparse
+import re
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
@@ -54,9 +55,15 @@ FOLLOW_UP_MIN_GAIN = 2
 OPEN_FILE_MIN_SQUARES = 3
 
 # Idées tirées de l'analyse Stockfish (`EngineFacts`) : chances de gain de celui qui joue.
-TURNING_BEFORE_MAX = 65.0  # tournant : chances au plus là avant le coup…
-TURNING_AFTER_MIN = 85.0  # … au moins là après
-TURNING_MIN_GAIN = 20.0
+# Tournant de la partie (« Ce coup change le cours de la partie ! ») : chances du joueur au plus
+# `TURNING_BEFORE_MAX` avant le coup adverse précédent, au moins `TURNING_AFTER_MIN` après le sien
+# (choix de Florian, 06/12/2026). Comparer avant / après le même coup ne marchait jamais (0 coup
+# sur 7 831) : les chances avant un coup supposent déjà le meilleur coup, un coup ne peut que les
+# garder ou en perdre. Le basculement vient de la faute adverse, que le coup punit. Mesuré sur
+# les parties de Florian : 1,3 coup par partie, la moitié « Excellent » ; 14. dxe5 de la partie
+# des captures (« a changé le cours de la partie » chez Chess.com) : 61 → 80 %.
+TURNING_BEFORE_MAX = 65.0
+TURNING_AFTER_MIN = 75.0
 ONLY_MOVE_GAP = 20.0  # « seul bon coup » : la 2e ligne perd au moins autant
 MISSED_WIN_MIN_GAIN = 3  # « tu avais un fou à gagner » : points de matériel en plus
 MISSED_WIN_STILL_WINNING = 70.0  # … et la position reste gagnante
@@ -137,6 +144,25 @@ class Voice:
         if self.me:
             return f"{the(piece_type)} adverse"
         return f"{'ta' if _fem(piece_type) else 'ton'} {_name(piece_type)}"
+
+    def other(self, piece_type: chess.PieceType) -> str:
+        """Une autre pièce de l'autre camp, du type d'une pièce déjà nommée :
+        « un autre pion adverse » / « un autre de tes pions »."""
+        another = "une autre" if _fem(piece_type) else "un autre"
+        if self.me:
+            return f"{another} {_name(piece_type)} adverse"
+        return f"{another} de tes {_name(piece_type)}s"
+
+    def two(self, piece_type: chess.PieceType) -> str:
+        """Deux pièces de l'autre camp du même type : « deux pions adverses » / « deux de tes
+        pions » (et non « ton pion et ton pion »)."""
+        if self.me:
+            return f"deux {_name(piece_type)}s adverses"
+        return f"deux de tes {_name(piece_type)}s"
+
+    def victim(self, piece_type: chess.PieceType, named: "frozenset[chess.PieceType]") -> str:
+        """`theirs`, ou `other` si une pièce de ce type vient d'être nommée (prise, clouage)."""
+        return self.other(piece_type) if piece_type in named else self.theirs(piece_type)
 
 
 SELF, OPPONENT = Voice(True), Voice(False)
@@ -458,9 +484,10 @@ def _check_escape(m: _Move) -> MoveIdea | None:
     )
 
 
-def _fork_and_threat(m: _Move) -> list[MoveIdea]:
+def _fork_and_threat(m: _Move, named: frozenset[chess.PieceType] = frozenset()) -> list[MoveIdea]:
     """Fourchette (≥ 2 pièces menacées par la pièce jouée) ou menace simple. Rien si la pièce
-    jouée peut être prise avec profit (la menace tomberait d'elle-même)."""
+    jouée peut être prise avec profit (la menace tomberait d'elle-même). `named` : types de
+    pièces adverses déjà nommés dans la phrase (« un autre pion »)."""
     if hanging(m.after, m.move.to_square):
         return []
     targets = _targets(m.after, m.move.to_square)
@@ -472,8 +499,10 @@ def _fork_and_threat(m: _Move) -> list[MoveIdea]:
             _idea(
                 IdeaKind.FORK,
                 lambda v: (
-                    f"Fourchette ! {v.mine(mover).capitalize()} attaque "
-                    f"{v.theirs(names[0])} et {v.theirs(names[1])} à la fois."
+                    f"Fourchette ! {v.mine(mover).capitalize()} attaque {v.two(names[0])} à la fois."
+                    if names[0] == names[1]
+                    else f"Fourchette ! {v.mine(mover).capitalize()} attaque "
+                    f"{v.victim(names[0], named)} et {v.victim(names[1], named)} à la fois."
                 ),
                 f"faire une fourchette avec {a(mover)}",
                 [_arrow(m.move.to_square, t) for t in targets[:MAX_ARROWS]],
@@ -487,7 +516,7 @@ def _fork_and_threat(m: _Move) -> list[MoveIdea]:
                 _idea(
                     IdeaKind.THREAT,
                     lambda v: (
-                        f"{v.mine(chess.PAWN).capitalize()} attaque {v.theirs(victim)}, "
+                        f"{v.mine(chess.PAWN).capitalize()} attaque {v.victim(victim, named)}, "
                         f"qui doit s'écarter ou tomber."
                     ),
                     f"repousser {a(victim)}",
@@ -497,7 +526,7 @@ def _fork_and_threat(m: _Move) -> list[MoveIdea]:
         return [
             _idea(
                 IdeaKind.THREAT,
-                lambda v: f"{v.mine(mover).capitalize()} attaque {v.theirs(victim)}.",
+                lambda v: f"{v.mine(mover).capitalize()} attaque {v.victim(victim, named)}.",
                 f"attaquer {a(victim)}",
                 [_arrow(m.move.to_square, target)],
             )
@@ -542,7 +571,7 @@ def _discovered(m: _Move) -> MoveIdea | None:
     return None
 
 
-def _pin(m: _Move) -> MoveIdea | None:
+def _pin(m: _Move, named: frozenset[chess.PieceType] = frozenset()) -> MoveIdea | None:
     """La pièce jouée cloue une pièce adverse devant une pièce plus précieuse (ou le roi)."""
     mover = m.after.piece_type_at(m.move.to_square)
     if mover not in _DIRECTIONS:
@@ -578,7 +607,7 @@ def _pin(m: _Move) -> MoveIdea | None:
         return _idea(
             IdeaKind.PIN,
             lambda v, pinned=pinned, back=back: (
-                f"{v.mine(mover).capitalize()} cloue {v.theirs(pinned)} sur {v.theirs(back)}."
+                f"{v.mine(mover).capitalize()} cloue {v.victim(pinned, named)} sur {v.theirs(back)}."
             ),
             f"clouer {a(pinned)}",
             [_arrow(m.move.to_square, behind[-1])],
@@ -951,6 +980,65 @@ def _fork_before(before: chess.Board, follow: chess.Move) -> bool:
     return len(_targets(test, follow.to_square)) >= 2
 
 
+def _escape_attack(m: _Move, attacks: Sequence[MoveIdea]) -> tuple[MoveIdea, MoveIdea] | None:
+    """Le roi s'écarte de l'échec, et la pièce qui le donnait se retrouve attaquée (par le roi,
+    ou à la découverte) : une seule phrase, au lieu de deux qui nomment deux fois le roi et la
+    pièce. Renvoie l'idée fusionnée et l'attaque qu'elle remplace."""
+    checkers = list(m.before.checkers())
+    if m.piece_type != chess.KING or len(checkers) != 1:
+        return None
+    target = chess.square_name(checkers[0])
+    hit = next((i for i in attacks if any(a.dest == target for a in i.arrows)), None)
+    checker = m.before.piece_type_at(checkers[0])
+    if hit is None or checker is None:
+        return None
+    origin = chess.parse_square(next(a.orig for a in hit.arrows if a.dest == target))
+    attacker = m.after.piece_type_at(origin) or chess.KING
+
+    def text(v: Voice) -> str:
+        escape = (
+            f"Tu écartes ton roi {of_the(checker)} qui le mettait en échec"
+            if v.me
+            else f"Le roi adverse se soustrait à l'échec de {v.theirs(checker)}"
+        )
+        if attacker == chess.KING:
+            return escape + (
+                ", et il l'attaque à son tour." if v.me else " et l'attaque à son tour."
+            )
+        return f"{escape}, et {v.mine(attacker)} l'attaque maintenant."
+
+    return _idea(IdeaKind.CHECK_ESCAPE, text, "mettre le roi à l'abri", hit.arrows), hit
+
+
+def _pinned(m: _Move, pin: MoveIdea | None) -> frozenset[chess.PieceType]:
+    """Type de la pièce clouée (entre la pièce jouée et celle de derrière), vide sans clouage."""
+    if pin is None or not pin.arrows:
+        return frozenset()
+    back = chess.parse_square(pin.arrows[0].dest)
+    line = chess.SquareSet.between(m.move.to_square, back) & m.after.occupied
+    return frozenset(t for s in line if (t := m.after.piece_type_at(s)) is not None)
+
+
+def _on_pin_line(m: _Move, pin: MoveIdea, idea: MoveIdea) -> bool:
+    """La menace vise-t-elle la pièce clouée (entre la pièce jouée et celle de derrière) ?"""
+    if not pin.arrows or not idea.arrows:
+        return False
+    back = chess.parse_square(pin.arrows[0].dest)
+    line = chess.SquareSet.between(m.move.to_square, back)
+    return any(chess.parse_square(a.dest) in line for a in idea.arrows)
+
+
+def _safe_and_better(m: _Move, better: MoveIdea) -> MoveIdea:
+    """Pièce en prise qui se met à l'abri sur une case où elle est plus active : une phrase."""
+    mover = m.piece_type
+    return _idea(
+        IdeaKind.SAFETY,
+        lambda v: f"{v.mine(mover).capitalize()} se met à l'abri, sur une meilleure case.",
+        f"mettre {a(mover)} à l'abri",
+        better.arrows,
+    )
+
+
 def _check(m: _Move) -> MoveIdea | None:
     if not m.after.is_check():
         return None
@@ -978,7 +1066,13 @@ def move_ideas(
                 "faire échec et mat",
             )
         ]
-    ideas: list[MoveIdea | None] = [_capture(m, recapture_square), _weak_pawns(m)]
+    capture = _capture(m, recapture_square)
+    # Pièce prise et nommée (« Tu prends le pion adverse ») : une autre du même type sera
+    # « un autre pion adverse ».
+    named: frozenset[chess.PieceType] = frozenset()
+    if capture is not None and capture.kind is IdeaKind.CAPTURE:
+        named = frozenset({m.before.piece_type_at(move.to_square) or chess.PAWN})
+    ideas: list[MoveIdea | None] = [capture, _weak_pawns(m)]
     if move.promotion:
         promoted = move.promotion
         ideas.append(
@@ -988,29 +1082,47 @@ def move_ideas(
                 "promouvoir un pion",
             )
         )
-    ideas += [_passed_created(m), _check_escape(m)]
-    direct = _fork_and_threat(m)
-    ideas += [i for i in direct if i.kind is IdeaKind.FORK]
+    direct = _fork_and_threat(m, named)
     shown = {(arrow.orig, arrow.dest) for idea in direct for arrow in idea.arrows}
+    pin = _pin(m, named)
+    pinned = _pinned(m, pin)
+    # La menace se dit après le clouage : une pièce du type clouée est « une autre ».
+    threats = [i for i in _fork_and_threat(m, named | pinned) if i.kind is IdeaKind.THREAT]
+    if pin is not None:  # la pièce clouée est attaquée : le clouage le dit déjà
+        threats = [i for i in threats if not _on_pin_line(m, pin, i)]
+    discovered = _discovered(m)
+    escape = _check_escape(m)
+    attacked = _escape_attack(m, [*threats, *([discovered] if discovered else [])])
+    if attacked is not None:  # le roi s'écarte, et la pièce qui le mettait en échec est attaquée
+        escape = attacked[0]
+        shown |= {(arrow.orig, arrow.dest) for arrow in attacked[1].arrows}  # pas redite
+        threats = [i for i in threats if i is not attacked[1]]
+        discovered = None if attacked[1] is discovered else discovered
+    ideas += [_passed_created(m), escape]
+    ideas += [i for i in direct if i.kind is IdeaKind.FORK]
     follow = _follow_up(m, shown)
     if follow is not None and follow.kind is IdeaKind.MATE_THREAT:
         ideas.append(follow)
-    ideas += [_discovered(m), _pin(m)]
-    ideas += [i for i in direct if i.kind is IdeaKind.THREAT]
+    ideas += [discovered, pin, *threats]
     if follow is not None and follow.kind is IdeaKind.FOLLOW_UP:
         ideas.append(follow)
+    safety, better, open_file = _safety(m), _better_square(m), _open_file(m)
+    if safety is not None and better is not None:  # « à l'abri, sur une meilleure case »
+        safety, better = _safe_and_better(m, better), None
+    if open_file is not None:  # la colonne ouverte dit déjà pourquoi la case est meilleure
+        better = None
     ideas += [
         _defence(m),
         _passed_pawn(m),
         _outpost(m),
-        _safety(m),
-        _open_file(m),
+        safety,
+        open_file,
         _castle(m),
         _center_pawn(m),
         _development(m),
         _freed_piece(m),
         _castling_ready(m),
-        _better_square(m),
+        better,
     ]
     found = [i for i in ideas if i is not None]
     if not any(i.kind in (IdeaKind.DISCOVERED, IdeaKind.FORK) for i in found):
@@ -1155,7 +1267,41 @@ def _general(category: MoveCategory, me: bool, ply: int) -> str:
 
 
 def _sentence(ideas: Sequence[MoveIdea], me: bool) -> str:
-    return " ".join(i.text_self if me else i.text_opponent for i in said(ideas))
+    return _join(i.text_self if me else i.text_opponent for i in said(ideas))
+
+
+# Sujet d'une phrase qu'on peut reprendre par « il » / « elle » s'il vient d'être nommé.
+_SUBJECT = re.compile(r"(Ton adversaire|(?:Ton|Ta|Son|Sa) (?:roi|dame|tour|fou|cavalier|pion))\b")
+_FEMININE = ("dame", "tour")
+# Phrases sans verbe, transparentes : « Ton adversaire … Une reprise évidente. Il … »
+_NOMINAL = frozenset({"Une reprise évidente.", "C'est un échange de même valeur.", "Fourchette !"})
+
+
+def _join(texts: Iterable[str]) -> str:
+    """Phrases mises bout à bout sans répéter le sujet qui vient d'être nommé :
+    « Ton adversaire prend ton pion, laissé en prise. Il te met en échec. » au lieu de trois
+    « Ton adversaire » de suite (16 phrases sur les parties de Florian, 06/12/2026)."""
+    out: list[str] = []
+    previous = ""  # dernière phrase avec un verbe, telle qu'elle était écrite
+    for text in texts:
+        for sentence in re.split(r"(?<=[.!?])\s+", text.strip()):
+            if not sentence:
+                continue
+            original = sentence
+            subject = _SUBJECT.match(sentence)
+            name = subject.group(1) if subject else ""
+            # Une pièce : seulement si elle était déjà le sujet (« Ce coup défend ta tour. Ta
+            # tour se place… » : deux tours différentes) ; l'adversaire, où qu'il ait été nommé.
+            if subject and (
+                previous.startswith(name)
+                or (name == "Ton adversaire" and name.lower() in previous.lower())
+            ):
+                pronoun = "Elle" if name.endswith(_FEMININE) else "Il"
+                sentence = pronoun + sentence[subject.end() :]
+            out.append(sentence)
+            if original not in _NOMINAL:
+                previous = original
+    return " ".join(out)
 
 
 def _first_infinitive(ideas: Sequence[MoveIdea]) -> str | None:
@@ -1181,6 +1327,7 @@ class EngineFacts:
 
     win_before: float | None = None
     win_after: float | None = None
+    win_before_previous: float | None = None  # avant le coup adverse précédent (sa faute ?)
     mate_against_before: bool = False  # l'adversaire avait un mat forcé avant le coup
     mate_against_after: bool = False  # … et après
     only_move: bool = False  # le meilleur coup était le seul bon (2e ligne bien moins bonne)
@@ -1199,6 +1346,10 @@ def engine_facts(analysis: GameAnalysis, index: int) -> EngineFacts:
     positions = analysis.positions
     before = positions[index] if index < len(positions) else None
     after = positions[index + 1] if index + 1 < len(positions) else None
+    previous = analysis.report.moves[index - 1] if index > 0 else None
+    before_previous = (
+        100 - previous.win_before if previous and previous.win_before is not None else None
+    )
     only = False
     if before is not None and len(before.lines) >= 2:
         first = win_percent(before.lines[0].score, color)
@@ -1207,6 +1358,7 @@ def engine_facts(analysis: GameAnalysis, index: int) -> EngineFacts:
     return EngineFacts(
         win_before=move.win_before,
         win_after=move.win_after,
+        win_before_previous=before_previous,
         mate_against_before=_mate_for(before.score if before else None, not color),
         mate_against_after=_mate_for(after.score if after else None, not color),
         only_move=only,
@@ -1231,6 +1383,12 @@ def _move_gain(board: chess.Board, move: chess.Move) -> tuple[int, chess.PieceTy
     return _value(after, victim), after.piece_type_at(victim) or chess.PAWN
 
 
+def _gives_mate(before: chess.Board, move: chess.Move) -> bool:
+    after = before.copy(stack=False)
+    after.push(move)
+    return after.is_checkmate()
+
+
 def _engine_ideas(
     before: chess.Board,
     move: chess.Move,
@@ -1252,13 +1410,13 @@ def _engine_ideas(
                 "éviter le mat",
             )
         )
-    win_before, win_after = facts.win_before, facts.win_after
+    win_after, earlier = facts.win_after, facts.win_before_previous
     if (
-        win_before is not None
+        earlier is not None
         and win_after is not None
-        and win_before <= TURNING_BEFORE_MAX
+        and earlier <= TURNING_BEFORE_MAX
         and win_after >= TURNING_AFTER_MIN
-        and win_after - win_before >= TURNING_MIN_GAIN
+        and not _gives_mate(before, move)  # « Échec et mat ! » suffit
     ):
         ideas.append(
             _idea(
@@ -1266,7 +1424,7 @@ def _engine_ideas(
                 lambda v: (
                     "Ce coup change le cours de la partie !"
                     if v.me
-                    else "Ce coup de ton adversaire change le cours de la partie."
+                    else "Ton adversaire change le cours de la partie avec ce coup."
                 ),
                 "changer le cours de la partie",
             )
@@ -1303,6 +1461,7 @@ def _fault_text(
     reply_captured: chess.PieceType | None,
     played_infinitive: str | None = None,
     only_move: bool = False,
+    same_piece: bool = False,
 ) -> str:
     """« Ton meilleur coup était de … Tu as permis à ton adversaire de … » (et l'inverse)."""
     parts: list[str] = []
@@ -1334,15 +1493,66 @@ def _fault_text(
     else:
         parts.append(f"Il y avait mieux : {best_san}." if best_san else "Il y avait mieux.")
     reply_inf = _first_infinitive(reply)
+    # Reprendre l'idée du meilleur coup (« le », « le faire ») seulement si elle vient d'être
+    # dite : pas après « Tu as manqué le seul coup qui tenait : fxe4. » ni « Il y avait mieux ».
+    said_best = best_inf is not None and any(best_inf in part for part in parts)
+    if same_piece and said_best and best_inf and reply_inf:
+        # La pièce du meilleur coup est celle de la réponse : « … défendre un pion attaqué.
+        # Tu as une chance de le capturer. » (et non « de capturer un pion gratuit »).
+        reply_inf = _with_pronoun(reply_inf, best_inf) or reply_inf
+    # Même idée que le meilleur coup : « le faire », pas un écho
+    # (« Son meilleur coup était d'échanger les pièces. Tu as une chance d'échanger les pièces. »).
+    again = said_best and reply_inf == best_inf
     if me and reply_captured is not None:
         hang = reply_captured
         prefix = "Aïe ! " if category is MoveCategory.BLUNDER else ""
         parts.append(f"{prefix}Tu as laissé {SELF.mine(hang)} en prise.")
+    elif me and again:
+        parts.append("Tu as laissé ton adversaire le faire à ta place.")
     elif me and reply_inf:
-        parts.append(f"Tu as permis à ton adversaire {de(reply_inf)}.")
+        # « Tu n'as pas puni la faute de ton adversaire. Tu lui as permis de … »
+        named = any("ton adversaire" in part.lower() for part in parts)
+        allowed = "Tu lui as permis" if named else "Tu as permis à ton adversaire"
+        parts.append(f"{allowed} {de(reply_inf)}.")
+    elif not me and again:
+        parts.append("C'est maintenant toi qui peux le faire.")
     elif not me and reply_inf:
         parts.append(f"Tu as une chance {de(reply_inf)}.")
-    return " ".join(parts)
+    return _join(parts)
+
+
+# « capturer un pion gratuit », « mettre une dame à l'abri » : verbe, pièce, complément.
+_OBJECT = re.compile(
+    r"^(\S+) (un|une) (pion|cavalier|fou|tour|dame)( gratuite?| attaquée?| à l'abri)?$"
+)
+
+
+def _with_pronoun(infinitive: str, named_in: str) -> str | None:
+    """« capturer un pion gratuit » → « le capturer », « mettre une dame à l'abri » → « la
+    mettre à l'abri », si `named_in` nomme déjà cette pièce ; `None` pour un autre infinitif."""
+    found = _OBJECT.match(infinitive)
+    if found is None or f"{found.group(2)} {found.group(3)}" not in named_in:
+        return None
+    verb, rest = found.group(1), found.group(4) or ""
+    keep = rest if rest == " à l'abri" else ""  # « gratuit », « attaqué » : déjà dit avant
+    if verb[0] in "aeéèêiouh":
+        return f"l'{verb}{keep}"
+    return f"{'la' if found.group(2) == 'une' else 'le'} {verb}{keep}"
+
+
+def _concerned(ideas: Sequence[MoveIdea], move: chess.Move) -> chess.Square | None:
+    """Case de la pièce adverse ou à soi dont parle l'idée dite (`_first_infinitive`) :
+    prise, pièce défendue, menacée ou mise à l'abri ; `None` pour les autres idées."""
+    first = next((i for i in ideas if i.kind is not IdeaKind.CHECK), None)
+    if first is None:
+        return None
+    if first.kind is IdeaKind.CAPTURE:
+        return move.to_square
+    if first.kind is IdeaKind.SAFETY:
+        return move.from_square
+    if first.kind in (IdeaKind.DEFENCE, IdeaKind.THREAT) and first.arrows:
+        return chess.parse_square(first.arrows[0].dest)
+    return None
 
 
 def move_text(
@@ -1369,19 +1579,26 @@ def move_text(
         engine = _engine_ideas(before, move, best_uci, facts)[:1]
         board_ideas = said(ideas)[: MAX_IDEAS - len(engine)]
         shown = [*engine, *board_ideas]
-        if shown:
-            self_text = " ".join(i.text_self for i in shown)
-            opponent_text = " ".join(i.text_opponent for i in shown)
-        else:
-            self_text = _general(category, True, ply)
-            opponent_text = _general(category, False, ply)
-        if category is MoveCategory.GREAT:
-            self_text = "Le seul bon coup ! " + self_text
-            opponent_text = "Ton adversaire trouve le seul bon coup. " + opponent_text
+        self_parts = [i.text_self for i in shown]
+        opponent_parts = [i.text_opponent for i in shown]
+        if category is MoveCategory.GREAT and engine and engine[0].kind is IdeaKind.TURNING_POINT:
+            # Une phrase au lieu de deux exclamations de suite.
+            self_parts[0] = "Le seul bon coup, et il change le cours de la partie !"
+            opponent_parts[0] = (
+                "Ton adversaire trouve le seul bon coup, et il change le cours de la partie."
+            )
+        elif category is MoveCategory.GREAT:
+            self_parts.insert(0, "Le seul bon coup !")
+            opponent_parts.insert(0, "Ton adversaire trouve le seul bon coup.")
         elif category is MoveCategory.BRILLIANT:
-            self_text = "Brillant ! " + self_text
-            opponent_text = "Coup brillant de ton adversaire ! " + opponent_text
-        return MoveText(self_text, opponent_text, tuple(idea_arrows(board_ideas)))
+            self_parts.insert(0, "Brillant !")
+            opponent_parts.insert(0, "Coup brillant de ton adversaire !")
+        elif not shown:
+            # Phrase générale seulement sans rien d'autre à dire : après « Le seul bon coup ! »,
+            # celle du bon coup (« tu ne perds presque rien ») se contredisait.
+            self_parts = [_general(category, True, ply)]
+            opponent_parts = [_general(category, False, ply)]
+        return MoveText(_join(self_parts), _join(opponent_parts), tuple(idea_arrows(board_ideas)))
 
     best_ideas: list[MoveIdea] = []
     best_san = ""
@@ -1407,15 +1624,23 @@ def move_text(
                 arrows.append(CoachArrow(reply_uci[:2], reply_uci[2:4], CoachArrowColor.REPLY))
     played = _first_infinitive(ideas)
     only = facts.only_move and bool(best_uci) and best_uci != move.uci()
-    return MoveText(
+    same = False
+    if best_ideas and reply_ideas and reply_uci and best_uci:
+        target = _concerned(best_ideas, chess.Move.from_uci(best_uci))
+        if target == move.to_square:
+            target = None  # pièce prise par le coup joué : la réponse parle d'une autre
+        elif target == move.from_square:
+            target = move.to_square  # pièce déplacée par le coup joué : suivie
+        same = target is not None and target == _concerned(
+            reply_ideas, chess.Move.from_uci(reply_uci)
+        )
+    texts = [
         _fault_text(
-            True, category, missed, best_ideas, best_san, reply_ideas, captured, played, only
-        ),
-        _fault_text(
-            False, category, missed, best_ideas, best_san, reply_ideas, captured, played, only
-        ),
-        tuple(arrows),
-    )
+            me, category, missed, best_ideas, best_san, reply_ideas, captured, played, only, same
+        )
+        for me in (True, False)
+    ]
+    return MoveText(texts[0], texts[1], tuple(arrows))
 
 
 def text_for(analysis: GameAnalysis, index: int, chess960: bool = False) -> MoveText:

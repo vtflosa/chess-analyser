@@ -174,3 +174,16 @@ def test_nothing_is_published_to_a_closing_window(
     assert main(["--db", str(tmp_path / "games.sqlite")]) == 0
     assert published == ["speech"]
     assert "arrêt" in steps and steps[-1] == "fin"
+
+
+def test_leave_stops_the_coach_commands(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`os._exit` n'arrête pas les processus lancés : un `claude -p` en cours continuait seul
+    après la fermeture. Ils sont arrêtés juste avant."""
+    from chess_analyzer import app
+    from chess_analyzer.coach import processes
+
+    steps: list[str] = []
+    monkeypatch.setattr(processes, "stop_all", lambda: steps.append("commandes arrêtées") or 0)
+    monkeypatch.setattr(app.os, "_exit", lambda code: steps.append(f"sortie {code}"))
+    app.leave()
+    assert steps == ["commandes arrêtées", "sortie 0"]

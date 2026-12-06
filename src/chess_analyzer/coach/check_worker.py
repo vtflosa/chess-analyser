@@ -15,6 +15,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import asdict
 
+from chess_analyzer.coach import processes
 from chess_analyzer.coach.llm_client import REMOTE_START_S, Coach
 from chess_analyzer.config.secrets import KeyringStore, KeyStore
 from chess_analyzer.models import CoachModel, ModelCheck
@@ -24,11 +25,9 @@ def run(models: Sequence[CoachModel], timeout: float) -> list[ModelCheck]:
     """Teste `models` dans un autre processus ; lève une exception s'il échoue ou s'éternise."""
     request = {"models": [[m.provider, m.model] for m in models], "timeout": timeout}
     try:
-        done = subprocess.run(
+        done = processes.run(  # arrêté à la fermeture de l'application
             [sys.executable, "-m", "chess_analyzer.coach.check_worker"],
             input=json.dumps(request),
-            capture_output=True,
-            text=True,
             timeout=timeout + REMOTE_START_S,
             check=True,
         )

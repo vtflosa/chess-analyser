@@ -156,7 +156,7 @@ def test_run_sends_no_key(monkeypatch: pytest.MonkeyPatch) -> None:
         item |= {"reason": "fonctionne", "detail": "", "duration_s": 0.4}
         return subprocess.CompletedProcess(args, 0, json.dumps([item]), "")
 
-    monkeypatch.setattr(check_worker.subprocess, "run", fake_run)
+    monkeypatch.setattr(check_worker.processes, "run", fake_run)
     (result,) = check_worker.run([LITE], 4)
     assert result.ok and result.duration_s == 0.4
     assert json.loads(seen["input"]) == {"models": [["gemini", LITE.model]], "timeout": 4}
@@ -167,7 +167,7 @@ def test_run_reports_a_process_that_hangs(monkeypatch: pytest.MonkeyPatch) -> No
     def hang(args: list[str], **kwargs: Any) -> Any:
         raise subprocess.TimeoutExpired(args, kwargs["timeout"])
 
-    monkeypatch.setattr(check_worker.subprocess, "run", hang)
+    monkeypatch.setattr(check_worker.processes, "run", hang)
     with pytest.raises(TimeoutError):
         check_worker.run([LITE], 4)
 

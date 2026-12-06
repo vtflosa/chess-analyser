@@ -90,8 +90,12 @@ def leave() -> None:
     Tout ce qui compte est déjà arrêté ou enregistré (base et fichiers audio sont écrits de
     façon atomique). Laisser Python se terminer pendant une synthèse Piper fait planter le
     processus (« terminate called without an active exception » : ses threads C++ sont coupés
-    net) et y perd une vingtaine de secondes. Stockfish s'arrête seul avec ses tubes.
+    net) et y perd une vingtaine de secondes. Stockfish s'arrête seul avec ses tubes ; les
+    commandes du coach (`claude -p`, test des modèles) non : elles sont arrêtées ici.
     """
+    from chess_analyzer.coach import processes
+
+    processes.stop_all()
     sys.stdout.flush()
     sys.stderr.flush()
     os._exit(0)

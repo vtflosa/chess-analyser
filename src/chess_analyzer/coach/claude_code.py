@@ -15,7 +15,8 @@ Règles d'appel :
 - sans outils, sans MCP, sans session gardée ; message système remplacé (`--system-prompt`),
   message de l'utilisateur sur l'entrée standard ; `--bare` exclu (il exige une clé API) ;
 - `ANTHROPIC_API_KEY` / `ANTHROPIC_AUTH_TOKEN` retirés de l'environnement : l'appel passe par
-  l'abonnement, jamais par une clé facturée à l'usage.
+  l'abonnement, jamais par une clé facturée à l'usage ;
+- lancé par `processes.run` : arrêté à la fermeture de l'application.
 
 Test manuel : `python -m chess_analyzer.coach.claude_code "Réponds juste : OK"`.
 """
@@ -28,6 +29,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from chess_analyzer.coach import processes
 from chess_analyzer.coach.llm_client import ProviderError
 from chess_analyzer.config.settings import DEFAULT_CLAUDE_EFFORT, DEFAULT_CLAUDE_MODEL
 
@@ -103,18 +105,12 @@ class ClaudeCodeClient:
         env = {k: v for k, v in os.environ.items() if k not in _BILLED_ENV}
         WORK_DIR.mkdir(exist_ok=True)
         try:
-            done = subprocess.run(
-                args,
-                input=user,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                cwd=WORK_DIR,
-                env=env,
-                check=False,
-            )
+            # Par `processes` : arrêté à la fermeture de l'application (sinon il continuait seul).
+            done = processes.run(args, input=user, timeout=timeout, cwd=WORK_DIR, env=env)
         except subprocess.TimeoutExpired as exc:
             raise ProviderError("timeout", f"pas de réponse en {timeout:.0f} s") from exc
+        except processes.ClosingError as exc:
+            raise ProviderError("unavailable", str(exc)) from exc
         except OSError as exc:
             raise ProviderError("not_installed", str(exc)) from exc
         try:
