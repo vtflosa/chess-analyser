@@ -215,7 +215,7 @@ def test_forced_move() -> None:
 @pytest.mark.parametrize(
     ("after_cp", "expected"),
     [
-        (0, MoveCategory.BEST),  # perte < 1 point de win %
+        (0, MoveCategory.EXCELLENT),  # rien de perdu, mais pas le coup du moteur
         (-15, MoveCategory.EXCELLENT),  # ≈ 1,4 point
         (-40, MoveCategory.GOOD),  # ≈ 3,7 points
         (-60, MoveCategory.INACCURACY),  # ≈ 5,5 points
@@ -299,6 +299,36 @@ def test_accuracy_ignores_elo(monkeypatch: pytest.MonkeyPatch) -> None:
     assert beginner.accuracy == plain.accuracy
     assert beginner.ep_after != plain.ep_after
     assert plain.ep_after == plain.win_after  # sans Elo : mêmes valeurs
+
+
+def test_best_is_the_engine_move_only() -> None:
+    """« Meilleur » : le coup du moteur seulement, comme Chess.com. Un autre coup qui ne perd
+    rien est « très bien » (avant : « meilleur » jusqu'à 1 point perdu, 26 par partie au lieu
+    de 15)."""
+    lines = [(Score(cp=20), "e2e4"), (Score(cp=20), "d2d4")]
+    assert evaluate(START, "e4", lines, Score(cp=20)) is MoveCategory.BEST
+    assert evaluate(START, "d4", lines, Score(cp=20)) is MoveCategory.EXCELLENT
+    assert evaluate(START, "d4", lines, Score(cp=10)) is MoveCategory.EXCELLENT  # ≈ 0,9 point
+
+
+def test_near_best_sacrifice_can_be_brilliant() -> None:
+    """Un sacrifice qui n'est pas le coup du moteur reste brillant s'il perd ≤ 1 point."""
+    lines = [(Score(cp=160), "c1d2"), (Score(cp=150), "d3h7")]
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=150)) is MoveCategory.BRILLIANT
+    assert evaluate(GREEK_GIFT, "Bxh7+", lines, Score(cp=140)) is MoveCategory.EXCELLENT  # 1,7 pt
+
+
+def test_table_follows_chesscom() -> None:
+    """Pente calée sur les bilans de Chess.com (06/12/2026) : de 0,0030 à 0,0033 entre 300
+    et 800 Elo, ≈ 1,5 fois celle des résultats réels ; l'ancienne table (0,0020 à 0,0024)
+    rendait les fautes trop légères (erreurs et gaffes prises pour des imprécisions)."""
+    for elo in (200, 300, 500, 800):
+        assert 0.0030 <= cl.win_slope(elo) <= 0.0033
+    # Coup qui passe de 0 à -2 pions pour un joueur à 500 Elo : une erreur, plus une imprécision.
+    board, move, fen_after = after_fen(START, "a3")
+    before = analysis(START, (Score(cp=0), "e2e4"))
+    after = analysis(fen_after, (Score(cp=-200), "a1a1"))
+    assert evaluate_move(board, move, before, after, elo=500).category is MoveCategory.MISTAKE
 
 
 def test_engine_move_is_never_a_mistake() -> None:
@@ -582,12 +612,28 @@ def test_missed_opportunity_after_opponent_blunder() -> None:
     assert m.category is MoveCategory.MISS
     good = dataclasses.replace(blunder, category=MoveCategory.BEST)
     assert move_eval(START, "a3", "e2e4", 300, 0, previous=good).missed is None
-    # Une gaffe adverse déjà « Manqué » reste une faute à punir.
+    # Après un « Manqué » adverse, Chess.com garde la gravité (« gaffe », vu 34. Ke4, 35. e6
+    # de la revue) : pas d'occasion manquée en chaîne.
     missed_blunder = dataclasses.replace(
         blunder, category=MoveCategory.MISS, fault=MoveCategory.BLUNDER
     )
     m = move_eval(START, "a3", "e2e4", 300, 0, previous=missed_blunder)
-    assert m.missed is MissKind.OPPORTUNITY
+    assert m.missed is None
+    assert m.category is MoveCategory.BLUNDER
+
+
+def test_no_missed_opportunity_when_still_losing() -> None:
+    """Perdant malgré la faute adverse (moins de 40 % de chances) : la faute garde sa gravité
+    (Chess.com : 18… Bf5 de la revue, à -2, « gaffe »)."""
+    blunder = dataclasses.replace(
+        move_eval(START, "e4", "e2e4", 0, 0), category=MoveCategory.BLUNDER
+    )
+    still_losing = move_eval(START, "a3", "e2e4", -200, -600, previous=blunder)  # 32 → 10 %
+    assert still_losing.missed is None
+    assert still_losing.category is MoveCategory.BLUNDER
+    holding = move_eval(START, "a3", "e2e4", -100, -400, previous=blunder)  # 41 → 19 %
+    assert holding.missed is MissKind.OPPORTUNITY
+    assert holding.fault is MoveCategory.BLUNDER
 
 
 def test_missed_capture_wins_over_opportunity() -> None:

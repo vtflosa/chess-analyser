@@ -15,9 +15,10 @@ La précision, le graphique et la barre d'évaluation gardent le win % de Liches
 choix de Florian) :
 
 - **chances de gain selon l'Elo** (`expected_points`) : la formule de Lichess avec une pente
-  `k(elo)` (`WIN_SLOPES`), calée par `tools/calibrate_win_curve.py` sur les parties de
-  Florian ; une même perte d'évaluation coûte moins à un débutant (il rend plus souvent
-  l'avantage). Sans Elo : la pente de Lichess (joueurs à 2300) ;
+  `k(elo)` (`WIN_SLOPES`), calée sur les bilans de Chess.com ; une même perte d'évaluation
+  coûte un peu moins à un débutant. Sans Elo : la pente de Lichess (joueurs à 2300) ;
+- **meilleur** : le coup du moteur seulement (un autre coup qui ne perd rien est « très
+  bien », comme chez Chess.com) ;
 - **imprécision / erreur / gaffe** : perte d'au moins 5 / 10 / 20 points (seuils de
   Chess.com : 0,05 / 0,10 / 0,20 point attendu), et règles de Lichess pour les mats (mat
   forcé perdu, mat adverse rendu inévitable) ;
@@ -62,33 +63,34 @@ WIN_MULTIPLIER = -0.00368208
 
 # Version des règles de classement : un résumé en base d'une version inférieure est remis
 # dans la file de l'analyse d'arrière-plan (1 : seuils de Lichess ; 2 : Chess.com, Elo,
-# « Manqué »).
-CLASSIFICATION_VERSION = 2
+# « Manqué » ; 3 : calage sur les bilans de Chess.com — courbe plus raide, « Meilleur » =
+# coup du moteur, « Manqué » resserré).
+CLASSIFICATION_VERSION = 3
 
 # Pente de la courbe des chances de gain (`100 / (1 + exp(-k × cp))`) selon l'Elo du joueur
-# au trait, pour les catégories. Lichess cale k sur des joueurs à 2300 ; en dessous, la table
-# vient de `tools/calibrate_win_curve.py` : 233 parties de Florian, 13 486 positions à
-# profondeur 12 (29/11/2026), une pente par tranche de 200 Elo d'au moins 30 parties, placée
-# au centre de la tranche. Chaque tranche colle mieux aux résultats que la pente de Lichess
-# (perte logarithmique 0,551 contre 0,602 à 200–399, 0,546 / 0,590 à 400–599, 0,534 / 0,548
-# à 1000–1199). Limite : 300 et 500 viennent de Chess.com, 1100 de Lichess (échelles d'Elo
-# différentes) ; entre 1100 et 2300 et au-delà, on interpole. Pente du premier / dernier
-# point en dehors de la table.
+# au trait, pour les catégories. Lichess cale k sur des joueurs à 2300. En dessous, la table
+# est calée sur les bilans de Chess.com (06/12/2026) : 27 parties de Florian (Elo 200 à 800,
+# 54 camps, dont 34 où toutes les catégories se lisent) et une revue coup par coup. La pente
+# qui retrouve le mieux ses catégories est ≈ 1,5 fois celle des résultats réels des parties
+# (`tools/calibrate_win_curve.py` : 300 → 0,002008, 500 → 0,002109) : Chess.com n'est guère
+# plus indulgent avec les débutants que Lichess. De 0,0030 à 0,0033, l'écart change peu ;
+# au-delà de 800 Elo, rien n'a été relevé : on rejoint Lichess à 2300. Pente du premier /
+# dernier point en dehors de la table.
 LICHESS_SLOPE = -WIN_MULTIPLIER
 LICHESS_SLOPE_ELO = 2300
 WIN_SLOPES: tuple[tuple[int, float], ...] = (
-    (300, 0.002008),
-    (500, 0.002109),
-    (1100, 0.002630),
+    (300, 0.003012),
+    (500, 0.003164),
     (LICHESS_SLOPE_ELO, LICHESS_SLOPE),
 )
 
 INACCURACY_LOSS = 5.0  # pertes de chances de gain (points) à partir desquelles le coup est…
 MISTAKE_LOSS = 10.0
 BLUNDER_LOSS = 20.0  # seuils de Chess.com (Lichess : 5 / 10 / 15)
-BEST_MAX_LOSS = 1.0  # …« meilleur coup » s'il ne perd pas plus (bruit du moteur)
-EXCELLENT_MAX_LOSS = 2.0  # …« très bien »
-# Entre EXCELLENT_MAX_LOSS et INACCURACY_LOSS : « bon ».
+EXCELLENT_MAX_LOSS = 2.0  # …« très bien » s'il ne perd pas plus (sauf le coup du moteur)
+# Entre EXCELLENT_MAX_LOSS et INACCURACY_LOSS : « bon ». « Meilleur » : le coup du moteur
+# seulement (comme Chess.com ; avant le 06/12/2026, aussi tout coup perdant ≤ 1 point, d'où
+# 26 « meilleurs » par partie au lieu de 15).
 
 # Mats (règles de Lichess) : selon l'éval en centipions de l'autre côté de la séquence.
 MATE_INACCURACY_CP = 999
@@ -100,14 +102,19 @@ MATE_MISTAKE_CP = 700
 BRILLIANT_MIN_SACRIFICE = 2
 BRILLIANT_MAX_WIN_BEFORE = 90.0
 BRILLIANT_MIN_WIN_AFTER = 50.0
+BRILLIANT_MAX_LOSS = 1.0  # un sacrifice autre que le coup du moteur, s'il ne perd pas plus
 
 # « Manqué » : une faute (perte d'au moins MISSED_MIN_LOSS points) qui laisse passer :
 # - une prise : le meilleur coup gagnait au moins MISSED_CAPTURE_MIN_GAIN points de
 #   matériel (une pièce, pas un simple pion) ;
-# - une occasion : le coup adverse précédent était une erreur ou une gaffe.
+# - une occasion : le coup adverse précédent était une erreur ou une gaffe (pas un
+#   « Manqué » : Chess.com garde alors la gravité, « gaffe » après « manqué »), et le joueur
+#   avait encore au moins MISSED_MIN_WIN % de chances avant son coup (perdant malgré la
+#   faute adverse : sa faute garde sa gravité).
 # Si les deux s'appliquent, on garde « prise manquée », la plus précise.
 MISSED_MIN_LOSS = INACCURACY_LOSS
 MISSED_CAPTURE_MIN_GAIN = 2
+MISSED_MIN_WIN = 40.0
 
 # Excellent (« Great » de Chess.com, seul bon coup) : meilleur coup, alors que le 2e
 # meilleur perdait au moins N points (sauf pour conclure un mat forcé, « meilleur »).
@@ -347,7 +354,7 @@ def classify(
     if loss >= INACCURACY_LOSS:
         return MoveCategory.INACCURACY
 
-    if not (played_best or loss <= BEST_MAX_LOSS):
+    if not (played_best or loss <= BRILLIANT_MAX_LOSS):
         return MoveCategory.EXCELLENT if loss <= EXCELLENT_MAX_LOSS else MoveCategory.GOOD
 
     # Chances de gain sans le sacrifice : celles du 2e meilleur coup s'il est connu.
@@ -358,10 +365,11 @@ def classify(
         and win_after >= BRILLIANT_MIN_WIN_AFTER
     ):
         return MoveCategory.BRILLIANT
+    if not played_best:
+        return MoveCategory.EXCELLENT  # « Meilleur » : le coup du moteur seulement
     mating = before.score.mate is not None and (before.score.mate > 0) == (color == chess.WHITE)
     if (
-        played_best
-        and not mating  # conclure un mat forcé est simplement le meilleur coup
+        not mating  # conclure un mat forcé est simplement le meilleur coup
         and len(before.lines) >= 2
         and _line_win(before.lines[0], color, elo) - _line_win(before.lines[1], color, elo)
         >= GREAT_MIN_GAP
@@ -376,11 +384,13 @@ def missed_kind(
     best_move: str,
     loss: float,
     previous: MoveEval | None,
+    win_before: float = 100.0,
 ) -> MissKind | None:
     """Pourquoi `move` est « Manqué » (voir `MISSED_*`), ou `None`.
 
     `loss` : perte de chances de gain du coup (selon l'Elo) ; `previous` : coup adverse
-    précédent (une erreur ou une gaffe, même « Manqué », est une faute à punir).
+    précédent (une erreur ou une gaffe, pas un « Manqué ») ; `win_before` : chances de gain
+    du joueur avant son coup (selon l'Elo).
     """
     if move.uci() == best_move or loss < MISSED_MIN_LOSS:
         return None
@@ -388,7 +398,11 @@ def missed_kind(
     took_same = board.is_capture(move) and move.to_square == best.to_square
     if not took_same and material_won(board, best) >= MISSED_CAPTURE_MIN_GAIN:
         return MissKind.CAPTURE
-    if previous is not None and previous.severity in (MoveCategory.MISTAKE, MoveCategory.BLUNDER):
+    if (
+        previous is not None
+        and previous.category in (MoveCategory.MISTAKE, MoveCategory.BLUNDER)
+        and win_before >= MISSED_MIN_WIN
+    ):
         return MissKind.OPPORTUNITY
     return None
 
@@ -430,7 +444,8 @@ def evaluate_move(
         win_after = ep_after = terminal_win_percent(board_after, color)
 
     category = classify(board, move, before, ep_before, ep_after, eval_after, elo)
-    missed = missed_kind(board, move, before.best_move, max(0.0, ep_before - ep_after), previous)
+    loss = max(0.0, ep_before - ep_after)
+    missed = missed_kind(board, move, before.best_move, loss, previous, ep_before)
     fault = None
     if missed is not None and category in FAULT_CATEGORIES:
         category, fault = MoveCategory.MISS, category

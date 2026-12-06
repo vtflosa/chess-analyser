@@ -151,9 +151,9 @@ jamais.
 - **Catégories de Chess.com**, avec leurs icônes et couleurs : Brillant !!, Excellent !,
   Meilleur ★, Très bien 👍, Bon ✓, Théorique 📖, Imprécision ?!, Erreur ?, Manqué ✗, Gaffe ??
   (et Forcé □). Seuils de Chess.com : 5 / 10 / 20 points de chances de gain perdus, chances
-  calculées **selon l'Elo du joueur** (courbe calée sur des parties réelles :
-  `python tools/calibrate_win_curve.py`). « Manqué » : une faute qui laisse passer une prise
-  ou la punition d'une faute adverse.
+  calculées **selon l'Elo du joueur** (courbe calée sur 27 bilans de Chess.com). « Meilleur » :
+  le coup de Stockfish seulement. « Manqué » : une faute qui laisse passer une prise ou la
+  punition d'une faute adverse.
 - **Une phrase pour chaque coup**, des deux camps, sans IA : « Ce coup permet à ton fou d'entrer
   en jeu », « Une reprise évidente », « Fourchette ! Ton fou attaque le roi adverse et la tour
   adverse à la fois » ; sur une faute : « Ton meilleur coup était de développer un cavalier. Tu

@@ -1,8 +1,9 @@
-"""Calage de la courbe des chances de gain selon l'Elo (`classify.WIN_SLOPES`).
+"""Pente de la courbe des chances de gain selon l'Elo, d'après les résultats des parties.
 
 Chess.com classe les coups d'après les « points attendus » du joueur, selon son Elo : un
 débutant rend souvent l'avantage, donc une même évaluation lui rapporte moins. Sa courbe
-n'est pas publiée ; on la cale sur les parties de la base locale :
+n'est pas publiée ; cet outil mesure celle des résultats réels, sur les parties de la base
+locale :
 
 1. chaque position des parties (Elo et résultat connus) est analysée à profondeur 12 par le
    pool de moteurs (≈ 5 min pour 230 parties) ;
@@ -10,8 +11,12 @@ n'est pas publiée ; on la cale sur les parties de la base locale :
    un mat compte ±1000, comme `classify.score_to_cp`) et son résultat final (1, ½ ou 0) ;
 3. par tranche de 200 Elo (au moins `MIN_GAMES` parties), on ajuste la pente `k` de
    `100 / (1 + exp(-k × cp))` au maximum de vraisemblance (résultats ½ compris) ;
-4. la table à recopier dans `classify.WIN_SLOPES` est affichée, ancrée à 2300 sur la pente
-   de Lichess.
+4. la table est affichée, ancrée à 2300 sur la pente de Lichess.
+
+Ce n'est plus la table de `classify.WIN_SLOPES` : celle-ci est calée sur les bilans de
+Chess.com (06/12/2026), dont les catégories demandent une pente ≈ 1,5 fois plus raide que
+celle des résultats (300 → 0,002008 ici, 0,003012 dans `classify.py`). Elle sert de
+référence : si elle change beaucoup, recaler aussi `WIN_SLOPES`.
 
 Limite : les données de Florian couvrent surtout 400–600 (Chess.com) et 1000–1200 (Lichess),
 et chaque site a sa propre échelle d'Elo ; entre les deux et au-delà, la table interpole.
@@ -266,7 +271,7 @@ def report(samples: Sequence[Sample], min_games: int) -> str:
             f"{f.slope:.6f}  {f.loss:.4f}     {f.lichess_loss:.4f}"
         )
     lines.append("")
-    lines.append("À recopier dans classify.py :")
+    lines.append("Pentes d'après les résultats (classify.WIN_SLOPES : ≈ 1,5 fois plus raide) :")
     lines.append("WIN_SLOPES: tuple[tuple[int, float], ...] = (")
     for elo, slope in slopes_table(fits):
         anchor = "  # Lichess" if elo == LICHESS_SLOPE_ELO else ""

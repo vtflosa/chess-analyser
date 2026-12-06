@@ -20,6 +20,9 @@ borné à [`MIN_RATING`, `MAX_RATING`] et arrondi à 50 (comme Chess.com : 1350,
   reste sensée au-delà : ACPL 15 ≈ 2300, ACPL 10 ≈ 2650 (une droite plafonnait à 1700).
 - Il reste un écart de ≈ 200 Elo par camp : Chess.com ne classe pas d'après l'ACPL seule
   (deux camps à 79 % de précision chez lui : 400 et 1200).
+- Vérifié sur 10 autres parties (20 camps, pas utilisés pour le calage) : écart moyen 228,
+  16 camps sur 20 à ±250 ; trois camps à 100 chez Chess.com avec 69 à 81 % de précision
+  restent inexplicables. Recalé sur les 54 camps : pas mieux, constantes gardées.
 
 Sans Elo ou sans coup (ACPL inconnue) : `None`.
 
