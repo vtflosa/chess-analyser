@@ -161,7 +161,7 @@ pytest                                   # lancer les tests (pytest -m "not engi
 
 Dépendances (`pyproject.toml`, layout `src/`, setuptools, fichiers `ui/web/**` en `package-data`) :
 
-- **runtime actuel** : `berserk`, `chess`, `edge-tts`, `httpx`, `keyring`, `litellm`, `piper-tts`, `pywebview`, `tomli-w`
+- **runtime actuel** : `berserk`, `chess` (**< 2** : la 2.0, sortie le 06/12/2026, écrit les suites « 1... Nxf3 » et casse un test ; à passer à part, après vérification), `edge-tts`, `httpx`, `keyring`, `litellm`, `piper-tts`, `pywebview`, `tomli-w`
 - **`[tts-online]`** : ancienne option (edge-tts), gardée pour les commandes déjà écrites
 - **dev `[dev]`** : `pytest`, `ruff`, `responses`, `respx`
 

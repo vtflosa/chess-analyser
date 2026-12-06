@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chess-analyzer"
-version = "1.2.0"
+version = "1.2.1"
 description = "Analyseur de parties d'échecs Lichess et Chess.com avec Stockfish et commentaires vocaux. Vibecodé avec Amour et Claude par Flo"
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -21,7 +21,9 @@ classifiers = [
 # Les dépendances seront ajoutées au fur et à mesure des modules.
 dependencies = [
     "berserk",
-    "chess",
+    # python-chess 2.0 (sortie le 06/12/2026) : version majeure non testée ici, qui écrit
+    # déjà les suites autrement (« 1... Nxf3 » au lieu de « 1...Nxf3 »). À passer à part.
+    "chess>=1.11,<2",
     "httpx",
     "keyring",
     "litellm",
