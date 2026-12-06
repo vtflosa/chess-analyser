@@ -315,8 +315,8 @@ const mockSettings = {
     models: [
       { value: "claude-haiku-5-5", label: "Haiku 5.5 — le plus rapide, moins juste" },
       { value: "claude-sonnet-5-5", label: "Sonnet 5.5 — conseillé (par défaut)" },
-      { value: "claude-opus-5-5", label: "Opus 5.5 — plus lent" },
-      { value: "claude-fable-5-2", label: "Fable 5.2 — le plus puissant, le plus lent" },
+      { value: "claude-opus-5-5", label: "Opus 5.5 — plus lent (≈ 9 s)" },
+      { value: "claude-fable-5-2", label: "Fable 5.2 — le plus puissant, crédits en plus de l'abonnement" },
     ],
     efforts: [
       { value: "low", label: "Faible — rapide, conseillé (par défaut)" },

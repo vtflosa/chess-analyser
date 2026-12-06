@@ -135,6 +135,14 @@ def test_start_failure(tmp_path: Path) -> None:
         StockfishEngine(fake)
 
 
+def test_engine_command_lowers_priority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stockfish est lancé par `nice` (priorité basse), ou tel quel si `nice` manque."""
+    monkeypatch.setattr(eng.shutil, "which", lambda name: f"/usr/bin/{name}")
+    assert eng.engine_command("/sf") == ["/usr/bin/nice", "-n", "10", "/sf"]
+    monkeypatch.setattr(eng.shutil, "which", lambda name: None)
+    assert eng.engine_command(Path("/sf")) == ["/sf"]
+
+
 # --- Vrai Stockfish ---------------------------------------------------------------------
 
 
@@ -146,6 +154,24 @@ def engine() -> Iterator[StockfishEngine]:
         pytest.skip("Stockfish introuvable")
     with StockfishEngine(path, threads=2, hash_mb=32) as sf:
         yield sf
+
+
+@pytest.mark.engine
+@pytest.mark.skipif(not Path("/proc/self/task").is_dir(), reason="threads lus dans /proc")
+def test_engine_threads_run_at_low_priority() -> None:
+    """Tous les threads de Stockfish sont en priorité basse, même ceux créés après un
+    changement de `Threads` : à priorité égale, l'interface attendait le processeur."""
+    path = find_stockfish()
+    if path is None:
+        pytest.skip("Stockfish introuvable")
+    expected = min(19, os.getpriority(os.PRIO_PROCESS, 0) + eng.ENGINE_NICENESS)
+    with StockfishEngine(path, threads=2, hash_mb=16) as sf:
+        sf.configure({"Threads": 3})
+        sf.analyse(chess.STARTING_FEN, depth=8)  # les threads de recherche existent
+        tasks = Path(f"/proc/{sf._engine.transport.get_pid()}/task")
+        nice = {int(t.name): os.getpriority(os.PRIO_PROCESS, int(t.name)) for t in tasks.iterdir()}
+    assert len(nice) >= 3
+    assert set(nice.values()) == {expected}
 
 
 @pytest.mark.engine

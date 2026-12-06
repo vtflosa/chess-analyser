@@ -1,5 +1,6 @@
 """Tests du coach : prompt (faits du moteur), chaîne de modèles et repli, sans réseau."""
 
+import json
 import threading
 import time
 from collections.abc import Callable
@@ -122,6 +123,18 @@ def test_opponent_move_is_commented_from_the_opponent_side(
     assert "« l'adversaire »" in short
 
 
+def test_opponent_rule_keeps_the_length_of_each_style(
+    request_for: Callable[..., CoachRequest],
+) -> None:
+    """« Comment en profiter » tient dans les 4 phrases du style coach (sinon 6 à 7 phrases,
+    vu le 06/12/2026) ; le style détaillé garde ses 6 à 8 phrases."""
+    coach = build_messages(request_for(CoachStyle.COACH, viewer="black"))[0]["content"]
+    assert "comment le joueur peut en profiter, toujours 4 phrases au plus en tout" in coach
+    detailed = build_messages(request_for(CoachStyle.DETAILED, viewer="black"))[0]["content"]
+    assert "6 à 8 phrases" in detailed and "4 phrases au plus" not in detailed
+    assert "comment le joueur peut en profiter" in detailed
+
+
 @pytest.mark.parametrize(
     ("fen", "san", "expected"),
     [
@@ -179,7 +192,7 @@ def test_styles_change_instructions(request_for: Callable[..., CoachRequest]) ->
     """Les trois styles donnent des consignes différentes (longueur, tutoiement)."""
     systems = {s: build_messages(request_for(s))[0]["content"] for s in CoachStyle}
     assert len(set(systems.values())) == 3
-    assert "3 à 4 phrases" in systems[CoachStyle.COACH]
+    assert "3 ou 4 phrases au total, jamais plus, 70 mots au plus" in systems[CoachStyle.COACH]
     assert "impersonnel" in systems[CoachStyle.SHORT]
     assert "6 à 8 phrases" in systems[CoachStyle.DETAILED]
     assert all("markdown" in s for s in systems.values())
@@ -677,11 +690,19 @@ def test_claude_code_effort(monkeypatch: pytest.MonkeyPatch) -> None:
     assert args[args.index("--effort") + 1] == "xhigh"
 
 
+FABLE_CREDITS = (
+    "Fable 5.2 requires usage credits. Switch to another model, or manage usage credits at "
+    "https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."
+)
+
+
 @pytest.mark.parametrize(
     ("outcome", "kind"),
     [
         (Completed('{"result": "You\'ve hit your 5-hour limit", "is_error": true}'), "rate_limit"),
         (Completed('{"result": "Not logged in · Please run /login", "is_error": true}'), "auth"),
+        # Message réel (06/12/2026) : « limit » n'est que dans l'adresse, c'est un modèle payant.
+        (Completed(json.dumps({"result": FABLE_CREDITS, "is_error": True})), "billing"),
         (Completed('{"result": "", "is_error": false}'), "empty"),
         (Completed("", "Error: boom"), "other"),
         (FileNotFoundError("claude"), "not_installed"),
@@ -713,6 +734,7 @@ def test_claude_code_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         ("rate_limit", "limit · resets 9:30am", "(reprise à 9 h 30)"),
         ("rate_limit", "limit · resets 12am", "(reprise à 0 h)"),
         ("timeout", "", "délai dépassé"),
+        ("billing", FABLE_CREDITS, "modèle hors abonnement (crédits d'utilisation requis)"),
     ],
 )
 def test_claude_code_failure_reasons(kind: str, message: str, expected: str) -> None:

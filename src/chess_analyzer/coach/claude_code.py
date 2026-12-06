@@ -53,6 +53,10 @@ def find_claude() -> str | None:
 def _error_kind(message: str) -> str:
     """Genre d'erreur (`KIND_LABELS`) d'après le message de Claude Code."""
     text = message.lower()
+    # « Fable 5.2 requires usage credits… https://claude.ai/settings/usage?from=cc_cli_limit_message »
+    # (06/12/2026) : modèle hors abonnement, pas une limite atteinte (« limit » est dans l'adresse).
+    if "credit" in text or "billing" in text:
+        return "billing"
     if "limit" in text or "quota" in text:
         return "rate_limit"  # « You've hit your 5-hour limit · resets 2pm »
     if "log in" in text or "login" in text or "auth" in text or "credential" in text:

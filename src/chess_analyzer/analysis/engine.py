@@ -38,6 +38,26 @@ DEFAULT_DEPTH = 18
 DEFAULT_HASH_MB = 256
 
 
+# Stockfish tourne en priorité basse (`nice`, comme une tâche de fond). Il occupe tous les
+# cœurs sauf un : à priorité égale, l'interface (Python, WebKit) attendait le processeur.
+# Mesuré le 06/12/2026 (12 cœurs, analyse en direct sur 11) : un appel du JavaScript à Python
+# prenait jusqu'à 4,6 s au lieu de quelques millisecondes, et la voix d'un coup prêt partait
+# en 1,0 s (médiane, jusqu'à 5,4 s) ; en priorité basse, 0,6 s (au plus 1,0 s), délai de
+# 300 ms compris. Stockfish ne perd que le temps que l'interface et les autres programmes
+# utilisent vraiment.
+ENGINE_NICENESS = 10
+
+
+def engine_command(path: Path | str) -> list[str]:
+    """Commande qui lance Stockfish en priorité basse (`nice`), ou telle quelle sans `nice`.
+
+    Tous les threads du moteur héritent de la priorité, même ceux créés plus tard (`Threads`
+    changé par l'analyse en direct).
+    """
+    nice = shutil.which("nice")
+    return [nice, "-n", str(ENGINE_NICENESS), str(path)] if nice else [str(path)]
+
+
 def default_threads() -> int:
     """Nombre de threads par défaut : tous les cœurs sauf un, pour garder l'UI fluide.
 
@@ -90,7 +110,7 @@ class StockfishEngine:
     ) -> None:
         """Démarre Stockfish et le configure (`Threads`, `Hash` en Mo)."""
         try:
-            self._engine = chess.engine.SimpleEngine.popen_uci(str(path))
+            self._engine = chess.engine.SimpleEngine.popen_uci(engine_command(path))
         except (OSError, chess.engine.EngineError) as exc:
             raise EngineError(f"Impossible de démarrer Stockfish ({path}) : {exc}") from exc
         try:

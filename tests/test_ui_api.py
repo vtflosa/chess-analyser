@@ -926,6 +926,12 @@ def test_speak_returns_data_uri_and_caches(
     assert speech_events[-1] == {"status": "idle"}
     api.speak("lichess", "l1", 3)
     assert synths[0].texts == ["Commentaire de fou c4."]  # cache
+    # Sans téléchargement, rien n'est publié : publier attend la page (voix retardée).
+    publish.events.clear()
+    api.comment("lichess", "l1", 5)
+    api.speak("lichess", "l1", 5)
+    assert len(synths[0].texts) == 2
+    assert [v for k, v in publish.events if k == "speech"] == []
 
 
 def test_speak_requires_comment(coach_api: tuple[Api, FakeCoach, MemoryKeyStore]) -> None:

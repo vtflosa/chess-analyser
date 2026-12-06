@@ -51,8 +51,6 @@ CHECK_DETAIL_MAX = 300
 REMOTE_START_S = 10.0
 # Moteurs testés au démarrage : le principal et le 1er repli.
 MAIN_ENGINES = 2
-# Après l'import de litellm : un appel lancé avant a-t-il répondu pendant ce temps ?
-LATE_ANSWER_S = 0.01
 # Large : certains modèles (Gemini récents, gpt-oss) « réfléchissent » sur ce budget.
 MAX_TOKENS = 2048
 TEMPERATURE = 0.4
@@ -82,6 +80,7 @@ KIND_LABELS = {
 CLAUDE_CODE_LABELS = {
     "auth": "connexion à refaire : lance claude dans un terminal, puis /login",
     "rate_limit": "limite de l'abonnement atteinte",
+    "billing": "modèle hors abonnement (crédits d'utilisation requis) : choisis-en un autre dans ⚙",
     "not_installed": "non installé",
 }
 _RESET = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)", re.IGNORECASE)
@@ -370,10 +369,10 @@ class Coach:
         for m, key in chain:
             if self._needs_litellm(m):
                 # Import avant de lancer le chronomètre : compté dans `quick_timeout`, il
-                # ferait appeler le modèle suivant pour rien (quota). Un appel plus lent a
-                # pu répondre entre-temps.
-                self._loader()
-                response = self._first_answer(pending, LATE_ANSWER_S, failures)
+                # ferait appeler le modèle suivant pour rien (quota). Les appels déjà lancés
+                # restent écoutés pendant l'import : une réponse arrivée juste après le délai
+                # rapide (Opus, effort élevé) n'attend pas 3 à 7 s de plus.
+                response = self._load_while_waiting(pending, failures)
                 if response:
                     return response
             pending[_in_thread(partial(call, m, key))] = (m, time.monotonic())
@@ -387,22 +386,45 @@ class Coach:
             failures.append(f"{_label(m.provider)} : {KIND_LABELS['timeout']}")
         raise CoachError("Commentaire impossible — " + " · ".join(failures))
 
+    def _load_while_waiting(
+        self,
+        pending: dict[Future[str], tuple[CoachModel, float]],
+        failures: list[str],
+    ) -> CoachResponse | None:
+        """Importe litellm en écoutant les appels en cours : la première bonne réponse arrivée
+        pendant l'import est rendue tout de suite (l'import continue en arrière-plan, pour le
+        commentaire suivant). `None` une fois litellm importé sans réponse."""
+        if not pending:
+            self._loader()
+            return None
+        loading = _in_thread(self._loader)
+        response = self._first_answer(pending, DEFAULT_TIMEOUT_S, failures, until=loading)
+        if response:
+            return response
+        loading.result()  # import fini (ou appels tous en échec : on l'attend) ; erreur levée
+        return None
+
     @staticmethod
     def _first_answer(
         pending: dict[Future[str], tuple[CoachModel, float]],
         wait_s: float,
         failures: list[str],
+        until: Future[Any] | None = None,
     ) -> CoachResponse | None:
         """Attend au plus `wait_s` la première bonne réponse parmi les appels en cours.
 
         Les appels terminés en échec sont retirés de `pending` et notés dans `failures` ;
         un appel lent qui répond pendant l'attente d'un suivant l'emporte. Les modèles
         encore en cours au moment de la réponse sont signalés « délai dépassé ».
+        `until` : l'attente s'arrête aussi quand cette tâche se termine (import de litellm).
         """
         deadline = time.monotonic() + wait_s
         while pending and (left := deadline - time.monotonic()) > 0:
-            done, _ = wait(pending, timeout=left, return_when=FIRST_COMPLETED)
+            watched: list[Future[Any]] = [*pending, *([until] if until is not None else [])]
+            done, _ = wait(watched, timeout=left, return_when=FIRST_COMPLETED)
             for future in done:
+                if future is until:
+                    continue
                 m, started = pending.pop(future)
                 try:
                     text = future.result()
@@ -426,6 +448,8 @@ class Coach:
                     round(time.monotonic() - started, 2),
                     tuple(failures + slow),
                 )
+            if until is not None and until.done():
+                return None
         return None
 
     def check(

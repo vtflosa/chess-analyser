@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -303,6 +304,84 @@ def test_slow_claude_answer_during_the_import_wins(monkeypatch: pytest.MonkeyPat
         loader=lambda: time.sleep(0.5),
     )
     assert comment(coach, monkeypatch).text == "Enfin."
+
+
+def test_claude_answer_is_not_held_up_by_the_import(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude répond juste après le délai rapide : sa réponse est rendue sans attendre la fin de
+    l'import de litellm (vu le 06/12/2026 : commentaire prêt en 6 s, affiché en 13 s)."""
+    release = threading.Event()
+
+    class Slow(FakeClaude):
+        def complete(self, *args: Any) -> str:
+            time.sleep(0.2)
+            return "Enfin."
+
+    coach = Coach(
+        CHAIN,
+        MemoryKeyStore(dict(KEYS)),
+        claude_code=Slow(),
+        quick_timeout=0.05,
+        loader=lambda: release.wait(5),
+    )
+    started = time.monotonic()
+    try:
+        response = comment(coach, monkeypatch)
+    finally:
+        release.set()
+    assert response.text == "Enfin." and response.provider == "claude-code"
+    assert time.monotonic() - started < 1.0
+
+
+def test_claude_failing_during_the_import_falls_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Claude échoue pendant l'import : Gemini est appelé une fois litellm importé."""
+    called: list[str] = []
+
+    class Failing(FakeClaude):
+        def complete(self, *args: Any) -> str:
+            time.sleep(0.1)
+            raise ProviderError("rate_limit", "You've hit your 5-hour limit")
+
+    def complete(self: Any, messages: Any, model: str, api_key: str, *_: Any) -> str:
+        called.append(model)
+        return "Réponse de Gemini."
+
+    def loader() -> None:
+        time.sleep(0.3)
+        monkeypatch.setattr(llm_client, "litellm_loaded", lambda: True)
+
+    monkeypatch.setattr(llm_client.LiteLLMClient, "complete", complete)
+    coach = Coach(
+        CHAIN,
+        MemoryKeyStore(dict(KEYS)),
+        claude_code=Failing(),
+        quick_timeout=0.05,
+        loader=loader,
+    )
+    response = comment(coach, monkeypatch)
+    assert (response.provider, called) == ("gemini", [LITE.model])
+    assert any("limite de l'abonnement" in failure for failure in response.failures)
+
+
+def test_import_error_is_raised(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import de litellm impossible pendant un appel lent qui échoue : l'erreur remonte."""
+
+    class Failing(FakeClaude):
+        def complete(self, *args: Any) -> str:
+            time.sleep(0.1)
+            raise ProviderError("auth", "Not logged in")
+
+    def loader() -> None:
+        raise ImportError("litellm")
+
+    coach = Coach(
+        CHAIN,
+        MemoryKeyStore(dict(KEYS)),
+        claude_code=Failing(),
+        quick_timeout=0.05,
+        loader=loader,
+    )
+    with pytest.raises(ImportError):
+        comment(coach, monkeypatch)
 
 
 @pytest.mark.parametrize(("installed", "expected"), [(True, 0), (False, 1)])

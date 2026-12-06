@@ -66,13 +66,14 @@ from chess_analyzer.models import CoachModel, CoachStyle, SpeechEngine
 # ⚙ Paramètres. Défaut (choix de Florian, banc d'essai v7 du 29/11/2026, 58 positions, arbitre
 # Opus à l'aveugle) : Sonnet effort low, 8,1/10, 3,4 s, aussi juste que medium et qu'Opus low
 # (7,5, 6,7 s) ; Haiku low 4,1 (erreurs d'échecs), juste seulement à partir de high (10 à 17 s).
-# Fable 5.2 n'a pas été mesuré. Tous acceptent les 5 efforts (`claude --effort`, API
+# Fable 5.2 n'a pas été mesuré ; par l'abonnement de Florian, il demande des crédits
+# d'utilisation en plus (« requires usage credits », 06/12/2026). Tous acceptent les 5 efforts (`claude --effort`, API
 # `output_config.effort`, litellm `reasoning_effort`).
 CLAUDE_MODELS: dict[str, str] = {
     "claude-haiku-5-5": "Haiku 5.5 — le plus rapide, moins juste",
     "claude-sonnet-5-5": "Sonnet 5.5 — conseillé (par défaut)",
-    "claude-opus-5-5": "Opus 5.5 — plus lent",
-    "claude-fable-5-2": "Fable 5.2 — le plus puissant, le plus lent",
+    "claude-opus-5-5": "Opus 5.5 — plus lent (≈ 9 s)",
+    "claude-fable-5-2": "Fable 5.2 — le plus puissant, crédits en plus de l'abonnement",
 }
 DEFAULT_CLAUDE_MODEL = "claude-sonnet-5-5"
 CLAUDE_EFFORTS: dict[str, str] = {

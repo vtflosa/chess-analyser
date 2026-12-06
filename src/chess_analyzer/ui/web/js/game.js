@@ -76,6 +76,9 @@ export function createGameScreen({ status }) {
     variation: null,
     // Flèches sur l'échiquier (⚙ Paramètres) : coach+best | best | coach | none.
     arrowsMode: "coach+best",
+    // Lecture automatique (⚙ Paramètres), gardée ici : la relire à chaque coup prenait 0,1 à
+    // 1,5 s avant la voix (appel à Python pendant que Stockfish occupe le processeur).
+    autoplay: false,
     shownFen: null, // dernière position dessinée (son du coup quand elle change)
   };
 
@@ -195,14 +198,6 @@ export function createGameScreen({ status }) {
     }
   }
 
-  async function autoplayEnabled() {
-    try {
-      return (await api.getSettings()).speech?.autoplay ?? false;
-    } catch {
-      return false;
-    }
-  }
-
   /** Couleur du joueur à qui le coach parle : celle du compte, sinon celle d'en bas. */
   const viewerColor = () => state.myColor ?? state.orientation;
 
@@ -235,13 +230,13 @@ export function createGameScreen({ status }) {
    * Sur un coup préparé, une fois par arrivée : affiche le commentaire (prioritaire s'il n'est
    * pas prêt) et le lit (phrase du coup, ou commentaire de l'IA sur une faute).
    */
-  async function arrive(ply, visit) {
+  function arrive(ply, visit) {
     if (state.visit !== visit || state.handledVisit === visit) return;
     state.handledVisit = visit;
     const shown = state.comments.get(ply);
     if (shown?.status === "loading") return;
     if (shown?.status === "done") {
-      if (state.playing !== ply && (await autoplayEnabled()) && state.visit === visit) speak(ply);
+      if (state.playing !== ply && state.autoplay) speak(ply);
       return;
     }
     requestComment(ply); // instantané si prêt ; sinon passe avant la tâche de fond
@@ -252,10 +247,15 @@ export function createGameScreen({ status }) {
     const meta = state.view?.meta;
     if (!meta || !state.analysis || ply === 0) return;
     const token = state.token;
+    const wantsVoice = speakAfter || state.autoplay;
     stopSpeech();
     state.comments.set(ply, { status: "loading" });
     state.speech.delete(ply);
     renderExplain();
+    // Commentaire et voix déjà prêts côté Python (tâche de fond) : les deux sont demandés en
+    // même temps au lieu de l'un après l'autre. La voix ne crée jamais de commentaire (Python
+    // refuse un coup sans commentaire) : au pire, elle est redemandée ensuite par `speak`.
+    const voice = wantsVoice && !retry && state.ready.has(ply) ? fetchVoice(meta, ply) : null;
     try {
       const result = await api.comment(meta.site, meta.game_id, ply, viewerColor(), retry);
       if (token !== state.token) return;
@@ -264,10 +264,33 @@ export function createGameScreen({ status }) {
       if (token !== state.token) return;
       state.comments.set(ply, { status: "error", text: error?.message ?? String(error) });
     }
-    if (state.ply === ply) renderExplain();
-    if (state.comments.get(ply)?.status !== "done") return;
-    if (!speakAfter && !(await autoplayEnabled())) return;
+    if (state.comments.get(ply)?.status !== "done" || !wantsVoice) {
+      if (state.ply === ply) renderExplain();
+      return;
+    }
+    if (voice) {
+      const waiting = { status: "loading" }; // texte affiché, voix pas encore arrivée
+      state.speech.set(ply, waiting);
+      if (state.ply === ply) renderExplain();
+      const entry = await voice;
+      // Remplacée entre-temps (retour sur le coup : `speak` l'a redemandée ; voix changée) ?
+      if (token !== state.token || state.speech.get(ply) !== waiting) return;
+      if (entry) state.speech.set(ply, entry); // gardée aussi pour le retour sur ce coup
+      else state.speech.delete(ply); // échec : `speak` la redemande et dit pourquoi
+    } else if (state.ply === ply) {
+      renderExplain();
+    }
     if (token === state.token && stillOn(ply)) speak(ply);
+  }
+
+  /** Voix du commentaire d'un coup prêt : `{ status: "ready", audio, note }`, `null` si échec. */
+  async function fetchVoice(meta, ply) {
+    try {
+      const result = await api.speak(meta.site, meta.game_id, ply, viewerColor());
+      return { status: "ready", audio: result.audio, note: result.note };
+    } catch {
+      return null;
+    }
   }
 
   function renderExplain() {
@@ -569,12 +592,18 @@ export function createGameScreen({ status }) {
   // Pendant une variante : bouton « ↩ Retour à la partie » (repère qu'on a quitté la partie).
   $("back-to-game").addEventListener("click", leaveVariation);
 
-  /** Choix des flèches (⚙ Paramètres) ; l'entraîneur et Stockfish par défaut. */
-  async function loadArrowsMode() {
+  /**
+   * Réglages de l'écran de partie (⚙ Paramètres), relus à l'ouverture et quand ils changent :
+   * choix des flèches (l'entraîneur et Stockfish par défaut) et lecture automatique.
+   */
+  async function loadSettings() {
     try {
-      state.arrowsMode = (await api.getSettings()).board?.arrows ?? "coach+best";
+      const settings = await api.getSettings();
+      state.arrowsMode = settings.board?.arrows ?? "coach+best";
+      state.autoplay = settings.speech?.autoplay ?? false;
     } catch {
       state.arrowsMode = "coach+best";
+      state.autoplay = false;
     }
   }
 
@@ -772,7 +801,7 @@ export function createGameScreen({ status }) {
       const mine = accountColor(view.meta, accounts);
       state.myColor = mine?.color ?? null;
       state.orientation = mine ? mine.color : view.orientation;
-      await loadArrowsMode();
+      await loadSettings();
       if (token !== state.token) return;
       renderHeader();
       renderPlayers();
@@ -793,7 +822,7 @@ export function createGameScreen({ status }) {
       state.myColor = null;
       state.orientation = "white";
       state.analysing = true;
-      await loadArrowsMode();
+      await loadSettings();
       if (token !== state.token) return;
       renderHeader();
       renderPlayers();
@@ -876,7 +905,7 @@ export function createGameScreen({ status }) {
       const shown = state.view && !$("game").hidden;
       if (kind === "board") {
         // Autre choix de flèches : la position affichée est redessinée.
-        if (shown) loadArrowsMode().then(refreshBoard);
+        if (shown) loadSettings().then(refreshBoard);
         return;
       }
       if (kind === "live") {
@@ -888,6 +917,7 @@ export function createGameScreen({ status }) {
       }
       stopSpeech();
       state.speech.clear();
+      if (kind === "speech") loadSettings(); // lecture automatique cochée ou décochée
       if (kind === "coach") {
         state.comments.clear();
         state.ready = new Set();

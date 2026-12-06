@@ -183,6 +183,38 @@ def _parse_site(site: str) -> Site:
         raise ValueError(f"Site inconnu : {site}") from exc
 
 
+class _VoiceDownload:
+    """Progression du téléchargement d'une voix Piper pendant une lecture, publiée dans `speech`.
+
+    « Fini » n'est publié qu'après un téléchargement : publier attend la réponse de la page,
+    et pendant l'analyse en direct, ce « fini » envoyé à chaque lecture retardait la voix
+    jusqu'à 1 s (mesuré le 06/12/2026).
+    """
+
+    def __init__(self, publish: Publish, voice: str) -> None:
+        self._publish = publish
+        self._voice = voice
+        self._last = -1
+
+    def __call__(self, received: int, total: int | None) -> None:
+        percent = received * 100 // total if total else -1
+        if percent != self._last:  # au plus ≈ 100 publications par voix
+            self._last = percent
+            self._publish(
+                "speech",
+                {
+                    "status": "downloading",
+                    "voice": self._voice,
+                    "received": received,
+                    "total": total,
+                },
+            )
+
+    def finish(self) -> None:
+        if self._last != -1:
+            self._publish("speech", {"status": "idle"})
+
+
 class Api:
     """Méthodes exposées au JavaScript. Les attributs privés (`_…`) ne le sont pas."""
 
@@ -967,12 +999,13 @@ class Api:
                 memory.move_to_end(key)
                 return cached
             self._speaker.update(speech)
-            self._speaker.on_download = self._download_progress(speech.piper_voice)
+            download = _VoiceDownload(self._publish, speech.piper_voice)
+            self._speaker.on_download = download
             try:
                 keep, phrase = self._audio_kind(comment)
                 audio = self._speaker.speak(comment["text"], keep=keep, phrase=phrase)
             finally:
-                self._publish("speech", {"status": "idle"})
+                download.finish()
             encoded = base64.b64encode(audio.data).decode("ascii")
             result = {
                 "audio": f"data:{audio.mime_type};base64,{encoded}",
@@ -985,21 +1018,6 @@ class Api:
                 while len(memory) > KEPT_AUDIO:
                     memory.popitem(last=False)
         return result
-
-    def _download_progress(self, voice: str) -> Callable[[int, int | None], None]:
-        last = -1
-
-        def progress(received: int, total: int | None) -> None:
-            nonlocal last
-            percent = received * 100 // total if total else -1
-            if percent != last:  # au plus ≈ 100 publications par voix
-                last = percent
-                self._publish(
-                    "speech",
-                    {"status": "downloading", "voice": voice, "received": received, "total": total},
-                )
-
-        return progress
 
     # --- Paramètres ----------------------------------------------------------------------
 

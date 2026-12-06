@@ -36,10 +36,13 @@ PROMPT_VERSION = 1
 CLEAR_LINE_PLIES = 4
 
 STYLE_RULES = {
+    # Une phrase par idée et un plafond de mots (banc du 06/12/2026, 10 positions, Sonnet low) :
+    # « Fais 3 à 4 phrases » en donnait 6,1 en moyenne (134 mots), celle-ci 4 sur 10 (77 mots).
     CoachStyle.COACH: (
-        "Tutoie le joueur. Fais 3 à 4 phrases : dis si le coup est bon ou mauvais et "
-        "pourquoi, puis ce que le meilleur coup apportait, et termine par un conseil concret "
-        "pour les prochaines parties."
+        "Tutoie le joueur. Réponds en 3 ou 4 phrases au total, jamais plus, 70 mots au plus : "
+        "une phrase pour dire si le coup est bon ou mauvais et pourquoi, une pour ce que le "
+        "meilleur coup apportait, et une dernière pour un conseil concret pour les prochaines "
+        "parties."
     ),
     CoachStyle.SHORT: (
         "Reste neutre et impersonnel, sans tutoyer ni vouvoyer. Une ou deux phrases "
@@ -53,16 +56,21 @@ STYLE_RULES = {
 }
 
 # Coup de l'adversaire : le commentaire en parle de son point de vue, jamais « ton coup ».
+_OPPONENT_VOICE = (
+    "Ce coup est celui de l'adversaire du joueur : parle de « ton adversaire » "
+    "(par exemple « ton adversaire fait une erreur, ça lui coûte… », « il aurait dû… ») "
+    "et jamais de « ton coup »"
+)
 OPPONENT_RULE = {
-    False: (
-        "Ce coup est celui de l'adversaire du joueur : parle de « ton adversaire » "
-        "(par exemple « ton adversaire fait une erreur, ça lui coûte… », « il aurait dû… ») "
-        "et jamais de « ton coup » ; dis aussi comment le joueur peut en profiter."
+    CoachStyle.COACH: (
+        f"{_OPPONENT_VOICE} ; ajoute une phrase pour dire comment le joueur peut en profiter, "
+        "toujours 4 phrases au plus en tout."
     ),
-    True: (
+    CoachStyle.SHORT: (
         "Ce coup est celui de l'adversaire du joueur : parle de « l'adversaire », jamais "
         "du « coup du joueur »."
     ),
+    CoachStyle.DETAILED: f"{_OPPONENT_VOICE} ; dis aussi comment le joueur peut en profiter.",
 }
 
 SYSTEM_PROMPT = """Tu es un entraîneur d'échecs. Tu commentes un coup pour un joueur, et ton texte sera lu à voix haute par une synthèse vocale.
@@ -330,7 +338,7 @@ def build_messages(request: CoachRequest) -> list[dict[str, str]]:
     ]
     style = STYLE_RULES[request.style]
     if request.by_opponent:
-        style += " " + OPPONENT_RULE[request.style is CoachStyle.SHORT]
+        style += " " + OPPONENT_RULE[request.style]
     return [
         {"role": "system", "content": SYSTEM_PROMPT.format(style=style)},
         {"role": "user", "content": "\n".join(facts)},
