@@ -744,7 +744,7 @@ export function createGameScreen({ status }) {
     }
     const rating = (color) => a[color].game_rating ?? "—";
     rows.push(
-      `<div class="rv-row rv-big rv-sep" title="Niveau auquel chaque joueur a joué cette partie, estimé d'après sa précision et son Elo (formule de Chess.com non publiée : approchée)"><span class="rv-label">Classement de la partie</span>${box("white", rating("white"))}<span></span>${box("black", rating("black"))}</div>`,
+      `<div class="rv-row rv-big rv-sep" title="Niveau auquel chaque joueur a joué cette partie, estimé d'après sa perte moyenne par coup (ACPL), au plus son Elo + 750 (formule de Chess.com non publiée : calée sur des relevés)"><span class="rv-label">Classement de la partie</span>${box("white", rating("white"))}<span></span>${box("black", rating("black"))}</div>`,
       `<div class="rv-section">Phases de jeu</div>`,
     );
     for (const phase of PHASES) {

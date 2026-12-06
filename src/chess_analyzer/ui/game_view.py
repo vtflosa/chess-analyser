@@ -313,7 +313,7 @@ def analysis_view(
       celui du joueur qui regarde, `opponent` sinon, `coach/ideas.py`), `book_end` (dernier
       coup théorique) ;
     - `white` / `black` : bilan de chaque camp, précision par phase (`phases`) et classement
-      de la partie (`game_rating`, d'après l'Elo de `meta`).
+      de la partie (`game_rating`, d'après son ACPL, plafonné selon l'Elo de `meta`).
     """
     positions = [position_view(p, chess960) for p in analysis.positions]
     report_moves = analysis.report.moves

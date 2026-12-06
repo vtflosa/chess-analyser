@@ -90,25 +90,31 @@ def test_calibrate_win_curve_fit() -> None:
 
 
 def test_calibrate_game_rating_fit(tmp_path: Path) -> None:
-    """L'ajustement retrouve des constantes connues et lit le CSV de Florian."""
+    """L'ajustement retrouve des constantes connues (plancher et plafond compris) et lit le CSV
+    de Florian."""
     tool = _load("calibrate_game_rating")
-    truth = {"ELO_PER_POINT": 60.0, "EXPECTED_BASE": 50.0, "EXPECTED_PER_ELO": 0.012}
+    truth = {"SCALE": 800.0, "REFERENCE_ACPL": 200.0}
     observations = []
-    for acc, elo, moves in [
-        (92, 586, 14),
-        (84, 560, 14),
-        (70, 1200, 40),
-        (60, 450, 30),
-        (95, 900, 25),
+    for acpl, elo in [
+        (15, 586),
+        (30, 1200),
+        (45, 560),
+        (60, 900),
+        (90, 450),
+        (130, 600),
+        (300, 500),
     ]:
-        obs = tool.Observation(acc, elo, moves, 0)
-        observations.append(tool.Observation(acc, elo, moves, round(tool.predict(obs, truth))))
+        rating = tool.predict(tool.Observation(acpl, elo, 0), truth, 750)
+        observations.append(tool.Observation(acpl, elo, round(rating)))
+    assert observations[0].rating == 586 + 750  # plafond
+    assert observations[-1].rating == 100  # plancher
     fitted = tool.fit_constants(observations)
-    assert fitted["ELO_PER_POINT"] == pytest.approx(60, rel=0.01)
-    assert fitted["EXPECTED_BASE"] == pytest.approx(50, abs=0.2)
-    assert tool.rms(observations, fitted) < 1
+    assert fitted["SCALE"] == pytest.approx(800, rel=0.01)
+    assert fitted["REFERENCE_ACPL"] == pytest.approx(200, rel=0.01)
+    assert "à ±250 : 7/7" in tool.summary(observations, fitted, 750)
+    assert "à ±250 : 7/7" in tool.cross_validation(observations, 750)
     with pytest.raises(ValueError, match="Pas assez"):
-        tool.fit_constants(observations[:1])
+        tool.fit_constants(observations[:2])
 
     path = tmp_path / "classements.csv"
     path.write_text(

@@ -178,8 +178,8 @@ def side_to_dict(side: SideReport, elo: int | None = None) -> dict[str, Any]:
 
 
 def side_rating(side: SideReport, elo: int | None) -> int | None:
-    """Classement de la partie d'un camp ; le nombre de coups est la somme des compteurs."""
-    return game_rating(side.accuracy, elo, sum(side.counts.values()))
+    """Classement de la partie d'un camp, d'après son ACPL (voir `analysis/game_rating.py`)."""
+    return game_rating(side.acpl, elo)
 
 
 def summary_to_dict(summary: ReportSummary, meta: GameMeta | None = None) -> dict[str, Any]:

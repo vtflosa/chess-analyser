@@ -34,10 +34,14 @@ ENDGAME_SIDE_MAX_MATERIAL = 16
 OPENING_LAST_MOVE = 12
 
 # Icône d'une phase selon sa précision moyenne : première catégorie dont le seuil est atteint.
+# Meilleur et Très bien relevés le 06/12/2026 (88 → 92, 78 → 85) d'après les « Statistiques
+# avancées » de Chess.com (ouverture des blancs, 7 parties de Florian) : même icône 6 fois sur
+# 7 au lieu de 3, nous étions un cran trop généreux. Ses 2 finales relevées (« Bon ») restent
+# 2 crans au-dessous des nôtres (98,5 et 93 %) : Chess.com ne les juge pas sur la précision seule.
 PHASE_THRESHOLDS: tuple[tuple[float, MoveCategory], ...] = (
     (95.0, MoveCategory.GREAT),  # « ! »
-    (88.0, MoveCategory.BEST),  # ★
-    (78.0, MoveCategory.EXCELLENT),  # pouce
+    (92.0, MoveCategory.BEST),  # ★
+    (85.0, MoveCategory.EXCELLENT),  # pouce
     (65.0, MoveCategory.GOOD),  # ✓
     (50.0, MoveCategory.INACCURACY),  # ?!
     (35.0, MoveCategory.MISTAKE),  # ?

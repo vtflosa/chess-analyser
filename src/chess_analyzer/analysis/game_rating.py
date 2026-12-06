@@ -1,50 +1,55 @@
 """Classement de la partie (« Game Rating » de Chess.com), approché.
 
-Chess.com estime le niveau auquel un joueur a joué **cette** partie, en comparant la qualité
-de ses coups à ce qu'on attend à son niveau. La formule n'est pas publiée ; ce module suit
-sa description :
+Chess.com estime le niveau auquel un joueur a joué **cette** partie. Sa formule n'est pas
+publiée ; celle-ci est calée sur des classements relevés dans ses bilans (06/12/2026 :
+17 parties de Florian, 34 camps, Elo 463 à 600, `tools/calibrate_game_rating.py`) :
 
-1. précision attendue d'un joueur de cet Elo : `EXPECTED_BASE + EXPECTED_PER_ELO × Elo`,
-   bornée à [`EXPECTED_MIN`, `EXPECTED_MAX`] ;
-2. l'écart entre la précision de la partie et la précision attendue est converti en Elo
-   (`ELO_PER_POINT` par point de précision) ;
-3. le résultat est atténué pour les parties courtes : poids `n / (n + SHORT_GAME_MOVES)`,
-   `n` = nombre de coups du joueur ;
-4. borné à [`MIN_RATING`, `MAX_RATING`] et arrondi à 50 (comme Chess.com : 1350, 1150).
+    classement = SCALE × ln(REFERENCE_ACPL / ACPL), au plus Elo + CAP_ABOVE_ELO,
 
-Sans Elo ou sans coup : `None`. Les constantes sont **provisoires** :
-`tools/calibrate_game_rating.py` les ajuste sur des classements relevés sur Chess.com.
+borné à [`MIN_RATING`, `MAX_RATING`] et arrondi à 50 (comme Chess.com : 1350, 1150).
+
+- **ACPL** (perte moyenne en centipions) plutôt que la précision : en validation croisée
+  (chaque camp prédit sans lui), écart moyen de 162 Elo et 27 camps sur 34 à ±250, contre
+  244 et 20 sur 34 avec notre précision (celle de Lichess, que Chess.com ne calcule pas
+  pareil) ; l'ancienne formule (précision, écart à la précision attendue à son Elo)
+  s'écartait de 513 Elo (écart quadratique), 1950 au lieu de 1350 en haut de l'échelle.
+- **L'Elo du joueur ne sert qu'au plafond** : il n'améliore pas la prévision. Chess.com
+  plafonne visiblement : les 5 camps relevés à 87,6 % de précision ou plus (Elo 576 à 599)
+  ont tous 1350, soit Elo + 750 arrondi ; 570 Elo à 87,2 % : 1300 (1320 arrondi).
+- La forme logarithmique fait aussi bien que la droite sur les relevés (ACPL 18 à 216) et
+  reste sensée au-delà : ACPL 15 ≈ 2300, ACPL 10 ≈ 2650 (une droite plafonnait à 1700).
+- Il reste un écart de ≈ 200 Elo par camp : Chess.com ne classe pas d'après l'ACPL seule
+  (deux camps à 79 % de précision chez lui : 400 et 1200).
+
+Sans Elo ou sans coup (ACPL inconnue) : `None`.
 
 Test manuel :
 
-    python -m chess_analyzer.analysis.game_rating <précision> <Elo> <coups>
+    python -m chess_analyzer.analysis.game_rating <ACPL> <Elo>
 """
 
+import math
 import sys
 
-EXPECTED_BASE = 55.0
-EXPECTED_PER_ELO = 0.012
-EXPECTED_MIN = 50.0
-EXPECTED_MAX = 95.0
-ELO_PER_POINT = 83.0
-SHORT_GAME_MOVES = 25
+SCALE = 920.0  # Elo par unité de ln(ACPL) : ACPL divisée par 2 = + 640 Elo
+REFERENCE_ACPL = 180.0  # ACPL qui donnerait 0 (avant le plancher)
+CAP_ABOVE_ELO = 750  # plafond : Elo du joueur + 750
+MIN_ACPL = 1.0  # partie sans aucune perte : pas de ln(∞)
 MIN_RATING = 100
 MAX_RATING = 3000
 ROUNDING = 50
 
 
-def expected_accuracy(elo: int) -> float:
-    """Précision attendue d'un joueur de cet Elo."""
-    return max(EXPECTED_MIN, min(EXPECTED_MAX, EXPECTED_BASE + EXPECTED_PER_ELO * elo))
+def raw_rating(acpl: float) -> float:
+    """Classement avant plafond, bornes et arrondi."""
+    return SCALE * math.log(REFERENCE_ACPL / max(acpl, MIN_ACPL))
 
 
-def game_rating(accuracy: float | None, elo: int | None, moves: int) -> int | None:
-    """Niveau estimé de la partie (Elo), arrondi à 50 ; `None` sans Elo, précision ou coup."""
-    if accuracy is None or elo is None or elo <= 0 or moves <= 0:
+def game_rating(acpl: float | None, elo: int | None) -> int | None:
+    """Niveau estimé de la partie (Elo), arrondi à 50 ; `None` sans ACPL ou sans Elo."""
+    if acpl is None or elo is None or elo <= 0:
         return None
-    weight = moves / (moves + SHORT_GAME_MOVES)
-    raw = elo + weight * ELO_PER_POINT * (accuracy - expected_accuracy(elo))
-    bounded = max(MIN_RATING, min(MAX_RATING, raw))
+    bounded = max(MIN_RATING, min(MAX_RATING, elo + CAP_ABOVE_ELO, raw_rating(acpl)))
     return int(round(bounded / ROUNDING) * ROUNDING)
 
 
@@ -52,15 +57,12 @@ def main(argv: list[str] | None = None) -> int:
     """Point d'entrée CLI : classement estimé d'une partie."""
     args = sys.argv[1:] if argv is None else argv
     try:
-        accuracy, elo, moves = float(args[0]), int(args[1]), int(args[2])
+        acpl, elo = float(args[0]), int(args[1])
     except (IndexError, ValueError):
-        print(
-            "Usage : python -m chess_analyzer.analysis.game_rating <précision> <Elo> <coups>",
-            file=sys.stderr,
-        )
+        print("Usage : python -m chess_analyzer.analysis.game_rating <ACPL> <Elo>", file=sys.stderr)
         return 1
-    rating = game_rating(accuracy, elo, moves)
-    print(f"Précision attendue à {elo} Elo : {expected_accuracy(elo):.1f} %")
+    rating = game_rating(acpl, elo)
+    print(f"Sans plafond : {raw_rating(acpl):.0f} ; plafond à {elo} Elo : {elo + CAP_ABOVE_ELO}")
     print(f"Classement de la partie : {rating if rating is not None else '—'}")
     return 0
 

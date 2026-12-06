@@ -29,8 +29,9 @@ def summary(
     missed: dict[MissKind, int] | None = None,
     *,
     color: str = "white",
+    acpl: int = 30,
 ) -> ReportSummary:
-    mine = SideReport(accuracy, 30, counts or {}, missed or {})
+    mine = SideReport(accuracy, acpl, counts or {}, missed or {})
     other = SideReport(99.0, 5)
     white, black = (mine, other) if color == "white" else (other, mine)
     return ReportSummary("SF", 14, white, black, day(28))
@@ -155,21 +156,22 @@ def test_good_moves_from_best_category_down(make_meta: MetaFactory) -> None:
 
 
 def test_sort_by_my_game_rating(make_meta: MetaFactory) -> None:
-    """Classement de la partie : le mien (précision et Elo du compte), sans Elo à la fin."""
+    """Classement de la partie : le mien (ACPL, plafonné selon l'Elo du compte), sans Elo à la
+    fin."""
     best = MoveCategory.BEST
     entries = newest_first(
         [
             (
                 make_meta(game_id="a", date=day(1), white="Moi", white_elo=600),
-                summary(95.0, {best: 30}),
+                summary(95.0, {best: 30}, acpl=20),  # 1350 (plafond : Elo + 750)
             ),
             (
                 make_meta(game_id="b", date=day(2), white="Moi", white_elo=600),
-                summary(60.0, {best: 30}),
+                summary(60.0, {best: 30}, acpl=110),  # 450
             ),
             (
                 make_meta(game_id="c", date=day(3), black="Moi", black_elo=1500),
-                summary(70.0, {best: 30}, color="black"),
+                summary(70.0, {best: 30}, color="black", acpl=60),  # 1000
             ),
             (
                 make_meta(game_id="d", date=day(4), white="Moi", white_elo=None),

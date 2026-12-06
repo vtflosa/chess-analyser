@@ -1,30 +1,31 @@
 """Ajuste les constantes du classement de la partie (`analysis/game_rating.py`).
 
 Chess.com ne publie pas sa formule du « Classement de la partie ». Florian relève, pour une
-dizaine de ses parties Chess.com, le classement affiché dans le bilan (blancs et noirs) dans
-un CSV ; `id` est le numéro à la fin de l'adresse de la partie
+dizaine de ses parties Chess.com, le classement affiché dans le bilan (blancs à gauche, noirs
+à droite) dans un CSV ; `id` est le numéro à la fin de l'adresse de la partie
 (`https://www.chess.com/game/live/100000000007`) :
 
     id,blancs,noirs
     100000000007,1350,1150
 
 L'outil analyse ces parties (pool de moteurs, profondeur 14, comme l'application), puis
-ajuste par moindres carrés `ELO_PER_POINT` et `EXPECTED_BASE` (et `EXPECTED_PER_ELO` avec
-`--per-elo`, si les Elo des parties sont assez variés) dans :
+ajuste `SCALE` et `REFERENCE_ACPL` de
 
-    classement = Elo + n / (n + 25) × ELO_PER_POINT × (précision − attendue)
-    attendue = EXPECTED_BASE + EXPECTED_PER_ELO × Elo
+    classement = SCALE × ln(REFERENCE_ACPL / ACPL), au plus Elo + CAP_ABOVE_ELO
 
-La relation est linéaire en (c, c × a, c × b) : régression directe, sans recherche. Les
-parties doivent être dans la base (synchronisées) de l'ordinateur où l'outil tourne.
+en minimisant l'écart quadratique ; un classement de 100 est le plancher de Chess.com (on
+ne compte une erreur que si l'on prédit plus). Il affiche l'écart avant / après et une
+validation croisée (chaque camp prédit par un ajustement fait sans lui). Les parties doivent
+être dans la base (synchronisées) de l'ordinateur où l'outil tourne.
 
 Usage :
 
-    python tools/calibrate_game_rating.py TEMP/classements-chesscom.csv [--per-elo]
+    python tools/calibrate_game_rating.py TEMP/classements-chesscom.csv [--cap 750]
 """
 
 import argparse
 import csv
+import math
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -40,73 +41,75 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Observation:
-    """Un camp d'une partie : précision, Elo, nombre de coups et classement de Chess.com."""
+    """Un camp d'une partie : ACPL, Elo et classement de Chess.com."""
 
-    accuracy: float
+    acpl: float
     elo: int
-    moves: int
     rating: int
 
 
-def _solve(matrix: list[list[float]], vector: list[float]) -> list[float]:
-    """Résout un petit système linéaire (élimination de Gauss avec pivot partiel)."""
-    n = len(vector)
-    rows = [row[:] + [value] for row, value in zip(matrix, vector, strict=True)]
-    for col in range(n):
-        pivot = max(range(col, n), key=lambda r: abs(rows[r][col]))
-        if abs(rows[pivot][col]) < 1e-12:
-            raise ValueError("Données insuffisantes : système singulier")
-        rows[col], rows[pivot] = rows[pivot], rows[col]
-        for r in range(n):
-            if r != col:
-                factor = rows[r][col] / rows[col][col]
-                rows[r] = [a - factor * b for a, b in zip(rows[r], rows[col], strict=True)]
-    return [rows[i][n] / rows[i][i] for i in range(n)]
+def predict(o: Observation, constants: dict[str, float], cap: float | None) -> float:
+    """Classement (plancher et plafond compris, non arrondi) avec les constantes données."""
+    raw = constants["SCALE"] * math.log(constants["REFERENCE_ACPL"] / max(o.acpl, gr.MIN_ACPL))
+    if cap is not None:
+        raw = min(raw, o.elo + cap)
+    return max(gr.MIN_RATING, raw)
 
 
-def fit_constants(observations: Sequence[Observation], per_elo: bool = False) -> dict[str, float]:
-    """Constantes qui minimisent l'écart quadratique (avant arrondi à 50) au classement.
+def error(o: Observation, predicted: float) -> float:
+    """Écart à Chess.com ; à son plancher (100), seulement si l'on prédit nettement plus."""
+    if o.rating <= gr.MIN_RATING:
+        return max(0.0, predicted - (gr.MIN_RATING + gr.ROUNDING / 2))
+    return predicted - o.rating
 
-    Renvoie `ELO_PER_POINT`, `EXPECTED_BASE` et `EXPECTED_PER_ELO` (ajusté seulement avec
-    `per_elo`, sinon celui du module).
+
+def _sse(observations: Sequence[Observation], a: float, b: float, cap: float | None) -> float:
+    constants = {"SCALE": b, "REFERENCE_ACPL": math.exp(a / b)}
+    return sum(error(o, predict(o, constants, cap)) ** 2 for o in observations)
+
+
+def fit_constants(
+    observations: Sequence[Observation], cap: float | None = gr.CAP_ABOVE_ELO
+) -> dict[str, float]:
+    """`SCALE` et `REFERENCE_ACPL` qui minimisent l'écart quadratique.
+
+    Recherche sur une grille de `SCALE × ln(REFERENCE_ACPL)` (a) et `SCALE` (b), resserrée
+    autour du meilleur point : le plancher et le plafond empêchent une régression directe.
     """
-    if len(observations) < (3 if per_elo else 2):
+    if len(observations) < 3:
         raise ValueError("Pas assez de parties pour ajuster les constantes")
-    b = gr.EXPECTED_PER_ELO
-    features: list[list[float]] = []
-    targets: list[float] = []
-    for o in observations:
-        w = o.moves / (o.moves + gr.SHORT_GAME_MOVES)
-        if per_elo:
-            features.append([w * o.accuracy, -w, -w * o.elo])
-        else:
-            features.append([w * (o.accuracy - b * o.elo), -w])
-        targets.append(o.rating - o.elo)
-    k = len(features[0])
-    normal = [[sum(f[i] * f[j] for f in features) for j in range(k)] for i in range(k)]
-    rhs = [sum(f[i] * t for f, t in zip(features, targets, strict=True)) for i in range(k)]
-    solution = _solve(normal, rhs)
-    c = solution[0]
-    if c <= 0:
-        raise ValueError("Ajustement incohérent (Elo par point négatif) : données à vérifier")
-    return {
-        "ELO_PER_POINT": c,
-        "EXPECTED_BASE": solution[1] / c,
-        "EXPECTED_PER_ELO": solution[2] / c if per_elo else b,
-    }
+    a_step, b_step = 250.0, 50.0
+    candidates = [(a_step * i, b_step * j) for i in range(61) for j in range(2, 61)]
+    a, b = min(candidates, key=lambda c: _sse(observations, c[0], c[1], cap))
+    for _ in range(6):
+        a_step, b_step = a_step / 4, b_step / 4
+        grid = [(a + a_step * i, b + b_step * j) for i in range(-6, 7) for j in range(-6, 7)]
+        a, b = min((c for c in grid if c[1] > 0), key=lambda c: _sse(observations, *c, cap))
+    return {"SCALE": b, "REFERENCE_ACPL": math.exp(a / b)}
 
 
-def predict(o: Observation, constants: dict[str, float]) -> float:
-    """Classement (non arrondi) avec les constantes données."""
-    w = o.moves / (o.moves + gr.SHORT_GAME_MOVES)
-    expected = constants["EXPECTED_BASE"] + constants["EXPECTED_PER_ELO"] * o.elo
-    return o.elo + w * constants["ELO_PER_POINT"] * (o.accuracy - expected)
+def summary(
+    observations: Sequence[Observation], constants: dict[str, float], cap: float | None
+) -> str:
+    """Écart quadratique, écart moyen et part des camps à ±250 Elo de Chess.com."""
+    errors = [error(o, predict(o, constants, cap)) for o in observations]
+    return _describe(errors)
 
 
-def rms(observations: Sequence[Observation], constants: dict[str, float]) -> float:
-    """Écart quadratique moyen (Elo) entre prédiction et classement de Chess.com."""
-    total = sum((predict(o, constants) - o.rating) ** 2 for o in observations)
-    return (total / len(observations)) ** 0.5
+def cross_validation(observations: Sequence[Observation], cap: float | None) -> str:
+    """Comme `summary`, chaque camp étant prédit par un ajustement fait sans lui."""
+    errors = []
+    for i, o in enumerate(observations):
+        constants = fit_constants([*observations[:i], *observations[i + 1 :]], cap)
+        errors.append(error(o, predict(o, constants, cap)))
+    return _describe(errors)
+
+
+def _describe(errors: Sequence[float]) -> str:
+    rms = math.sqrt(sum(e * e for e in errors) / len(errors))
+    mean = sum(abs(e) for e in errors) / len(errors)
+    close = sum(abs(e) <= 250 for e in errors)
+    return f"écart quadratique {rms:.0f}, moyen {mean:.0f}, à ±250 : {close}/{len(errors)}"
 
 
 def read_csv(path: Path) -> list[tuple[str, int, int]]:
@@ -136,7 +139,7 @@ def find_game(db: "GameDatabase", game_id: str) -> "Game | None":
 
 
 def observe(rows: Sequence[tuple[str, int, int]], db_path: Path) -> list[Observation]:
-    """Analyse les parties du CSV (Stockfish) : précision et coups de chaque camp."""
+    """Analyse les parties du CSV (Stockfish) : ACPL de chaque camp."""
     from chess_analyzer.analysis.engine import open_engines
     from chess_analyzer.analysis.game_analyzer import GameAnalyzer
     from chess_analyzer.storage.database import GameDatabase
@@ -154,13 +157,12 @@ def observe(rows: Sequence[tuple[str, int, int]], db_path: Path) -> list[Observa
                 (report.white, game.meta.white_elo, white_rating),
                 (report.black, game.meta.black_elo, black_rating),
             ):
-                moves = sum(side.counts.values())
-                if side.accuracy is None or elo is None or moves == 0:
+                if side.acpl is None or elo is None:
                     continue
-                observations.append(Observation(side.accuracy, elo, moves, rating))
+                observations.append(Observation(side.acpl, elo, rating))
                 print(
-                    f"{game_id} : précision {side.accuracy:.1f}, Elo {elo}, {moves} coups, "
-                    f"Chess.com {rating}, nous {gr.game_rating(side.accuracy, elo, moves)}",
+                    f"{game_id} : ACPL {side.acpl}, Elo {elo}, Chess.com {rating}, "
+                    f"nous {gr.game_rating(side.acpl, elo)}",
                     file=sys.stderr,
                 )
     return observations
@@ -172,25 +174,26 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Ajuste le classement de la partie.")
     parser.add_argument("csv", type=Path, help="fichier id,blancs,noirs")
     parser.add_argument("--db", type=Path, default=default_db_path(), help="base des parties")
-    parser.add_argument("--per-elo", action="store_true", help="ajuste aussi EXPECTED_PER_ELO")
+    parser.add_argument(
+        "--cap", type=float, default=gr.CAP_ABOVE_ELO, help="plafond au-dessus de l'Elo (0 : aucun)"
+    )
     args = parser.parse_args(argv)
+    cap = args.cap or None
 
     observations = observe(read_csv(args.csv), args.db)
-    current = {
-        "ELO_PER_POINT": gr.ELO_PER_POINT,
-        "EXPECTED_BASE": gr.EXPECTED_BASE,
-        "EXPECTED_PER_ELO": gr.EXPECTED_PER_ELO,
-    }
+    current = {"SCALE": gr.SCALE, "REFERENCE_ACPL": gr.REFERENCE_ACPL}
     try:
-        fitted = fit_constants(observations, args.per_elo)
+        fitted = fit_constants(observations, cap)
     except ValueError as exc:
         print(f"Erreur : {exc}", file=sys.stderr)
         return 1
-    print(f"{len(observations)} camps. Écart actuel : {rms(observations, current):.0f} Elo")
-    print(f"Écart ajusté : {rms(observations, fitted):.0f} Elo")
+    print(f"{len(observations)} camps.")
+    print(f"Constantes actuelles : {summary(observations, current, cap)}")
+    print(f"Constantes ajustées : {summary(observations, fitted, cap)}")
+    print(f"Validation croisée : {cross_validation(observations, cap)}")
     print("À recopier dans analysis/game_rating.py :")
     for name, value in fitted.items():
-        print(f"{name} = {value:.4g}")
+        print(f"{name} = {value:.1f}")
     return 0
 
 

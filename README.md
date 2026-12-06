@@ -177,8 +177,9 @@ jamais.
   dès que les dames sont échangées ou qu'un camp n'a plus que 16 points de pièces ou moins).
 
 La précision est celle de Lichess. Le classement de la partie est une approximation (la formule
-de Chess.com n'est pas publiée) : `python tools/calibrate_game_rating.py <relevés.csv>` l'ajuste
-sur des classements relevés sur Chess.com.
+de Chess.com n'est pas publiée), calculée d'après la perte moyenne par coup (ACPL) et calée sur
+34 classements relevés sur Chess.com (≈ 150 Elo d'écart en moyenne) ;
+`python tools/calibrate_game_rating.py <relevés.csv>` l'ajuste sur d'autres relevés.
 
 ## Raccourcis et annotations
 
