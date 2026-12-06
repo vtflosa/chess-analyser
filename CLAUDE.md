@@ -374,7 +374,8 @@ Choix de Florian (30/11/2026, en partant de son projet EiTodo : `install_EiTodo.
   - `x.Y.0` (nouveauté) : nouvelle fonction ou nouveau réglage visible, changement de comportement compatible avec les données existantes ;
   - `X.0.0` (majeure) : changement qui casse la compatibilité (migration de base non réversible, réglages incompatibles, refonte importante).
 
-  En cas de doute sur le niveau, demander à Florian avant de commiter. Poser l'étiquette git `vX.Y.Z` sur le commit quand Florian la demande.
+  En cas de doute sur le niveau, demander à Florian avant de commiter.
+- **Étiquette à chaque version** (choix de Florian, 06/12/2026, sans qu'il ait à le demander) : chaque commit qui change la version reçoit l'étiquette git `vX.Y.Z` (étiquette simple, comme `v1.4.0`), envoyée avec le commit (`git push`, puis `git push origin vX.Y.Z`).
 
 ## Travail sur deux ordinateurs (MEGA)
 
