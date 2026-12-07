@@ -45,6 +45,12 @@ DEFAULT_TIMEOUT_S = 30.0
 # Test des clés (⚙ Paramètres) : un modèle qui marche répond en moins d'une seconde ; au-delà
 # de 4 s il est déclaré « délai dépassé » (choix de Florian), les autres s'affichent quand même.
 CHECK_TIMEOUT_S = 4.0
+# Claude Code : une commande locale à démarrer (Node, connexion au compte) avant le modèle.
+# Mesuré à chaud : 2 à 2,5 s pour « OK » ; au lancement de l'application (claude démarré à
+# froid pendant que Stockfish, la voix et la préparation des parties démarrent aussi), il
+# dépassait 4 s et le coach était déclaré « délai dépassé » alors qu'il marchait (07/12/2026).
+# Ce test ne coûte aucun quota : on l'attend plus longtemps.
+CLAUDE_CODE_CHECK_TIMEOUT_S = 15.0
 CHECK_PROMPT = [{"role": "user", "content": "Réponds juste : OK"}]
 CHECK_DETAIL_MAX = 300
 # Processus de test à part : temps en plus pour démarrer Python et importer litellm (≈ 3 s).
@@ -477,11 +483,17 @@ class Coach:
         # Échéance stricte : litellm ne respecte pas toujours `timeout` (vu : 31 s pour 10).
         # Un modèle sans réponse à temps est déclaré « délai dépassé » ; son appel se
         # termine seul en arrière-plan.
-        local = {m: _in_thread(partial(self._check_one, m, timeout)) for m in chain
+        # Chaque modèle a sa propre échéance (Claude Code plus longue : `check_timeout`).
+        delays = {m: check_timeout(m, timeout) for m in chain}
+        started = time.monotonic()
+        local = {m: _in_thread(partial(self._check_one, m, delays[m])) for m in chain
                  if m not in remote}  # fmt: skip
         far = _in_thread(partial(self._remote(), remote, timeout)) if remote else None
-        wait(local.values(), timeout=timeout)
-        results = {m: f.result() for m, f in local.items() if f.done()}
+        results: dict[CoachModel, ModelCheck] = {}
+        for m, future in sorted(local.items(), key=lambda item: delays[item[0]]):
+            wait([future], timeout=max(0.0, started + delays[m] - time.monotonic()))
+            if future.done():
+                results[m] = future.result()
         if far is not None:
             try:
                 results |= dict(zip(remote, far.result(timeout + REMOTE_START_S), strict=True))
@@ -489,7 +501,7 @@ class Coach:
                 kind = "timeout" if isinstance(exc, TimeoutError) else "other"
                 for m in remote:
                     results[m] = ModelCheck(m.provider, m.model, False, kind, KIND_LABELS[kind])
-        return [results.get(m) or _timed_out(m, timeout) for m in chain]
+        return [results.get(m) or _timed_out(m, delays[m]) for m in chain]
 
     def _remote(self) -> RemoteCheck:
         if self._remote_check is None:
@@ -541,6 +553,11 @@ class Coach:
             others = [m for m in self.models if m not in results]
             results |= dict(zip(others, self.check(timeout, others), strict=True))
         return [results[m] for m in self.models if m in results]
+
+
+def check_timeout(m: CoachModel, timeout: float) -> float:
+    """Délai du test d'un modèle : plus long pour Claude Code (commande à démarrer)."""
+    return max(timeout, CLAUDE_CODE_CHECK_TIMEOUT_S) if m.provider == CLAUDE_CODE else timeout
 
 
 def _timed_out(m: CoachModel, timeout: float) -> ModelCheck:

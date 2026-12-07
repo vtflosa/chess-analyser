@@ -192,6 +192,55 @@ def test_worker_keeps_stdout_clean(
     assert capsys.readouterr().out == "[]\n"
 
 
+# --- Délai du test de Claude Code ----------------------------------------------------------------
+
+
+class SlowClaude(FakeClaude):
+    """Claude Code qui démarre à froid : répond après `delay` secondes."""
+
+    def __init__(self, delay: float) -> None:
+        super().__init__()
+        self.delay = delay
+        self.timeouts: list[float] = []
+
+    def complete(self, messages: Any, model: str, api_key: str, timeout: float, *_: Any) -> str:
+        self.timeouts.append(timeout)
+        time.sleep(self.delay)
+        return super().complete(messages, model, api_key, timeout)
+
+
+def test_slow_claude_code_start_is_not_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Au lancement, claude démarre à froid et dépassait 4 s : le coach était déclaré
+    « délai dépassé » alors qu'il fonctionnait (07/12/2026). Il a son propre délai."""
+    monkeypatch.setattr(llm_client, "CLAUDE_CODE_CHECK_TIMEOUT_S", 0.5)
+    claude = SlowClaude(0.2)
+    checks = make(claude, Remote()).check_main(timeout=0.05)
+    assert checks[0].model == CLAUDE.model and checks[0].ok
+    assert claude.timeouts == [0.5]  # le délai donné à la commande aussi
+
+
+def test_claude_code_still_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(llm_client, "CLAUDE_CODE_CHECK_TIMEOUT_S", 0.1)
+    started = time.monotonic()
+    [check] = make(SlowClaude(1.0), Remote()).check(timeout=0.05, models=[CLAUDE])
+    assert time.monotonic() - started < 0.5
+    assert (check.ok, check.kind, check.detail) == (False, "timeout", "Pas de réponse en 0 s")
+
+
+def test_other_models_keep_their_own_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Le délai plus long de Claude Code ne profite pas aux autres modèles testés ici."""
+    monkeypatch.setattr(llm_client, "litellm_loaded", lambda: True)
+    monkeypatch.setattr(llm_client, "CLAUDE_CODE_CHECK_TIMEOUT_S", 0.6)
+
+    def complete(self: Any, messages: Any, model: str, *_: Any) -> str:
+        time.sleep(0.3)
+        return "OK"
+
+    monkeypatch.setattr(llm_client.LiteLLMClient, "complete", complete)
+    checks = make(SlowClaude(0.4), Remote()).check(timeout=0.1, models=[CLAUDE, LITE])
+    assert [(c.ok, c.kind) for c in checks] == [(True, None), (False, "timeout")]
+
+
 # --- Test réduit du démarrage --------------------------------------------------------------------
 
 
